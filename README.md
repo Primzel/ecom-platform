@@ -29,9 +29,21 @@ docker-compose up
 
 Services started: Django (gunicorn), PostgreSQL, Redis, LocalStack S3, Stripe CLI.
 
+### One-command setup
+
+```shell
+make dev.setup                                   # build + start stack, wait for DB, run migrate_schemas
+make dev.setup schema=<schema> email=<email>     # also populate countries, collectstatic, create superuser
+```
+
+Local settings live in `.local.env` (git-ignored, created from `.local.env.example` on first run):
+`LOCAL_STORAGE` (`filesystem` or `s3` via LocalStack), `LOCALSTACK_AUTH_TOKEN`, and host port overrides.
+
 ### Useful make commands
 
 ```shell
+make dev.up / make dev.down                # Start / stop the stack in the background
+make dev.collectstatic.all                 # Re-upload static files for all tenants (LOCAL_STORAGE=s3, after LocalStack restarts)
 make dev.migrate                          # Run migrate_schemas
 make dev.makemigrations                   # Generate migrations
 make dev.collectstatic schema=<schema>    # Collect static files

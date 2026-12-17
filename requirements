@@ -1,5 +1,6 @@
 Django==5.2.5 # Updated to the latest stable version of Django.
 django-oscar==4.0 # Updated to a newer version compatible with Django 3.2+.
+django-treebeard>=4.3.0,<6 # oscar 4.0 Category manager fails treebeard>=6 system check (treebeard.E001).
 pycountry  # Latest version, no specific version required.
 sorl-thumbnail  # Latest version, no specific version required.
 gunicorn  # Latest version, no specific version required.
