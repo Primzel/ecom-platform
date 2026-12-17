@@ -5,6 +5,9 @@ services:
     container_name: com.oscar.store
     hostname: store.oscar.com
     build: .
+    env_file:
+      - path: .local.env
+        required: false
     stdin_open: true
     tty: true
     volumes:
@@ -20,7 +23,9 @@ services:
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
       PRIMZEL_DEBUG: 'True'
-      AWS_S3_ENDPOINT_URL: http://com.localstack.s3:4566/
+      # Same port inside the network and on the host, so URLs the app generates for the
+      # browser (via an /etc/hosts entry for com.localstack.s3) reach this LocalStack.
+      AWS_S3_ENDPOINT_URL: http://com.localstack.s3:${LOCALSTACK_PORT:-4566}/
     links:
       - redis
       - postgres
@@ -50,29 +55,38 @@ services:
       POSTGRES_USER: primzel_store
       POSTGRES_PASSWORD: primzel_store
       POSTGRES_DB: primzel_store
+    volumes:
+      # Named volume so data survives container recreation and `docker compose down`
+      # (only `docker compose down -v` removes it).
+      - postgres-data:/bitnami/postgresql
     networks:
       primzel-docker-network:
         aliases:
           - psql.primzel.com
     ports:
-      - 5432:5432
+      - "${PG_HOST_PORT:-5432}:5432"
   localstack:
     image: localstack/localstack:latest
     container_name: localstack
     hostname: com.localstack.s3
     ports:
-      - '4563-4599:4563-4599'
+      - '${LOCALSTACK_PORT:-4566}:${LOCALSTACK_PORT:-4566}'
       - '8055:8080'
     environment:
       - SERVICES=s3,route53,ses,iam
       - DEBUG=1
-      - DATA_DIR=/tmp/localstack/data
       - AWS_ACCESS_KEY_ID=123
       - AWS_SECRET_ACCESS_KEY=xyz
       - AWS_DEFAULT_REGION=us-east-2
-      - PERSISTANCE=1
+      # Persisting S3 state needs a LocalStack license with the snapshot feature; on the
+      # freemium tier objects are lost when the container is recreated (re-run collectstatic).
+      - PERSISTENCE=1
+      - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN:-}
+      - GATEWAY_LISTEN=0.0.0.0:${LOCALSTACK_PORT:-4566}
     volumes:
       - '/var/run/docker.sock:/var/run/docker.sock'
+      - './localstack/ready.d:/etc/localstack/init/ready.d'
+      - localstack-data:/var/lib/localstack
     networks:
       primzel-docker-network:
         aliases:
@@ -89,6 +103,9 @@ services:
       primzel-docker-network:
         aliases:
           - com.stripe.cli
+volumes:
+  postgres-data:
+  localstack-data:
 networks:
   primzel-docker-network:
     driver: bridge

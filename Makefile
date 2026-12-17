@@ -1,3 +1,112 @@
+COMPOSE        ?= docker compose
+WEB_CONTAINER  ?= com.oscar.store
+PG_CONTAINER   ?= com.primzel.psql
+PG_USER        ?= primzel_store
+WAIT_TIMEOUT   ?= 60
+
+# Local settings live in .local.env (git-ignored; see .local.env.example).
+-include .local.env
+LOCAL_STORAGE ?= filesystem
+
+# Host ports for docker-compose. Empty values are auto-picked: defaults when free,
+# otherwise alternates so the stack can run next to other local projects.
+# Override in .local.env or with e.g. `make dev.setup PG_HOST_PORT=5440`.
+port_busy = $(shell nc -z 127.0.0.1 $(1) >/dev/null 2>&1 && echo busy)
+PG_HOST_PORT    := $(or $(PG_HOST_PORT),$(if $(call port_busy,5432),5433,5432))
+# LocalStack listens on the same port inside and outside docker (see docker-compose.yml),
+# so the URLs it hands to the browser work too.
+LOCALSTACK_PORT := $(or $(LOCALSTACK_PORT),$(if $(call port_busy,4566),14566,4566))
+export PG_HOST_PORT LOCALSTACK_PORT LOCAL_STORAGE LOCALSTACK_AUTH_TOKEN
+
+.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup
+
+help:
+	@echo "make dev.setup                                  # One-shot local setup: build, start, wait for DB, migrate"
+	@echo "make dev.setup schema=<schema> email=<email>    # ...plus countries, collectstatic and superuser for a tenant"
+	@echo "make dev.up / dev.down                          # Start / stop the docker-compose stack"
+	@echo "make dev.collectstatic.all                      # Re-upload static files for all tenants (after LocalStack restarts)"
+
+## ---------------------------------------------------------------------------
+## Single-command setup
+## ---------------------------------------------------------------------------
+dev.setup: dev.check dev.env dev.up dev.wait_for_db
+	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py migrate_schemas
+	@if [ -n "$(schema)" ]; then $(MAKE) --no-print-directory dev.tenant_setup schema=$(schema) email=$(email); \
+	else echo "Skipping tenant setup (pass schema=<schema> [email=<email>] to run it)."; fi
+	@echo "Setup complete. App is available at http://localhost:8081"
+
+dev.check:
+	@command -v docker >/dev/null 2>&1 || { echo "docker is not installed"; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "docker daemon is not running"; exit 1; }
+	@$(COMPOSE) version >/dev/null 2>&1 || { echo "'$(COMPOSE)' is not available (override with COMPOSE=docker-compose)"; exit 1; }
+	@if [ "$(LOCAL_STORAGE)" = "s3" ] && [ -z "$$LOCALSTACK_AUTH_TOKEN" ]; then \
+		echo "WARNING: LOCAL_STORAGE=s3 but LOCALSTACK_AUTH_TOKEN is empty; LocalStack will exit and S3 storage will be unavailable."; \
+		echo "         Set it in .local.env (git-ignored), or use LOCAL_STORAGE=filesystem."; \
+	fi
+
+dev.env:
+	@if [ ! -f .local.env ]; then \
+		cp .local.env.example .local.env; \
+		echo "Created .local.env from .local.env.example."; \
+	fi
+	@if [ ! -f e_store_primzel/settings/env/local.py ]; then \
+		cp e_store_primzel/settings/env/local.py.template e_store_primzel/settings/env/local.py; \
+		echo "Created e_store_primzel/settings/env/local.py from template."; \
+	elif grep -q "mysql_backend" e_store_primzel/settings/env/local.py; then \
+		echo "WARNING: e_store_primzel/settings/env/local.py uses a MySQL backend; docker-compose runs PostgreSQL, so migrations will fail."; \
+	fi
+	@if [ ! -f stripe_cli.env ]; then \
+		touch stripe_cli.env; \
+		echo "Created empty stripe_cli.env - add STRIPE_API_KEY and STRIPE_DEVICE_NAME for the Stripe CLI container."; \
+	fi
+
+dev.up:
+	@echo "Using storage=$(LOCAL_STORAGE), host ports: postgres=$(PG_HOST_PORT) localstack=$(LOCALSTACK_PORT)"
+	$(COMPOSE) up -d --build
+
+dev.down:
+	$(COMPOSE) down
+
+dev.wait_for_db:
+	@echo "Waiting for postgres ($(PG_CONTAINER))..."
+	@# Check over TCP on the container's network address: on a fresh volume the image
+	@# first runs a temporary socket-only server for initdb, then restarts.
+	@i=0; until docker exec $(PG_CONTAINER) sh -c 'pg_isready -q -U $(PG_USER) -h "$$(hostname -i | cut -d" " -f1)" -p 5432' >/dev/null 2>&1; do \
+		i=$$((i+1)); if [ $$i -ge $(WAIT_TIMEOUT) ]; then echo "postgres not ready after $(WAIT_TIMEOUT)s"; exit 1; fi; \
+		sleep 1; \
+	done
+	@echo "postgres is ready."
+
+dev.wait_for_localstack:
+	@echo "Waiting for localstack on port $(LOCALSTACK_PORT) (init scripts done)..."
+	@i=0; until curl -s http://localhost:$(LOCALSTACK_PORT)/_localstack/init 2>/dev/null | grep -q '"READY": true'; do \
+		i=$$((i+1)); if [ $$i -ge $(WAIT_TIMEOUT) ]; then echo "localstack not ready after $(WAIT_TIMEOUT)s"; exit 1; fi; \
+		sleep 1; \
+	done
+	@echo "localstack is ready."
+
+# Re-upload static files for every tenant. Needed with LOCAL_STORAGE=s3 after LocalStack
+# is recreated, since the freemium LocalStack tier does not persist S3 objects.
+# Runs one process per schema: `collectstatic_schemas --all-schemas` reuses a single
+# collectstatic instance, which skips every file after the first tenant as "already copied".
+dev.collectstatic.all: dev.wait_for_localstack
+	@schemas=$$(docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py shell -c \
+		"from django_tenants.utils import get_tenant_model; [print('SCHEMA:' + s) for s in get_tenant_model().objects.values_list('schema_name', flat=True)]" \
+		2>/dev/null | sed -n 's/^SCHEMA://p'); \
+	[ -n "$$schemas" ] || { echo "No tenant schemas found (run migrations first)."; exit 1; }; \
+	for s in $$schemas; do \
+		echo "== collectstatic: $$s"; \
+		docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py collectstatic_schemas --noinput --schema=$$s 2>&1 | grep -E "static files? copied|Error" || exit 1; \
+	done
+
+dev.tenant_setup:
+	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py tenant_command oscar_populate_countries --schema=$(schema)
+	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py collectstatic_schemas --noinput --schema=$(schema)
+	@if [ -n "$(email)" ]; then $(MAKE) --no-print-directory dev.create_superuser schema=$(schema) email=$(email); fi
+
+## ---------------------------------------------------------------------------
+## Individual commands
+## ---------------------------------------------------------------------------
 dev.create_superuser:
 	docker exec -it -w /src/backend/ com.oscar.store python3 manage.py tenant_command createsuperuser --email=$(email) --schema=$(schema)
 dev.makemigrations:
