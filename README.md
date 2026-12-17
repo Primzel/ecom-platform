@@ -37,12 +37,25 @@ make dev.setup schema=<schema> email=<email>     # also populate countries, coll
 ```
 
 Local settings live in `.local.env` (git-ignored, created from `.local.env.example` on first run):
-`LOCAL_STORAGE` (`filesystem` or `s3` via LocalStack), `LOCALSTACK_AUTH_TOKEN`, and host port overrides.
+`LOCAL_STORAGE` (`filesystem` or `s3` via LocalStack), `LOCALSTACK_AUTH_TOKEN`, `S3_CORS_ORIGINS`,
+and host port overrides. Both the web and LocalStack containers read this file.
+
+#### LocalStack S3 (`LOCAL_STORAGE=s3`)
+
+- On start, `localstack/ready.d/01-create-buckets.sh` creates the bucket and sets a read-only
+  (GET/HEAD) CORS rule so the site can load fonts and other assets from the bucket.
+- Allowed origins come from `S3_CORS_ORIGINS` (comma-separated; default
+  `http://localhost:8081,http://127.0.0.1:8081`). Add any other tenant hostname you browse locally,
+  then recreate LocalStack: `docker compose up -d --force-recreate localstack`.
+- `make dev.wait_for_localstack` (and so `dev.collectstatic.all`) fails fast if that init script
+  errored, instead of uploading into a missing bucket. Check `docker logs localstack`.
+- `dev.collectstatic.all` prints the end of the failing tenant's output when collectstatic fails.
 
 ### Useful make commands
 
 ```shell
 make dev.up / make dev.down                # Start / stop the stack in the background
+make dev.up.run                            # Start the stack in the foreground (logs in the terminal)
 make dev.collectstatic.all                 # Re-upload static files for all tenants (LOCAL_STORAGE=s3, after LocalStack restarts)
 make dev.migrate                          # Run migrate_schemas
 make dev.makemigrations                   # Generate migrations
@@ -51,6 +64,42 @@ make dev.create_superuser email=<email> schema=<schema>
 make dev.web.shell                        # Shell into web container
 make dev.postgres.shell                   # psql shell
 ```
+
+### Import products from PrestaShop
+
+Imports categories, products, price, stock and images from a PrestaShop shop into one tenant,
+through either API:
+
+- **Admin API (PrestaShop 9, OAuth2)**: create an API client in Advanced Parameters > Admin API
+  with the scopes `product_read` and `category_read`, then export its credentials:
+  `export PRESTASHOP_CLIENT_ID=<id> PRESTASHOP_CLIENT_SECRET=<secret>`
+- **Webservice (legacy)**: create a key in Advanced Parameters > Webservice with GET access to
+  `products`, `categories`, `stock_availables` and `images`: `export PRESTASHOP_WS_KEY=<key>`
+
+The Admin API is used when both client variables are set (force one with `args="--api webservice"`).
+
+```shell
+make dev.import.prestashop schema=<schema> host=https://shop.example.com args="--dry-run"
+make dev.import.prestashop schema=<schema> host=https://shop.example.com
+```
+
+- Products are matched on the PrestaShop reference (or `PS-<id>` when empty), so re-runs update
+  title, description, visibility, categories, price and stock instead of duplicating.
+- Images are downloaded only for products that have none yet; `--skip-images` skips them.
+- Prices are PrestaShop's tax-excluded base price, in `--currency` (default `OSCAR_DEFAULT_CURRENCY`).
+- Combinations (variants) are not imported; each product becomes one standalone product.
+- Other options: `--locale` (Admin API, e.g. `en-US`), `--language` (Webservice language id),
+  `--partner`, `--product-class`, `--limit`. See `--help`.
+- The command refuses to run in the public schema; it only writes to the `--schema` tenant.
+- Categories the shop cannot return (some shops answer HTTP 500 for the hidden Root category)
+  are skipped with a warning instead of stopping the import.
+- Credentials are read from the environment only and never printed or logged.
+
+| Error | Meaning |
+|---|---|
+| `HTTP 401` on `/api/...` | Webservice key wrong, disabled, or the server strips the auth header |
+| `Admin API token request failed ... invalid_client` | Wrong client ID / secret |
+| `HTTP 403: the API client needs the ... scopes` | Add `product_read` and `category_read` to the API client |
 
 ---
 

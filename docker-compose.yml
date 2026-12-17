@@ -72,17 +72,20 @@ services:
     ports:
       - '${LOCALSTACK_PORT:-4566}:${LOCALSTACK_PORT:-4566}'
       - '8055:8080'
-    environment:
-      - SERVICES=s3,route53,ses,iam
-      - DEBUG=1
-      - AWS_ACCESS_KEY_ID=123
-      - AWS_SECRET_ACCESS_KEY=xyz
-      - AWS_DEFAULT_REGION=us-east-2
-      # Persisting S3 state needs a LocalStack license with the snapshot feature; on the
-      # freemium tier objects are lost when the container is recreated (re-run collectstatic).
-      - PERSISTENCE=1
-      - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN:-}
-      - GATEWAY_LISTEN=0.0.0.0:${LOCALSTACK_PORT:-4566}
+#    environment:
+#      - SERVICES=s3,route53,ses,iam
+#      - DEBUG=1
+#      - AWS_ACCESS_KEY_ID=123
+#      - AWS_SECRET_ACCESS_KEY=xyz
+#      - AWS_DEFAULT_REGION=us-east-2
+#      # Persisting S3 state needs a LocalStack license with the snapshot feature; on the
+#      # freemium tier objects are lost when the container is recreated (re-run collectstatic).
+#      - PERSISTENCE=1
+#      - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN:-}
+#      - GATEWAY_LISTEN=0.0.0.0:${LOCALSTACK_PORT:-4566}
+    env_file:
+      - path: .local.env
+        required: false
     volumes:
       - '/var/run/docker.sock:/var/run/docker.sock'
       - './localstack/ready.d:/etc/localstack/init/ready.d'
