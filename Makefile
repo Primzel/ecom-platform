@@ -15,7 +15,7 @@ port_busy = $(shell nc -z 127.0.0.1 $(1) >/dev/null 2>&1 && echo busy)
 PG_HOST_PORT    := $(or $(PG_HOST_PORT),$(if $(call port_busy,5432),5433,5432))
 # LocalStack listens on the same port inside and outside docker (see docker-compose.yml),
 # so the URLs it hands to the browser work too.
-LOCALSTACK_PORT := $(or $(LOCALSTACK_PORT),$(if $(call port_busy,4566),14566,4566))
+LOCALSTACK_PORT := $(or $(LOCALSTACK_PORT),$(if $(call port_busy,4566),4566,4566))
 export PG_HOST_PORT LOCALSTACK_PORT LOCAL_STORAGE LOCALSTACK_AUTH_TOKEN
 
 .PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup
@@ -64,6 +64,10 @@ dev.up:
 	@echo "Using storage=$(LOCAL_STORAGE), host ports: postgres=$(PG_HOST_PORT) localstack=$(LOCALSTACK_PORT)"
 	$(COMPOSE) up -d --build
 
+dev.up.run:
+	@echo "Using storage=$(LOCAL_STORAGE), host ports: postgres=$(PG_HOST_PORT) localstack=$(LOCALSTACK_PORT)"
+	$(COMPOSE) up
+
 dev.down:
 	$(COMPOSE) down
 
@@ -83,6 +87,9 @@ dev.wait_for_localstack:
 		i=$$((i+1)); if [ $$i -ge $(WAIT_TIMEOUT) ]; then echo "localstack not ready after $(WAIT_TIMEOUT)s"; exit 1; fi; \
 		sleep 1; \
 	done
+	@if curl -s http://localhost:$(LOCALSTACK_PORT)/_localstack/init | grep -q '"state": "ERROR"'; then \
+		echo "localstack init script failed (bucket may be missing); see: docker logs localstack"; exit 1; \
+	fi
 	@echo "localstack is ready."
 
 # Re-upload static files for every tenant. Needed with LOCAL_STORAGE=s3 after LocalStack
@@ -96,7 +103,9 @@ dev.collectstatic.all: dev.wait_for_localstack
 	[ -n "$$schemas" ] || { echo "No tenant schemas found (run migrations first)."; exit 1; }; \
 	for s in $$schemas; do \
 		echo "== collectstatic: $$s"; \
-		docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py collectstatic_schemas --noinput --schema=$$s 2>&1 | grep -E "static files? copied|Error" || exit 1; \
+		out=$$(docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py collectstatic_schemas --noinput --schema=$$s 2>&1); \
+		if [ $$? -ne 0 ]; then echo "$$out" | grep -v " DEBUG " | tail -15; exit 1; fi; \
+		echo "$$out" | grep -E "static files? copied"; \
 	done
 
 dev.tenant_setup:
@@ -135,3 +144,13 @@ dev.postgres.shell:
 	docker exec -it com.primzel.psql psql -U postgres
 dev.import.wordpress:
 	docker exec -it -w /src/backend/ com.oscar.store python3 manage.py tenant_command import_from_woocommerce --schema=$(schema) "$(host)" "$(consumer_key)" "$(consumer_secret)"
+# PrestaShop: export credentials first (kept out of the command line):
+#   Admin API (PrestaShop 9):  PRESTASHOP_CLIENT_ID + PRESTASHOP_CLIENT_SECRET  (scopes: product_read, category_read)
+#   Webservice (legacy):       PRESTASHOP_WS_KEY
+# Extra flags via args="...", e.g. args="--dry-run --limit 10 --skip-images --locale en-US".
+dev.import.prestashop:
+	@if [ -z "$$PRESTASHOP_WS_KEY" ] && { [ -z "$$PRESTASHOP_CLIENT_ID" ] || [ -z "$$PRESTASHOP_CLIENT_SECRET" ]; }; then \
+		echo "Set PRESTASHOP_CLIENT_ID and PRESTASHOP_CLIENT_SECRET (Admin API) or PRESTASHOP_WS_KEY (Webservice) first."; exit 1; \
+	fi
+	docker exec -it -e PRESTASHOP_CLIENT_ID -e PRESTASHOP_CLIENT_SECRET -e PRESTASHOP_WS_KEY -w /src/backend/ $(WEB_CONTAINER) \
+		python3 manage.py tenant_command import_from_prestashop --schema=$(schema) "$(host)" $(args)
