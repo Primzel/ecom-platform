@@ -24,9 +24,12 @@ def import_categories_from_wordpress(*args, **kwargs):
     :return:
     """
 
-    host = kwargs.get('host', "http://www.hoko.pk")
-    consumer_key = kwargs.get('consumer_key', "ck_5370bb23c2327f912da64abf4ced3e0c5c8363d2")
-    consumer_secret = kwargs.get('consumer_secret', "cs_cbdd51bafd47fa9356401f09fa321e0f95080f7e")
+    missing = [name for name in ('host', 'consumer_key', 'consumer_secret') if not kwargs.get(name)]
+    if missing:
+        raise ValueError('Missing WooCommerce import arguments: {}'.format(', '.join(missing)))
+    host = kwargs['host']
+    consumer_key = kwargs['consumer_key']
+    consumer_secret = kwargs['consumer_secret']
 
     kwargs = dict(
         url=host,
