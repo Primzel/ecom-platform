@@ -1,5 +1,6 @@
 import datetime
 
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django_tenants.utils import get_tenant_model
@@ -100,6 +101,34 @@ class ResolverTests(SubscriptionTestCase):
         self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 7)
         self.sub.refresh_from_db()
         self.sub.tier = Tier.objects.get(slug='legacy')
-        self.sub.save()
+        self.sub.save()  # tenant change: the subscription signal must clear this tenant's cache
+        self.assertEqual(resolver.get_entitlements(self.tenant).tier_slug, 'legacy')
         TenantEntitlementOverride.objects.all().delete()
         self.assertIsNone(resolver.get_limit(self.tenant, 'catalogue.max_products'))
+
+    def test_saving_an_entitlement_clears_the_cache(self):
+        self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 100)
+        self.tier.values.filter(entitlement__key='catalogue.max_products').update(limit=9)  # no signal: stale
+        self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 100)
+        entitlement = Entitlement.objects.get(key='catalogue.max_products')
+        entitlement.label = 'ACME-TEST label'
+        entitlement.save()
+        self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 9)
+
+    def test_evicted_generation_does_not_revive_old_entries(self):
+        self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 100)
+        set_value(self.tier, 'catalogue.max_products', limit=5)  # bumps the generation
+        cache.delete(resolver.GENERATION_KEY)  # eviction
+        self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 5)
+
+    def test_missing_fallback_tier_is_logged(self):
+        fallback = Tier.fallback()
+        TenantSubscription.objects.filter(tier=fallback).delete()
+        fallback.delete()  # its TierEntitlement rows go with it (CASCADE on tier)
+        TenantSubscription.objects.filter(tenant=self.tenant).delete()
+        with self.assertLogs('primzel.subscriptions', level='ERROR') as logs:
+            ents = resolver.get_entitlements(self.tenant)
+        self.assertEqual(ents.status, status.NONE)
+        self.assertEqual(ents.tier_slug, '')
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('no fallback tier configured; schema={}'.format(self.tenant.schema_name), logs.output[0])

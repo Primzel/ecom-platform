@@ -1,3 +1,5 @@
+import logging
+import time
 from dataclasses import dataclass, field
 
 from django.conf import settings
@@ -6,6 +8,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django_tenants.utils import get_public_schema_name
 
 from apps.subscriptions import registry, status
+
+logger = logging.getLogger('primzel.subscriptions')
 
 CACHE_TTL = 300
 GENERATION_KEY = 'entitlements:generation'
@@ -40,11 +44,17 @@ def _known(key, kind):
     return False
 
 
+def _fresh_generation():
+    # Nanosecond clock: a counter re-seeded after eviction never repeats an earlier value.
+    return time.time_ns()
+
+
 def _generation():
-    return cache.get_or_set(GENERATION_KEY, 1, None)
+    return cache.get_or_set(GENERATION_KEY, _fresh_generation, None)
 
 
 def _cache_key(schema_name):
+    # Bump "v1" if the Entitlements dataclass changes shape (old pickles would lack fields).
     return 'entitlements:v1:{}:{}'.format(_generation(), schema_name)
 
 
@@ -53,7 +63,7 @@ def bump_generation():
     try:
         cache.incr(GENERATION_KEY)
     except ValueError:
-        cache.set(GENERATION_KEY, 2, None)
+        cache.set(GENERATION_KEY, _fresh_generation(), None)
 
 
 def invalidate_tenant(tenant):
@@ -90,6 +100,8 @@ def _resolve(tenant):
 
     use_overrides = state not in (status.EXPIRED, status.NONE)
     tier = sub.tier if use_overrides else Tier.fallback()
+    if tier is None:
+        logger.error('no fallback tier configured; schema=%s gets registry defaults', tenant.schema_name)
     if tier is not None:
         rows = TierEntitlement.objects.filter(tier=tier, entitlement__is_active=True).select_related('entitlement')
         for row in rows:
