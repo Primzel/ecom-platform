@@ -142,8 +142,12 @@ OSCAR_DASHBOARD_NAVIGATION += [
     },
     {
         'label': _('Settings'),
-        'icon': 'glyphicon-tree-conifer',
+        'icon': 'fas fa-cog',
         'children': [
+            {
+                'label': _('Store settings'),
+                'url_name': 'dashboard:store_settings:store-settings',
+            },
             {
                 'label': _('Banners'),
                 'url_name': 'dashboard:dashboard_banners:banner-list',

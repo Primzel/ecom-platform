@@ -1,3 +1,4 @@
+from django.urls import path
 from django.utils.translation import gettext_lazy as _
 from oscar.core.application import OscarDashboardConfig
 
@@ -13,4 +14,11 @@ class SettingsConfig(OscarDashboardConfig):
     permissions_map = {}
 
     def get_urls(self):
-        return self.post_process_urls([])
+        from apps.dashboard.settings import views
+        urls = [
+            path('', views.StoreSettingsView.as_view(), name='store-settings'),
+            path('data/', views.SettingsDataView.as_view(), name='store-settings-data'),
+            path('logo/', views.LogoView.as_view(), name='store-settings-logo'),
+            path('test-email/', views.TestEmailView.as_view(), name='store-settings-test-email'),
+        ]
+        return self.post_process_urls(urls)
