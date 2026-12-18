@@ -2698,3 +2698,20 @@ git commit -m "chore(menus): remove legacy menu pages and document the editor (#
 - **Link-type control:** it's rendered as inline radio buttons rather than a button group, which is simpler and accessible.
 - **Cache freshness:** the storefront cache lasts 15 minutes. Menu edits show immediately (new version, new key). Changes to a linked product or category (e.g. made non-public) show within 15 minutes.
 - **Legacy URLs:** they get permanent redirects, as the spec required. Old item-level URLs land on the menu's editor.
+
+## Changes made during implementation
+
+- **eggs theme (found in Task 3):** the live `eggs` theme renders the primary menu as a 3-column
+  "Departments" mega-menu with an image per top-level item, and called `menu_tree depth=1`. With
+  approval, it now uses the new nested tree (`menu_rows` filter for the grid), keeps item images, and
+  its column headings are links.
+- **Item images (approved with the above):** `POST <menu>/items/<item>/image/` (multipart `image`, or
+  `remove=1`; needs `version`) via `services.set_item_image`. Uploads are checked with Pillow
+  (`forms.ImageField`) and capped at 5 MB; audit actions `item_image_updated` / `item_image_removed`.
+  The editor's tree data has `image_url`; the edit panel shows an Image field for saved items.
+- **Tests:** a project `TenantTestCase` in `tests/utils.py` fills the tenant's required fields; view
+  tests use plain file/static storage.
+- **Editor form** has `class="no-widget-init"` so Oscar's `dashboard.js` does not re-initialise the
+  AJAX pickers with default select2 options.
+- **Preview page** loads Oscar's `oscar/css/styles.css`, since `oscar/base.html` loads no CSS.
+- **Local setup:** with `LOCAL_STORAGE=s3`, new static files need `make dev.collectstatic.all`.
