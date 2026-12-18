@@ -7,6 +7,8 @@ from django.db import connection
 from django.test import SimpleTestCase
 from django_tenants.test.cases import TenantTestCase
 
+from apps.subscriptions.testing import put_on_unlimited_tier
+
 COMMAND = 'import_from_prestashop'
 CLIENT = 'apps.dashboard.catalogue.management.commands.import_from_prestashop.PrestaShopClient'
 ADMIN_CLIENT = 'apps.dashboard.catalogue.management.commands.import_from_prestashop.AdminApiClient'
@@ -28,10 +30,8 @@ class CommandTests(TenantTestCase):
 
     def setUp(self):
         super().setUp()
-        # Plan gating has its own tests (apps.subscriptions.tests.test_importers).
-        patcher = mock.patch('apps.dashboard.catalogue.management.commands.import_from_prestashop.require_feature')
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # Real plan gate runs; the legacy tier has every feature on.
+        put_on_unlimited_tier(self.tenant)
 
     def test_rejects_non_http_host(self):
         with self.assertRaisesMessage(CommandError, 'http(s) URL'):
@@ -75,3 +75,16 @@ class CommandTests(TenantTestCase):
     def test_admin_api_requires_both_client_credentials(self):
         with self.assertRaisesMessage(CommandError, 'PRESTASHOP_CLIENT_SECRET'):
             call_command(COMMAND, 'https://shop.example.test', api='admin')
+
+    @mock.patch.dict('os.environ', {'PRESTASHOP_WS_KEY': 'ENV-TEST-KEY'}, clear=True)
+    def test_runs_when_feature_enabled(self):
+        with mock.patch(CLIENT) as client_cls:
+            client = client_cls.return_value
+            client.list.side_effect = lambda resource, **_: iter(
+                [{'id': 1, 'reference': 'ACME-TEST-001', 'price': '1', 'name': 'X'}] if resource == 'products' else [])
+            out = StringIO()
+            call_command(COMMAND, 'https://shop.example.test', skip_images=True, stdout=out)
+
+        client_cls.assert_called_once_with('https://shop.example.test', 'ENV-TEST-KEY')
+        self.assertIn('created 1', out.getvalue())
+        self.assertNotIn('ENV-TEST-KEY', out.getvalue())

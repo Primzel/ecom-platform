@@ -2,6 +2,7 @@ from io import StringIO
 from unittest import mock
 
 from django.core.management import CommandError, call_command
+from django.db import connection
 from oscar.core.loading import get_model
 
 from apps.subscriptions.guards import FeatureDisabled
@@ -32,6 +33,8 @@ def woo_product(i, categories=()):
             'images': [], 'categories': list(categories), 'permalink': 'https://shop.example.test/{}'.format(i)}
 
 
+WOO = 'celery_tasks.wordpress_import_tasks'
+PS_CMD = 'apps.dashboard.catalogue.management.commands.import_from_prestashop'
 CREDENTIALS = {'host': 'https://shop.example.test', 'consumer_key': 'ck_ACME-TEST', 'consumer_secret': 'cs_ACME-TEST'}
 
 
@@ -50,21 +53,35 @@ class ImporterTests(SubscriptionTestCase):
                 mock.patch('celery_tasks.wordpress_import_tasks.get_categories', return_value=[]), \
                 mock.patch('celery_tasks.wordpress_import_tasks.get_products', return_value=[]), \
                 mock.patch('celery_tasks.wordpress_import_tasks.oscar_friendly_products', return_value=products):
-            import_categories_from_wordpress(**CREDENTIALS)
+            return import_categories_from_wordpress(**CREDENTIALS)
 
     def test_prestashop_command_refused_without_feature(self):
-        with self.assertRaisesMessage(CommandError, 'not included in this store'):
-            call_command('import_from_prestashop', 'https://shop.example.test', '--ws-key', 'acme-test',
-                         stdout=StringIO())
+        # Nothing may reach the remote store: credentials must never be sent to a third party.
+        with mock.patch(PS_CMD + '.PrestaShopClient') as ws_client, mock.patch(PS_CMD + '.AdminApiClient') as admin_client:
+            with self.assertRaisesMessage(CommandError, 'not included in this store'):
+                call_command('import_from_prestashop', 'https://shop.example.test', '--ws-key', 'acme-test',
+                             stdout=StringIO())
+        ws_client.assert_not_called()
+        admin_client.assert_not_called()
 
     def test_woocommerce_command_refused_without_feature(self):
-        with self.assertRaisesMessage(CommandError, 'not included in this store'):
-            call_command('import_from_woocommerce', 'https://shop.example.test', 'acme-test', 'acme-test',
-                         stdout=StringIO())
+        with mock.patch(WOO + '.Client') as client, mock.patch(WOO + '.get_categories') as get_categories, \
+                mock.patch(WOO + '.get_products') as get_products:
+            with self.assertRaisesMessage(CommandError, 'not included in this store'):
+                call_command('import_from_woocommerce', 'https://shop.example.test', 'acme-test', 'acme-test',
+                             stdout=StringIO())
+        client.assert_not_called()
+        get_categories.assert_not_called()
+        get_products.assert_not_called()
 
     def test_woocommerce_function_refused_without_feature(self):
-        with self.assertRaises(FeatureDisabled):
-            self.run_woo([])
+        with mock.patch(WOO + '.Client') as client, mock.patch(WOO + '.get_categories') as get_categories, \
+                mock.patch(WOO + '.get_products') as get_products:
+            with self.assertRaises(FeatureDisabled):
+                import_categories_from_wordpress(**CREDENTIALS)
+        client.assert_not_called()
+        get_categories.assert_not_called()
+        get_products.assert_not_called()
 
     def test_prestashop_importer_stops_creating_at_limit(self):
         stats = self.run_prestashop(FakeSource(5))
@@ -102,6 +119,31 @@ class ImporterTests(SubscriptionTestCase):
         set_value(self.tier, 'catalogue.max_categories', limit=1)
         from apps.subscriptions import resolver
         resolver.invalidate_tenant(self.tenant)
-        self.run_woo([woo_product(0, ['ACME-TEST A > ACME-TEST B']), woo_product(1)])
+        stats = self.run_woo([woo_product(0, ['ACME-TEST A > ACME-TEST B']), woo_product(1)])
         self.assertEqual(Product.objects.count(), 2)
         self.assertEqual(Category.objects.count(), 1)
+        self.assertEqual(stats, {'skipped_limit': 0, 'skipped_category_limit': 0, 'skipped_category_links': 1})
+
+    def test_woocommerce_import_reports_skips(self):
+        set_value(self.tier, 'catalogue.import_woocommerce', enabled=True)
+        set_value(self.tier, 'catalogue.max_categories', limit=1)
+        from apps.subscriptions import resolver
+        resolver.invalidate_tenant(self.tenant)
+        products = [woo_product(0, ['ACME-TEST A > ACME-TEST B']), woo_product(1), woo_product(2)]
+        with mock.patch(WOO + '.Client'), \
+                mock.patch(WOO + '.get_categories', return_value=[]), \
+                mock.patch(WOO + '.get_products', return_value=[]), \
+                mock.patch(WOO + '.oscar_friendly_products', return_value=products), \
+                mock.patch(WOO + '.stringify_breadcrumbs', return_value=['ACME-TEST C > ACME-TEST D']):
+            out = StringIO()
+            call_command('import_from_woocommerce', *CREDENTIALS.values(), stdout=out)
+        # 2 products fit; the third is over the limit. Category C is created (limit 1); C > D is skipped,
+        # and product 0's link to A > B is skipped.
+        self.assertEqual(Product.objects.count(), 2)
+        self.assertIn('skipped at plan limit: 1 products, 1 categories, 1 category links', out.getvalue())
+
+    def test_woocommerce_command_refuses_public_schema(self):
+        with mock.patch(WOO + '.Client') as client, mock.patch.object(connection, 'schema_name', 'public'):
+            with self.assertRaisesMessage(CommandError, 'public schema'):
+                call_command('import_from_woocommerce', *CREDENTIALS.values(), stdout=StringIO())
+        client.assert_not_called()

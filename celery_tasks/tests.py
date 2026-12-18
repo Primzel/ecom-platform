@@ -24,6 +24,8 @@ class WordpressImportCredentialsTests(SimpleTestCase):
             client.assert_not_called()
 
     def test_passes_given_credentials_to_client(self):
+        # SimpleTestCase has no tenant/database, so the plan gate is mocked here; the real gate is covered in
+        # apps.subscriptions.tests.test_importers.
         with mock.patch('celery_tasks.wordpress_import_tasks.Client') as client, \
                 mock.patch('celery_tasks.wordpress_import_tasks.require_feature'), \
                 mock.patch('celery_tasks.wordpress_import_tasks.get_categories', return_value=[]), \

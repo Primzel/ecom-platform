@@ -23,7 +23,8 @@ def import_categories_from_wordpress(*args, **kwargs):
     :param host: base url of woocommerce host.
     :param consumer_key: woocommerce consumer key
     :param consumer_secret: woocommerce consumer secret
-    :return:
+    :return: stats dict: skipped_limit (products), skipped_category_limit (categories),
+        skipped_category_links (product-to-category links not made because the category was not created).
     """
 
     missing = [name for name in ('host', 'consumer_key', 'consumer_secret') if not kwargs.get(name)]
@@ -44,20 +45,22 @@ def import_categories_from_wordpress(*args, **kwargs):
     chained_categories = format_oscar_friendly_breadcrumb_chain(categories)
     breadcrumbs_list = stringify_breadcrumbs(chained_categories)
 
+    stats = {'skipped_limit': 0, 'skipped_category_limit': 0, 'skipped_category_links': 0}
+
     def create_category(breadcrumbs_list):
         for breadcrumb in breadcrumbs_list:
             try:
                 create_from_breadcrumbs(breadcrumb)
             except LimitReached:
-                logger.warning('woocommerce import: plan category limit reached; new categories are skipped')
-                return
+                # Keep going: later breadcrumbs that already exist (or share existing ancestors) still resolve.
+                stats['skipped_category_limit'] += 1
+                continue
 
     create_category(breadcrumbs_list)
     logger.info('category import completed from {wordpress_host}'.format(wordpress_host=host))
     woo_products = get_products(client=client)
     products = oscar_friendly_products(woo_products, categories)
 
-    skipped_limit = 0
     for product in products:
         upc = product['upc']
         if upc:
@@ -66,7 +69,7 @@ def import_categories_from_wordpress(*args, **kwargs):
             try:
                 oscar_product, p_created = Product.objects.get_or_create(upc=upc, product_class=product_class)
             except LimitReached:
-                skipped_limit += 1
+                stats['skipped_limit'] += 1
                 continue
 
             if t_created:
@@ -108,10 +111,11 @@ def import_categories_from_wordpress(*args, **kwargs):
                     category_string = create_from_breadcrumbs(breadcrumbs)
                     ProductCategory.objects.update_or_create(product=oscar_product, category=category_string)
                 except LimitReached:
-                    pass
+                    stats['skipped_category_links'] += 1
 
         else:
             logger.info('missing sku value for product {permalink}'.format(permalink=product['permalink']))
             continue
 
-    logger.info('woocommerce import finished; skipped at plan limit: %s', skipped_limit)
+    logger.info('woocommerce import finished; skipped at plan limit: %s', stats)
+    return stats
