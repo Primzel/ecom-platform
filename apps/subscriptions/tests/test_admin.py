@@ -353,10 +353,4 @@ class SharedAuthSettingsTests(SubscriptionTestCase):
         shared = install_apps.SHARED_APPS
         self.assertLess(shared.index('django.contrib.contenttypes'), shared.index('django.contrib.auth'))
         self.assertEqual(len(settings.INSTALLED_APPS), len(set(settings.INSTALLED_APPS)))
-
-    def test_public_schema_has_auth_tables(self):
-        connection.set_schema_to_public()
-        self.addCleanup(connection.set_tenant, self.tenant)
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT to_regclass('public.auth_user'), to_regclass('public.django_session')")
-            self.assertEqual(cursor.fetchone(), ('auth_user', 'django_session'))
+        # That the public schema really gets the tables is tested in test_public_auth_migration.
