@@ -15,6 +15,8 @@ FREE_VALUES = {
 def forwards(apps, schema_editor):
     if schema_editor.connection.schema_name != get_public_schema_name():
         return
+    # Deliberately uses the current registry and sync rather than a frozen copy: keys added
+    # later are synced by the post_migrate hook anyway.
     from apps.subscriptions import registry
     from apps.subscriptions.sync import sync_entitlements
     Entitlement = apps.get_model('subscriptions', 'Entitlement')
