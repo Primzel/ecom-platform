@@ -24,6 +24,10 @@ class ConvertLegacyHtmlTests(SimpleTestCase):
         result = convert_legacy_html('<a href="/acme-test/"><img src="/x.png"></a><p>Text</p>')
         self.assertEqual((result['button_text'], result['link_url'], result['subheading']), ('', '', 'Text'))
 
+    def test_overlong_link_is_not_a_button(self):
+        result = convert_legacy_html('<a href="/acme-test/' + 'x' * 600 + '">Go</a>')
+        self.assertEqual((result['link_url'], result['button_text'], result['subheading']), ('', '', 'Go'))
+
     def test_lengths_are_capped_and_empty_input_is_fine(self):
         result = convert_legacy_html('<h1>{}</h1><p>{}</p>'.format('H' * 300, 'B' * 300))
         self.assertEqual((len(result['heading']), len(result['subheading'])), (120, 255))

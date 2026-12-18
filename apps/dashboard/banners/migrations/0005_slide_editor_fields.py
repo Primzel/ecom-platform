@@ -23,9 +23,9 @@ class Migration(migrations.Migration):
         migrations.AlterField(model_name='bannerimage', name='legacy_content',
                               field=models.TextField(blank=True, verbose_name='Original content')),
         migrations.AlterField(model_name='bannerimage', name='image', field=models.ImageField(
-            blank=True, upload_to=apps.dashboard.banners.models.banner_image_upload_to, verbose_name='Desktop image')),
+            blank=True, max_length=255, upload_to=apps.dashboard.banners.models.banner_image_upload_to, verbose_name='Desktop image')),
         migrations.AddField(model_name='bannerimage', name='mobile_image', field=models.ImageField(
-            blank=True, upload_to=apps.dashboard.banners.models.banner_image_upload_to, verbose_name='Mobile image')),
+            blank=True, max_length=255, upload_to=apps.dashboard.banners.models.banner_image_upload_to, verbose_name='Mobile image')),
         migrations.AddField(model_name='bannerimage', name='alt_text',
                             field=models.CharField(blank=True, max_length=255, verbose_name='Alt text')),
         migrations.AddField(model_name='bannerimage', name='heading',

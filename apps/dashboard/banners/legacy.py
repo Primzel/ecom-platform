@@ -13,6 +13,8 @@ from apps.dashboard.configurable_menu.links import validate_menu_url
 HEADING_TAGS = {'h1', 'h2', 'h3', 'h4'}
 SKIP_TAGS = {'script', 'style'}
 BLOCK_TAGS = {'p', 'div', 'br', 'li', 'ul', 'ol', 'section', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
+# Matches max_length of BannerImage.link_url; a longer href would not fit the column.
+MAX_URL_LENGTH = 500
 LIMITS = {'heading': 120, 'subheading': 255, 'button_text': 40}
 
 
@@ -43,6 +45,8 @@ class _SlideParser(HTMLParser):
             self.in_heading = True
         elif tag == 'a' and not self.link_url:
             href = (dict(attrs).get('href') or '').strip()
+            if len(href) > MAX_URL_LENGTH:
+                return
             try:
                 validate_menu_url(href)
             except ValidationError:

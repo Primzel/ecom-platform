@@ -55,8 +55,10 @@ class BannerImage(LinkTargetMixin, models.Model):
     link_required = False
 
     banner = models.ForeignKey(Banner, on_delete=models.CASCADE, related_name='images')
-    image = models.ImageField(_('Desktop image'), upload_to=banner_image_upload_to, blank=True)
-    mobile_image = models.ImageField(_('Mobile image'), upload_to=banner_image_upload_to, blank=True)
+    image = models.ImageField(_('Desktop image'), upload_to=banner_image_upload_to, blank=True,
+                              max_length=255)
+    mobile_image = models.ImageField(_('Mobile image'), upload_to=banner_image_upload_to, blank=True,
+                              max_length=255)
     alt_text = models.CharField(_('Alt text'), max_length=255, blank=True)
     heading = models.CharField(_('Heading'), max_length=120, blank=True)
     subheading = models.CharField(_('Subheading'), max_length=255, blank=True)
