@@ -1,0 +1,13 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Not in your plan" %} | {{ block.super }}{% endblock %}
+{% block dashboard_content %}
+  <div class="card card-body">
+    <h2><i class="fas fa-lock"></i> {% blocktrans with label=feature_label %}{{ label }} isn't included in your plan{% endblocktrans %}</h2>
+    <p>{% trans "Your existing content is safe. Upgrade your plan to use this feature again." %}</p>
+    <p>
+      <a class="btn btn-secondary" href="{% url 'dashboard:index' %}">{% trans "Back to dashboard" %}</a>
+      {% if upgrade_url %}<a class="btn btn-primary" href="{{ upgrade_url }}" rel="noopener">{% trans "Upgrade" %}</a>{% endif %}
+    </p>
+  </div>
+{% endblock %}
