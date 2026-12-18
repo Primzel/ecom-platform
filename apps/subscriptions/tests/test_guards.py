@@ -5,7 +5,7 @@ from oscar.core.loading import get_model
 from apps.subscriptions.guards import FeatureDisabled, LimitReached, check_can_create, require_feature
 from apps.subscriptions.tests.utils import (SubscriptionTestCase, make_category, make_product, make_tier, make_user,
                                             set_value, subscribe)
-from apps.subscriptions.usage import count_usage
+from apps.subscriptions.usage import count_usage, usage_for
 
 Product = get_model('catalogue', 'Product')
 
@@ -60,6 +60,22 @@ class GuardTests(SubscriptionTestCase):
         get_user_model().objects.filter(username='acme-test-staff-1').update(is_active=False)
         make_user('acme-test-staff-3', staff=True)
 
+    def test_staff_reactivation_counts(self):
+        dormant = make_user('acme-test-dormant')
+        get_user_model().objects.filter(pk=dormant.pk).update(is_staff=True, is_active=False)
+        make_user('acme-test-staff-1', staff=True)  # takes the only seat
+        dormant.refresh_from_db()
+        dormant.is_active = True
+        with self.assertRaises(LimitReached):
+            dormant.save()
+
+    def test_editing_counted_staff_at_limit_never_raises(self):
+        staff = make_user('acme-test-staff-1', staff=True)
+        staff.first_name = 'ACME-TEST edited'
+        staff.save()
+        staff.refresh_from_db()
+        self.assertEqual(staff.first_name, 'ACME-TEST edited')
+
     def test_custom_domain_limit(self):
         Domain = get_tenant_domain_model()
         with self.assertRaises(LimitReached):
@@ -70,3 +86,12 @@ class GuardTests(SubscriptionTestCase):
         for n in range(3):
             make_product('ACME-TEST {}'.format(n))
         check_can_create(self.tenant, 'catalogue.max_products')
+
+    def test_usage_counts_refuse_another_tenants_schema(self):
+        other = type(self.tenant)(schema_name='acme_test_other')  # unsaved
+        for key in ('catalogue.max_products', 'catalogue.max_categories', 'staff.max_users'):
+            with self.assertRaises(ValueError):
+                count_usage(other, key)
+        with self.assertRaises(ValueError):
+            usage_for(other)
+        count_usage(other, 'domains.max_custom')  # public-schema table filtered by tenant_id: allowed
