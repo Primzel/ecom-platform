@@ -69,6 +69,37 @@ def _validate_override(entitlement, enabled, limit, unlimited, expires_at):
         raise ValidationError(errors)
 
 
+def validate_values(entitlement, enabled=False, limit=0, unlimited=False, expires_at=None):
+    """Raise ValidationError (keyed by field) if the values do not fit the entitlement's kind."""
+    _validate_override(entitlement, enabled, limit or 0, unlimited, expires_at)
+
+
+@transaction.atomic
+def record_tier_edit(tier, actor, note, changes=None, fields=None):
+    """An admin edited a tier: every store on it is affected, so each gets an event.
+
+    `changes` maps entitlement key -> {'old': {...}, 'new': {...}}; `fields` maps tier field -> {'old', 'new'}.
+    Call inside the transaction that saved the tier, so a rollback leaves no event or audit line.
+    """
+    note = _require_text(note, 'note')
+    changes, fields = changes or {}, fields or {}
+    for sub in TenantSubscription.objects.filter(tier=tier).select_related('tenant'):
+        _record(sub.tenant, 'tier_edited', actor, note, keys=list(changes), tier=tier.slug, changes=changes,
+                fields=fields)
+    actor_id, _label = _actor(actor)
+    key_text = ','.join(sorted(changes)) or '-'
+    field_text = ','.join(sorted(fields)) or '-'
+    slug = tier.slug
+
+    def after_commit():
+        # One tier-level line, even when no store is on the tier yet. The note is never logged.
+        audit_log.info('subscription_audit action=tier_edited tier=%s keys=%s fields=%s actor_id=%s', slug,
+                       key_text, field_text, actor_id or '-')
+        resolver.bump_generation()
+
+    transaction.on_commit(after_commit)
+
+
 @transaction.atomic
 def assign_tier(tenant, tier, current_period_end, billing_cycle, actor, note=''):
     sub = TenantSubscription.objects.select_for_update().select_related('tier').filter(tenant=tenant).first()
