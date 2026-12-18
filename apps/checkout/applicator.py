@@ -2,14 +2,8 @@ from decimal import Decimal as D
 
 from oscar.apps.checkout import applicator
 
+from apps.checkout.gateways import as_int
 from apps.checkout.surcharges import FlatCharge
-
-
-def _as_int(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 class SurchargeApplicator(applicator.SurchargeApplicator):
@@ -22,7 +16,7 @@ class SurchargeApplicator(applicator.SurchargeApplicator):
     def get_surcharges(self, basket, **kwargs):
         from apps.checkout.gateways import allowed_payment_methods
 
-        payment_method = allowed_payment_methods().filter(pk=_as_int(self.get_payment_method())).first()
+        payment_method = allowed_payment_methods().filter(pk=as_int(self.get_payment_method())).first()
         if payment_method is None or payment_method.charges <= 0:
             return ()
         return (

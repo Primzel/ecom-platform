@@ -1,11 +1,12 @@
 from decimal import Decimal as D
+from unittest import mock
 
 from django.contrib.messages.storage.fallback import FallbackStorage
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from oscar.apps.payment.exceptions import UnableToTakePayment
 
 from apps.checkout.applicator import SurchargeApplicator
-from apps.checkout.gateways import allowed_payment_methods, enabled_gateway_slugs
+from apps.checkout.gateways import allowed_payment_methods, as_int, enabled_gateway_slugs
 from apps.checkout.views import PaymentDetailsView
 from apps.payment.models import PaymentMethod
 from apps.subscriptions.tests.utils import SubscriptionTestCase, make_tier, set_value, subscribe
@@ -29,6 +30,7 @@ class GatewayTests(SubscriptionTestCase):
         self.cod = make_method('cod', charges=5)
         self.stripe = make_method('stripe', charges=5)
         self.unknown = make_method('acme-test-gateway')
+        self.paypal = make_method('paypal')
 
     def _view(self, post=None, session=None):
         request = RequestFactory().post('/checkout/payment-details/', post or {})
@@ -81,3 +83,83 @@ class GatewayTests(SubscriptionTestCase):
         request.session = {}
         charges = SurchargeApplicator(request=request).get_surcharges(basket=None)
         self.assertEqual(charges[0].incl_tax, D('5'))
+
+    def test_as_int(self):
+        self.assertEqual(as_int('7'), 7)
+        self.assertIsNone(as_int('x'))
+        self.assertIsNone(as_int(None))
+
+    def test_non_feature_key_never_enables_gateway(self):
+        from apps.subscriptions.resolver import Entitlements
+        fake = Entitlements(status='active', values={'payments.gateway.acme-test-gateway': 5,
+                                                     'payments.gateway.cod': True})
+        with override_settings(SUBSCRIPTIONS_STRICT_KEYS=False), mock.patch('apps.checkout.gateways.get_entitlements', return_value=fake):
+            self.assertEqual(enabled_gateway_slugs(self.tenant), {'cod'})
+
+    def test_render_preview_does_not_store_disallowed_value(self):
+        view, request = self._view({'payment_method': self.stripe.pk})
+        with mock.patch('oscar.apps.checkout.views.PaymentDetailsView.render_preview', return_value='ok'):
+            view.render_preview(request)
+        self.assertIsNone(request.session['selected_payment_method'])
+
+    def test_place_order_does_not_redirect_for_disallowed_method(self):
+        view, request = self._view({'payment_method': self.stripe.pk})
+        with mock.patch('oscar.apps.checkout.views.PaymentDetailsView.handle_place_order_submission',
+                        return_value='response'):
+            with mock.patch('primzel.payment_gateways.gateway.stripe.client.Client.redirect', create=True) as redirect:
+                self.assertEqual(view.handle_place_order_submission(request), 'response')
+        redirect.assert_not_called()
+
+    def test_context_processor_returns_nothing_on_public_schema(self):
+        from django_tenants.utils import get_public_schema_name
+
+        from apps.dashboard.settings.context_processors import store
+        with mock.patch('apps.dashboard.settings.context_processors.connection') as conn:
+            conn.schema_name = get_public_schema_name()
+            self.assertEqual(store(RequestFactory().get('/')), {})
+
+    # A payment already captured in the browser is never lost, even if the tier dropped the gateway meanwhile.
+    PAYLOAD = '{"id": "ACME-TEST-CAPTURE-001"}'
+
+    def test_disallowed_paypal_with_capture_is_accepted_and_logged(self):
+        view, request = self._view({'payment_method': self.paypal.pk, 'paypal_transaction_detail_object': self.PAYLOAD})
+        request.basket = mock.Mock(id=4242)
+        with self.assertLogs('primzel.subscriptions', level='WARNING') as logs:
+            self.assertEqual(view.get_allowed_payment_method(request, allow_captured=True), self.paypal)
+            with mock.patch('oscar.apps.checkout.views.PaymentDetailsView.render_preview', return_value='ok'):
+                self.assertEqual(view.handle_payment_details_submission(request), 'ok')
+        output = '\n'.join(logs.output)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('schema={}'.format(self.tenant.schema_name), output)
+        self.assertIn('basket_id=4242', output)
+        self.assertIn('gateway=paypal', output)
+        self.assertNotIn('ACME-TEST-CAPTURE-001', output)
+
+    def test_disallowed_paypal_without_capture_is_refused(self):
+        view, request = self._view({'payment_method': self.paypal.pk})
+        self.assertIsNone(view.get_allowed_payment_method(request, allow_captured=True))
+        self.assertEqual(view.handle_payment_details_submission(request).status_code, 302)
+        with self.assertRaises(UnableToTakePayment):
+            view.handle_payment('ACME-TEST-001', None)
+
+    def test_disallowed_other_gateway_with_junk_paypal_field_is_refused(self):
+        view, request = self._view({'payment_method': self.stripe.pk, 'paypal_transaction_detail_object': self.PAYLOAD})
+        self.assertIsNone(view.get_allowed_payment_method(request, allow_captured=True))
+        with self.assertRaises(UnableToTakePayment):
+            view.handle_payment('ACME-TEST-001', None)
+
+    def test_capture_exception_is_opt_in(self):
+        view, request = self._view({'payment_method': self.paypal.pk, 'paypal_transaction_detail_object': self.PAYLOAD})
+        self.assertIsNone(view.get_allowed_payment_method(request))
+
+    def test_handle_payment_proceeds_for_captured_paypal(self):
+        view, request = self._view({'payment_method': self.paypal.pk, 'paypal_object_str': self.PAYLOAD})
+        client = mock.Mock()
+        client.Client.handle_payment.return_value = (mock.Mock(), True)
+        total = mock.Mock(currency='USD', incl_tax=D('1'))
+        with mock.patch('apps.checkout.views.Source'), mock.patch.object(view, 'add_payment_source') as add, \
+                mock.patch('apps.checkout.views.importlib.import_module', return_value=client), \
+                self.assertLogs('primzel.subscriptions'):
+            view.handle_payment('ACME-TEST-001', total)
+        add.assert_called_once()
+        self.assertEqual(view._payment_method, self.paypal)

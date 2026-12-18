@@ -3,6 +3,7 @@ import logging
 
 from django.contrib import messages
 from django.contrib.sites.shortcuts import get_current_site
+from django.db import connection
 from django.shortcuts import redirect
 from django.urls import reverse, NoReverseMatch
 from django.utils.translation import gettext_lazy as _
@@ -10,8 +11,8 @@ from django_tenants.utils import get_model
 from oscar.apps.payment.exceptions import UnableToTakePayment
 from oscar.core.loading import get_class
 
-from apps.checkout.applicator import SurchargeApplicator, _as_int
-from apps.checkout.gateways import allowed_payment_methods
+from apps.checkout.applicator import SurchargeApplicator
+from apps.checkout.gateways import allowed_payment_methods, as_int
 
 BillingAddress = get_model("order", "BillingAddress")
 PaymentDetailsView = get_class("checkout.views", "PaymentDetailsView")
@@ -19,14 +20,19 @@ Source = get_model("payment", "Source")
 SourceType = get_model("payment", "SourceType")
 
 logger = logging.getLogger(__name__)
+audit_logger = logging.getLogger('primzel.subscriptions')
+
+# Gateways that capture funds in the browser before posting back: slug -> (POST fields, session keys) holding the capture.
+CAPTURE_PAYLOAD_SOURCES = {
+    'paypal': (('paypal_transaction_detail_object', 'paypal_object_str'), ('paypal_object_str',)),
+}
 
 
 class PaymentDetailsView(PaymentDetailsView):
 
     def get_context_data(self, **kwargs):
         ctx = super(PaymentDetailsView, self).get_context_data(**kwargs)
-        payment_method = self.get_payment_method(self.request)
-        payment_method_object = self.get_allowed_payment_method(self.request)
+        payment_method_object = self.get_allowed_payment_method(self.request, allow_captured=True)
 
         stripe_token = self.is_stripe_payment(self.request)
         paypal_object_str = self.is_paypal_payment(self.request)
@@ -46,8 +52,32 @@ class PaymentDetailsView(PaymentDetailsView):
     def get_payment_method(self, request):
         return request.POST.get('payment_method') or request.session.get('selected_payment_method')
 
-    def get_allowed_payment_method(self, request):
-        return allowed_payment_methods().filter(pk=_as_int(self.get_payment_method(request))).first()
+    def get_allowed_payment_method(self, request, allow_captured=False):
+        """The single choke point resolving the selected payment method; fails closed.
+
+        With allow_captured=True (placement and payment-handling steps only), a method whose gateway the tier no
+        longer allows is still returned if the request carries that same gateway's already-captured payload, so a
+        payment taken in the browser is never lost. The payload itself is validated by the gateway code.
+        """
+        pk = as_int(self.get_payment_method(request))
+        method = allowed_payment_methods().filter(pk=pk).first()
+        if method is not None or not allow_captured:
+            return method
+        from apps.payment.models import PaymentMethod
+        method = PaymentMethod.objects.filter(pk=pk, is_active=True).select_related('payment_gateway').first()
+        if method is None or not self._has_captured_payload(request, method.payment_gateway.slug):
+            return None
+        if not getattr(request, '_captured_gateway_logged', False):
+            request._captured_gateway_logged = True
+            basket = getattr(request, 'basket', None)
+            audit_logger.warning('captured payment for disallowed gateway accepted schema=%s basket_id=%s gateway=%s',
+                                 connection.schema_name, getattr(basket, 'id', None), method.payment_gateway.slug)
+        return method
+
+    @staticmethod
+    def _has_captured_payload(request, gateway_slug):
+        fields, session_keys = CAPTURE_PAYLOAD_SOURCES.get(gateway_slug, ((), ()))
+        return any(request.POST.get(f) for f in fields) or any(request.session.get(k) for k in session_keys)
 
     def set_selected_payment_method(self, request, payment_method):
         request.session['selected_payment_method'] = payment_method
@@ -59,9 +89,12 @@ class PaymentDetailsView(PaymentDetailsView):
         request.session['stripe_token'] = stripe_token
 
     def handle_payment(self, order_number, total, **kwargs):
-        payment_method = self.get_allowed_payment_method(self.request)
+        payment_method = self.get_allowed_payment_method(self.request, allow_captured=True)
         if payment_method is None:
             raise UnableToTakePayment(_('This payment method is not available.'))
+
+        # Resolved once here; the post-placement redirect reuses it rather than looking it up again.
+        self._payment_method = payment_method
 
         module = importlib.import_module(
             'primzel.payment_gateways.gateway.{gateway}.client'.format(gateway=payment_method.payment_gateway.slug))
@@ -80,7 +113,7 @@ class PaymentDetailsView(PaymentDetailsView):
         self.add_payment_source(source)
 
     def handle_payment_details_submission(self, request):
-        if self.get_payment_method(request) and self.get_allowed_payment_method(request) is None:
+        if self.get_payment_method(request) and self.get_allowed_payment_method(request, allow_captured=True) is None:
             messages.error(request, _('Please choose an available payment method.'))
             return redirect('checkout:payment-details')
         self.clean_session(request)
@@ -100,7 +133,7 @@ class PaymentDetailsView(PaymentDetailsView):
         paypal_object_str = self.is_paypal_payment(request)
         self.set_paypal_object(request, paypal_object_str)
 
-        allowed = self.get_allowed_payment_method(request)
+        allowed = self.get_allowed_payment_method(request, allow_captured=True)
         self.set_selected_payment_method(request, allowed.pk if allowed else None)
 
         return super(PaymentDetailsView, self).render_preview(request, **kwargs)
@@ -120,7 +153,7 @@ class PaymentDetailsView(PaymentDetailsView):
             pass
     def handle_place_order_submission(self, request):
         response = super(PaymentDetailsView, self).handle_place_order_submission(request)
-        payment_method = self.get_allowed_payment_method(self.request)
+        payment_method = getattr(self, '_payment_method', None)
         if payment_method is None:
             return response
 
