@@ -15,6 +15,8 @@ class DashboardConfig(apps.DashboardConfig):
     def get_urls(self):
         from django.contrib.auth import views as auth_views
         from django.contrib.auth.forms import AuthenticationForm
+
+        from apps.dashboard.configurable_menu.views import legacy_redirect
         urls = [
             path('', self.index_view.as_view(), name='index'),
             path('catalogue/', include(self.catalogue_app.urls[0])),
@@ -29,8 +31,11 @@ class DashboardConfig(apps.DashboardConfig):
             path('vouchers/', include(self.vouchers_app.urls[0])),
             path('comms/', include(self.comms_app.urls[0])),
             path('shipping/', include(self.shipping_app.urls[0])),
-            path('partner-configurable-menu/',
+            path('menus/',
                  include((self.configurable_menu_app.urls[0], 'configurable_menu'), namespace='configurable_menu')),
+            path('partner-configurable-menu/', legacy_redirect),
+            path('partner-configurable-menu/create/', legacy_redirect),
+            path('partner-configurable-menu/<int:menu_id>/<path:rest>', legacy_redirect),
             path('payment/',
                  include((self.dashboard_payment_app.urls[0], 'dashboard_payment'), namespace='dashboard_payment')),
             path('login/$',

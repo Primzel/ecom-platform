@@ -106,18 +106,9 @@ OSCAR_SEARCH_FACETS = {
 }
 OSCAR_DASHBOARD_NAVIGATION += [
     {
-        'label': _('Configurable Partner Menu'),
-        'icon': 'glyphicon-tree-conifer',
-        'children': [
-            {
-                'label': _('Create Menu'),
-                'url_name': 'dashboard:configurable_menu:partner-configurable-menu-create',
-            },
-            {
-                'label': _('All Menus'),
-                'url_name': 'dashboard:configurable_menu:partner-configurable-menu-listing',
-            }
-        ]
+        'label': _('Navigation menus'),
+        'icon': 'fas fa-bars',
+        'url_name': 'dashboard:configurable_menu:menu-list',
     },
     {
         'label': _('Payment'),

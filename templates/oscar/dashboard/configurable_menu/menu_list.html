@@ -1,0 +1,2 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% block dashboard_content %}{% for menu in menus %}<p>{{ menu.title }}</p>{% endfor %}{% endblock %}

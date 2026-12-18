@@ -18,16 +18,3 @@ class MenuItemDataForm(forms.ModelForm):
         fields = ['name', 'link_type', 'link_category', 'link_product', 'link_page', 'link_url', 'is_public',
                   'open_in_new_tab']
 
-
-# Legacy forms used by the old dashboard views; removed together with those views (plan Task 4).
-from treebeard.forms import movenodeform_factory  # noqa: E402
-
-PartnerMenuItemForm = movenodeform_factory(
-    PartnerConfigurableMenuItem,
-    fields=['name', 'description', 'image', 'patner_menu', 'included_categories'])
-
-
-class PartnerConfigurableMenuForm(forms.ModelForm):
-    class Meta:
-        model = PartnerConfigurableMenu
-        fields = '__all__'

@@ -5,6 +5,8 @@ check the editor's version (409 on mismatch) and bump it.
 """
 import logging
 
+from django import forms
+from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.db.models import Max
 from django.utils.translation import gettext as _
@@ -16,6 +18,8 @@ Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
 MenuItem = get_model('configurable_menu', 'PartnerConfigurableMenuItem')
 
 audit_logger = logging.getLogger('primzel.audit')
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 TREEBEARD_POSITIONS = {'before': 'left', 'after': 'right', 'first-child': 'first-child', 'last-child': 'last-child'}
 
@@ -88,6 +92,7 @@ def serialize_tree(menu):
             'url': url,
             'visible': item.is_public,
             'new_tab': item.open_in_new_tab,
+            'image_url': item.image.url if item.image else None,
             'broken': url is None,
             'children': [],
         })
@@ -217,3 +222,27 @@ def delete_item(menu_id, item_id, version, user):
         menu.touch()
     audit('item_deleted', user, menu_id, item_id)
     return count
+
+
+def set_item_image(menu_id, item_id, version, image, user):
+    """Replace an item's image with an uploaded file, or remove it when `image` is None."""
+    with transaction.atomic():
+        menu = _lock_menu(menu_id, version)
+        item = _get_item(menu, item_id)
+        if image is not None:
+            if image.size > MAX_IMAGE_BYTES:
+                raise InvalidData({'image': [_('Images must be 5 MB or smaller.')]})
+            try:
+                forms.ImageField().clean(image)  # Pillow check; rewinds the file afterwards
+            except ValidationError as error:
+                raise InvalidData({'image': error.messages})
+            item.image = image
+            item.save(update_fields=['image'])
+            action = 'item_image_updated'
+        else:
+            item.image = None
+            item.save(update_fields=['image'])
+            action = 'item_image_removed'
+        menu.touch()
+    audit(action, user, menu_id, item_id)
+    return item
