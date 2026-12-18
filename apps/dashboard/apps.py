@@ -11,6 +11,7 @@ class DashboardConfig(apps.DashboardConfig):
         self.configurable_menu_app = django_apps.get_app_config('configurable_menu')
         self.dashboard_payment_app = django_apps.get_app_config('dashboard_payment')
         self.dashboard_banners_app = django_apps.get_app_config('banners')
+        self.store_settings_app = django_apps.get_app_config('settings')
 
     def get_urls(self):
         from django.contrib.auth import views as auth_views
@@ -45,5 +46,7 @@ class DashboardConfig(apps.DashboardConfig):
             path('logout/$', auth_views.LogoutView.as_view(next_page='/'), name='logout'),
             path('banners/',
                  include((self.dashboard_banners_app.urls[0], 'dashboard_banners'), namespace='dashboard_banners')),
+            path('settings/',
+                 include((self.store_settings_app.urls[0], 'store_settings'), namespace='store_settings')),
         ]
         return self.post_process_urls(urls)

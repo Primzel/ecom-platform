@@ -2,7 +2,7 @@ from django.conf import settings
 from django.core.mail import EmailMultiAlternatives, EmailMessage
 from oscar.apps.customer.utils import Dispatcher as BaseDispatcher
 
-from apps.dashboard.settings.models import Setting
+from apps.dashboard.settings.services import get_store_from_email
 
 
 class Dispatcher(BaseDispatcher):
@@ -10,14 +10,7 @@ class Dispatcher(BaseDispatcher):
         """
         Send email to recipient, HTML attachment optional.
         """
-        setting = Setting.effective_settings.get()
-        if hasattr(settings, 'OSCAR_FROM_EMAIL'):
-            from_email = settings.OSCAR_FROM_EMAIL
-        else:
-            from_email = None
-
-        if setting and setting.store_from_email:
-            from_email = setting.store_from_email
+        from_email = get_store_from_email(getattr(settings, 'OSCAR_FROM_EMAIL', None))
 
         # Determine whether we are sending a HTML version too
         if messages['html']:

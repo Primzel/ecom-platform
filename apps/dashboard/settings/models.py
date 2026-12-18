@@ -1,16 +1,57 @@
-from django.db import models, connection
+import os
+import re
+import uuid
+
+from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
+from django.db import connection, models
+from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
+
+LOGO_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
+LOGO_SIZE_MIN, LOGO_SIZE_MAX = 16, 600
+DEFAULT_LOGO_SIZE = '100x100'
+# ASCII digits only (\d would accept other scripts). Used with fullmatch, so a trailing newline can't get through.
+LOGO_SIZE_PATTERN = re.compile(r'([0-9]{2,3})x([0-9]{2,3})')
 
 
 def get_tenant_specific_upload_folder(instance, filename):
-    upload_folder = 'logo/{0}/{1}'.format(
-        connection.tenant.name,
-        filename
-    )
-    return upload_folder
+    """Old upload path. Kept only because migrations 0001 and 0004 refer to it."""
+    return 'logo/{0}/{1}'.format(connection.tenant.name, filename)
+
+
+def logo_upload_to(instance, filename):
+    """logo/<schema>/<random>.<ext>: per-store folder, no collisions, no original file names."""
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in LOGO_EXTENSIONS:
+        extension = ''
+    return 'logo/{}/{}{}'.format(connection.schema_name, uuid.uuid4().hex, extension)
+
+
+def parse_logo_size(value):
+    """'<width>x<height>' -> (width, height) when both are within bounds, otherwise None."""
+    match = LOGO_SIZE_PATTERN.fullmatch(value or '')
+    if match is None:
+        return None
+    width, height = int(match.group(1)), int(match.group(2))
+    if not all(LOGO_SIZE_MIN <= side <= LOGO_SIZE_MAX for side in (width, height)):
+        return None
+    return width, height
+
+
+def validate_logo_size(value):
+    """The value is passed to the thumbnail library as a geometry, so only plain sizes get through."""
+    if parse_logo_size(value) is None:
+        raise ValidationError(_('Enter a size such as 100x100, each side from 16 to 600 pixels.'), code='invalid')
+
+
+# \Z, not $: $ would let a trailing newline through. The value goes into tel: links.
+validate_phone = RegexValidator(r'^[0-9+() .\-]*\Z', _('Use digits, spaces and + ( ) - . only.'))
 
 
 class EffectiveSettingManager(models.Manager):
+    """The store's settings: the active row. A database constraint allows at most one."""
+
     def get_queryset(self):
         return super().get_queryset().filter(is_active=True).order_by('-id')
 
@@ -18,25 +59,44 @@ class EffectiveSettingManager(models.Manager):
         return self.get_queryset().first()
 
 
-# Create your models here.
 class Setting(models.Model):
     store_name = models.CharField(max_length=255, verbose_name=_('Store Name'),
                                   help_text=_('Please add store name not more then 255 characters.'))
     tagline = models.CharField(max_length=255, verbose_name=_('Tagline'),
                                help_text=_('Please add store tagline not more then 255 characters.'), default=None,
                                blank=True, null=True)
-    logo = models.ImageField(upload_to=get_tenant_specific_upload_folder, verbose_name=_('Store Logo'))
-    logo_size = models.CharField(max_length=255, verbose_name=_('Logo Dimension (height x width)'), default='100x100',
-                                 help_text=_('Please enter image dimensions not more then 255 characters.'))
+    logo = models.ImageField(upload_to=logo_upload_to, verbose_name=_('Store Logo'), blank=True, max_length=255)
+    logo_size = models.CharField(max_length=255, verbose_name=_('Logo size (width × height)'),
+                                 default=DEFAULT_LOGO_SIZE, validators=[validate_logo_size],
+                                 help_text=_('In pixels, for example 100x100.'))
     store_from_email = models.EmailField(
         verbose_name=_('From e-mail address.'), null=True, blank=True,
         help_text=_('Please enter email address from you want to send email messages to your customers.')
     )
     store_phone_number = models.CharField(max_length=50, verbose_name=_('Store support contact number.'), null=True,
-                                          blank=True, help_text=_('Please enter support contact number.'))
+                                          blank=True, validators=[validate_phone],
+                                          help_text=_("Shown in the storefront's top bar."))
     is_active = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
 
+    # `objects` first, so it is the default manager: the admin and migrations see every row.
+    objects = models.Manager()
     effective_settings = EffectiveSettingManager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['is_active'], condition=Q(is_active=True), name='one_active_setting'),
+        ]
 
     def __str__(self):
         return self.store_name
+
+    @property
+    def version(self):
+        """Opaque token the settings page sends back to detect concurrent changes."""
+        return self.updated_at.isoformat()
+
+    @classmethod
+    def current(cls):
+        """The store's settings, or None when none have been saved yet."""
+        return cls.effective_settings.get()

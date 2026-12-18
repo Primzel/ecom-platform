@@ -1,0 +1,171 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n static %}
+
+{% block title %}{% trans "Store settings" %} | {{ block.super }}{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'settings/store-settings.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Store settings" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Store settings" %}{% endblock %}
+
+{% block dashboard_content %}
+<div id="store-settings" class="store-settings"
+     data-data-url="{% url 'dashboard:store_settings:store-settings-data' %}"
+     data-save-url="{% url 'dashboard:store_settings:store-settings' %}"
+     data-logo-url="{% url 'dashboard:store_settings:store-settings-logo' %}"
+     data-test-email-url="{% url 'dashboard:store_settings:store-settings-test-email' %}">
+    {% csrf_token %}
+
+    <div class="alert settings-toast" data-role="toast" role="status" aria-live="polite"></div>
+    <div class="alert alert-warning d-flex align-items-center" data-role="stale" role="alert" hidden>
+        <span class="mr-auto">{% trans "These settings were changed by someone else. Reload to see them; your changes have not been saved." %}</span>
+        <button type="button" class="btn btn-sm btn-warning ml-3" data-action="reload">{% trans "Reload" %}</button>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-7 mb-3">
+            <form data-role="form" novalidate>
+                <div class="card mb-3">
+                    <div class="card-header">{% trans "Store identity" %}</div>
+                    <div class="card-body">
+                        <div class="form-group">
+                            <label for="store-name">{% trans "Store name" %} <span class="text-danger" aria-hidden="true">*</span></label>
+                            <input type="text" id="store-name" name="store_name" class="form-control" maxlength="255" required>
+                            <div class="invalid-feedback d-block" data-error-for="store_name"></div>
+                        </div>
+                        <div class="form-group mb-0">
+                            <label for="store-tagline">{% trans "Tagline" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                            <input type="text" id="store-tagline" name="tagline" class="form-control" maxlength="255">
+                            <div class="invalid-feedback d-block" data-error-for="tagline"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card mb-3">
+                    <div class="card-header">{% trans "Logo" %}</div>
+                    <div class="card-body">
+                        <div class="settings-dropzone" data-role="dropzone">
+                            <img class="settings-logo" data-role="logo" alt="{% trans 'Current logo' %}" hidden>
+                            <p class="mb-2" data-role="logo-empty">{% trans "Drop an image here or choose a file." %}</p>
+                            <p class="small text-muted mb-2" data-role="logo-locked" hidden>{% trans "Save the store name before adding a logo." %}</p>
+                            <input type="file" class="d-none" accept="image/jpeg,image/png,image/webp" data-role="logo-file" aria-label="{% trans 'Logo file' %}">
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-action="choose-logo">{% trans "Choose a file" %}</button>
+                            <button type="button" class="btn btn-sm btn-outline-danger" data-action="remove-logo" hidden>{% trans "Remove" %}</button>
+                        </div>
+                        <p class="small text-muted mt-2 mb-0">{% trans "JPEG, PNG or WebP, up to 2 MB." %}</p>
+                        <div class="invalid-feedback d-block" data-error-for="logo"></div>
+                        <fieldset class="mt-3 mb-0">
+                            <legend class="col-form-label pt-0">{% trans "Size" %}</legend>
+                            {% for value, label, size in presets %}
+                                <div class="custom-control custom-radio custom-control-inline">
+                                    <input type="radio" id="size-{{ value }}" name="size_preset" value="{{ value }}" data-size="{{ size }}" class="custom-control-input">
+                                    <label class="custom-control-label" for="size-{{ value }}">{{ label }} <small class="text-muted">{{ size }}</small></label>
+                                </div>
+                            {% endfor %}
+                            <div class="custom-control custom-radio custom-control-inline">
+                                <input type="radio" id="size-custom" name="size_preset" value="custom" class="custom-control-input">
+                                <label class="custom-control-label" for="size-custom">{% trans "Custom" %}</label>
+                            </div>
+                            <div class="form-row mt-2" data-role="custom-size" hidden>
+                                <div class="col-auto">
+                                    <label class="sr-only" for="logo-width">{% trans "Width" %}</label>
+                                    <div class="input-group input-group-sm">
+                                        <input type="number" id="logo-width" name="logo_width" class="form-control" min="16" max="600" step="1">
+                                        <div class="input-group-append"><span class="input-group-text">{% trans "px wide" %}</span></div>
+                                    </div>
+                                </div>
+                                <div class="col-auto">
+                                    <label class="sr-only" for="logo-height">{% trans "Height" %}</label>
+                                    <div class="input-group input-group-sm">
+                                        <input type="number" id="logo-height" name="logo_height" class="form-control" min="16" max="600" step="1">
+                                        <div class="input-group-append"><span class="input-group-text">{% trans "px high" %}</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="invalid-feedback d-block" data-error-for="logo_size"></div>
+                        </fieldset>
+                    </div>
+                </div>
+
+                <div class="card mb-3">
+                    <div class="card-header">{% trans "Customer contact" %}</div>
+                    <div class="card-body">
+                        <div class="form-group mb-0">
+                            <label for="store-phone">{% trans "Support phone" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                            <input type="tel" id="store-phone" name="store_phone_number" class="form-control" maxlength="50">
+                            <small class="form-text text-muted">{% trans "Shown in the storefront's top bar." %}</small>
+                            <div class="invalid-feedback d-block" data-error-for="store_phone_number"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card mb-3">
+                    <div class="card-header">{% trans "Email" %}</div>
+                    <div class="card-body">
+                        <div class="form-group">
+                            <label for="store-from-email">{% trans "Sender address" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                            <input type="email" id="store-from-email" name="store_from_email" class="form-control" maxlength="254">
+                            <small class="form-text text-muted">{% trans "Customer emails are sent from this address. Your email provider must allow sending from it, or emails may be rejected or marked as spam. Leave empty to use the platform default." %}</small>
+                            <div class="invalid-feedback d-block" data-error-for="store_from_email"></div>
+                        </div>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-action="test-email">{% trans "Send me a test email" %}</button>
+                        <small class="text-muted ml-2" data-role="test-hint"></small>
+                    </div>
+                </div>
+                <div class="invalid-feedback d-block mb-3" data-error-for="__all__"></div>
+            </form>
+        </div>
+
+        <div class="col-lg-5 mb-3">
+            <div class="card settings-preview-card">
+                <div class="card-header d-flex align-items-center">
+                    <span class="mr-auto">{% trans "Preview" %}</span>
+                    <div class="btn-group btn-group-sm" role="group" aria-label="{% trans 'Preview size' %}">
+                        <button type="button" class="btn btn-outline-secondary active" data-preview-mode="desktop" aria-pressed="true">{% trans "Desktop" %}</button>
+                        <button type="button" class="btn btn-outline-secondary" data-preview-mode="mobile" aria-pressed="false">{% trans "Mobile" %}</button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="settings-preview" data-role="preview" aria-label="{% trans 'Storefront header preview' %}">
+                        <div class="settings-preview-topbar" data-role="preview-phone-row" hidden>
+                            <span class="settings-preview-muted mr-1">{% trans "Support" %}</span><span data-role="preview-phone"></span>
+                        </div>
+                        <div class="settings-preview-header">
+                            <img data-role="preview-logo" alt="" hidden>
+                            <div>
+                                <div class="settings-preview-name" data-role="preview-name"></div>
+                                <div class="small text-muted" data-role="preview-tagline" hidden></div>
+                            </div>
+                        </div>
+                    </div>
+                    <p class="small mb-1 mt-3">{% trans "Customer emails come from:" %}</p>
+                    <p class="small text-muted mb-0" data-role="preview-from"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="settings-bar" data-role="unsaved" hidden>
+        <span class="mr-auto">{% trans "Unsaved changes" %}</span>
+        <button type="button" class="btn btn-link" data-action="discard">{% trans "Discard" %}</button>
+        <button type="button" class="btn btn-primary" data-action="save">{% trans "Save" %}</button>
+    </div>
+</div>
+{{ strings|json_script:"store-settings-strings" }}
+{% endblock %}
+
+{% block extrascripts %}
+    {{ block.super }}
+    <script src="{% static 'settings/store-settings.js' %}"></script>
+{% endblock %}

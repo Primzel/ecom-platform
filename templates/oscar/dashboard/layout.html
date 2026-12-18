@@ -4,12 +4,14 @@
 
 {% block navbar %}
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark navbar-accounts">
-        {% if setting %}
+        {% if setting.logo %}
             {% with image=setting.logo %}
                 {% oscar_thumbnail image '40x40' crop='center' quality=99 as thumb %}
                 <a href="{{ homepage_url }}" class="navbar-brand"
                    style="min-width: 7rem;background: url({{ thumb.url }}) no-repeat scroll 0 0 transparent;">{{ shop_name }}</a>
             {% endwith %}
+        {% else %}
+            <a href="{{ homepage_url }}" class="navbar-brand">{{ shop_name }}</a>
         {% endif %}
         <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#top_nav_bar" aria-controls="top_nav_bar" aria-expanded="false" aria-label="Toggle navigation">
             <i class="fas fa-bars"></i>

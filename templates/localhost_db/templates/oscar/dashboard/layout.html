@@ -15,13 +15,15 @@
                 <span class="icon-bar"></span>
                 <span class="icon-bar"></span>
             </button>
-            {% if setting %}
+            {% if setting.logo %}
             {% with image=setting.logo %}
             {% oscar_thumbnail image.url setting.logo_size crop='center' quality=99 as thumb %}
             <a href="{{ homepage_url }}">
                 <img src="{{ thumb.url }}" alt="{{ setting.store_name }}">
             </a>
             {% endwith %}
+            {% elif setting %}
+            <a href="{{ homepage_url }}">{{ setting.store_name }}</a>
             {% endif %}
         </div>
         <div class="collapse navbar-collapse nav-accounts">

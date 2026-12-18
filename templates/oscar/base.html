@@ -4,7 +4,7 @@
 
 {% block favicon %}
     <!-- Favicon and Touch Icons-->
-    {% if setting %}
+    {% if setting.logo %}
         {% with image=setting.logo %}
             {% oscar_thumbnail image '180x180' crop='center' quality=99 as thumb %}
             <link rel="apple-touch-icon" sizes="180x180" href="{{ thumb.url }}">
