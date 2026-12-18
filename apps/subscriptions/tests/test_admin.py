@@ -249,6 +249,7 @@ class AdminTests(SubscriptionTestCase):
         """POST data for the Tier change form, with the inline rows as they are now plus row_changes."""
         data = {'name': tier.name, 'slug': tier.slug, 'description': tier.description,
                 'grace_days': tier.grace_days, 'display_order': tier.display_order, 'note': note}
+        data.update({flag: 'on' for flag in ('is_public', 'is_fallback', 'is_trial') if getattr(tier, flag)})
         rows = list(TierEntitlement.objects.filter(tier=tier, entitlement__is_active=True)
                     .select_related('entitlement'))
         data.update({'values-TOTAL_FORMS': len(rows), 'values-INITIAL_FORMS': len(rows),
@@ -301,6 +302,38 @@ class AdminTests(SubscriptionTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(TierEntitlement.objects.get(tier=tier, entitlement__key='dashboard.banners').limit, 0)
         self.assertFalse(self._events().exists())
+
+    def test_fallback_tier_cannot_be_unticked(self):
+        self._public()
+        fallback = Tier.fallback()
+        data = self._tier_post(fallback)
+        data.pop('is_fallback')
+        response = self._change_tier(fallback, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('is_fallback', response.context_data['adminform'].form.errors)
+        self.assertTrue(Tier.objects.get(pk=fallback.pk).is_fallback)
+        self.assertEqual(Tier.objects.filter(is_fallback=True).count(), 1)
+
+    def test_fallback_tier_can_still_be_edited(self):
+        self._public()
+        fallback = Tier.fallback()
+        data = self._tier_post(fallback)
+        data['grace_days'] = fallback.grace_days + 1
+        response = self._change_tier(fallback, data)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Tier.objects.get(pk=fallback.pk).is_fallback)
+
+    def test_fallback_tier_cannot_be_bulk_deleted(self):
+        self._public()
+        tier_admin = site._registry[Tier]
+        spare = make_tier('acme-test-spare')
+        with self.assertRaises(PermissionDenied):
+            tier_admin.delete_queryset(self._request('post'), Tier.objects.filter(pk__in=[Tier.fallback().pk, spare.pk]))
+        self.assertIsNotNone(Tier.fallback())
+        self.assertTrue(Tier.objects.filter(pk=spare.pk).exists())
+        with self.assertRaises(PermissionDenied):
+            tier_admin.delete_model(self._request('post'), Tier.fallback())
+        self.assertIsNotNone(Tier.fallback())
 
     def test_admin_pages_explain_the_cache_delay(self):
         self._public()

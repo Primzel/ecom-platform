@@ -115,6 +115,17 @@ class TierAdmin(PublicSchemaOnlyMixin, admin.ModelAdmin):
             return False
         return can_manage(request)
 
+    def delete_model(self, request, obj):
+        if not self.has_delete_permission(request, obj):
+            raise PermissionDenied
+        super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        # The bulk action checks permission without an object; never let it remove the fallback or a used tier.
+        if any(not self.has_delete_permission(request, obj) for obj in queryset):
+            raise PermissionDenied
+        super().delete_queryset(request, queryset)
+
     def save_related(self, request, form, formsets, change):
         # Collect what changed before saving: a saved inline form's instance already holds the new values.
         changes = {}

@@ -27,6 +27,14 @@ class TierForm(forms.ModelForm):
         fields = ['name', 'slug', 'description', 'is_public', 'is_fallback', 'is_trial', 'grace_days',
                   'display_order']
 
+    def clean(self):
+        data = super().clean()
+        # Exactly one fallback tier must remain: expired stores need somewhere to go.
+        was_fallback = bool(self.instance.pk) and Tier.objects.filter(pk=self.instance.pk, is_fallback=True).exists()
+        if was_fallback and not data.get('is_fallback'):
+            self.add_error('is_fallback', 'This is the fallback tier for expired stores; it cannot be unticked.')
+        return data
+
 
 VALUE_FIELDS = ('enabled', 'unlimited', 'limit')
 
