@@ -1,0 +1,120 @@
+"""Every change to a subscription or override goes through here: validated, evented, audited."""
+import datetime
+import logging
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils.translation import gettext as _
+from django_tenants.utils import get_public_schema_name, get_tenant_model
+
+from apps.subscriptions import resolver, status
+from apps.subscriptions.models import (SubscriptionEvent, SubscriptionSettings, TenantEntitlementOverride,
+                                       TenantSubscription)
+
+audit_log = logging.getLogger('primzel.audit')
+
+
+def _actor(user):
+    if user is None or not getattr(user, 'pk', None):
+        return None, 'system'
+    return user.pk, user.get_username()
+
+
+def _require_text(value, field):
+    if not (value or '').strip():
+        raise ValidationError({field: _('This field is required.')})
+    return value.strip()
+
+
+def _record(tenant, action, actor, note='', keys=(), **details):
+    actor_id, actor_label = _actor(actor)
+    if keys:
+        details['keys'] = sorted(keys)
+    SubscriptionEvent.objects.create(tenant_id=tenant.pk, action=action, details=details, actor_id=actor_id,
+                                     actor_label=actor_label, note=note)
+    audit_log.info('subscription_audit action=%s keys=%s tenant=%s actor_id=%s', action,
+                   ','.join(sorted(keys)) or '-', tenant.schema_name, actor_id or '-')
+    resolver.invalidate_tenant(tenant)
+
+
+@transaction.atomic
+def assign_tier(tenant, tier, current_period_end, billing_cycle, actor, note=''):
+    sub = TenantSubscription.objects.select_for_update().select_related('tier').filter(tenant=tenant).first()
+    if sub is None:
+        sub = TenantSubscription(tenant=tenant)
+        action, old_slug = 'tier_changed', ''
+    else:
+        old_slug = sub.tier.slug
+        action = 'renewed' if old_slug == tier.slug else 'tier_changed'
+    sub.tier = tier
+    sub.current_period_end = current_period_end
+    sub.billing_cycle = billing_cycle
+    sub.grace_until = None  # recomputed from the tier's grace_days
+    sub.save()
+    _record(tenant, action, actor, note, old_tier=old_slug, new_tier=tier.slug,
+            current_period_end=current_period_end.isoformat())
+    return sub
+
+
+@transaction.atomic
+def extend_grace(subscription, until, actor, note):
+    note = _require_text(note, 'note')
+    if until is None or until <= status.today():
+        raise ValidationError({'until': _('Choose a date after today.')})
+    subscription.grace_until = until
+    subscription.save(update_fields=['grace_until', 'updated_at'])
+    _record(subscription.tenant, 'grace_extended', actor, note, grace_until=until.isoformat())
+
+
+@transaction.atomic
+def suspend(subscription, actor, reason):
+    reason = _require_text(reason, 'reason')
+    subscription.suspended_at = datetime.datetime.now()
+    subscription.suspended_reason = reason
+    subscription.save(update_fields=['suspended_at', 'suspended_reason', 'updated_at'])
+    _record(subscription.tenant, 'suspended', actor, reason)
+
+
+@transaction.atomic
+def unsuspend(subscription, actor, note):
+    note = _require_text(note, 'note')
+    subscription.suspended_at = None
+    subscription.save(update_fields=['suspended_at', 'updated_at'])
+    _record(subscription.tenant, 'unsuspended', actor, note)
+
+
+@transaction.atomic
+def set_override(tenant, entitlement, actor, note, enabled=False, limit=0, unlimited=False, expires_at=None):
+    note = _require_text(note, 'note')
+    actor_id, actor_label = _actor(actor)
+    override, _created = TenantEntitlementOverride.objects.update_or_create(
+        tenant=tenant, entitlement=entitlement,
+        defaults={'enabled': enabled, 'limit': limit or 0, 'unlimited': unlimited, 'expires_at': expires_at,
+                  'note': note, 'created_by_id': actor_id, 'created_by_label': actor_label})
+    _record(tenant, 'override_set', actor, note, keys=[entitlement.key],
+            expires_at=expires_at.isoformat() if expires_at else None)
+    return override
+
+
+@transaction.atomic
+def remove_override(override, actor, note):
+    note = _require_text(note, 'note')
+    tenant, key = override.tenant, override.entitlement.key
+    override.delete()
+    _record(tenant, 'override_removed', actor, note, keys=[key])
+
+
+def needs_attention():
+    """Stores ending soon, in grace, expired (not suspended), or with no subscription."""
+    day = status.today()
+    horizon = day + datetime.timedelta(days=SubscriptionSettings.load().alert_days_before_end)
+    rows = []
+    tenants = get_tenant_model().objects.exclude(schema_name=get_public_schema_name()).order_by('name')
+    subs = {s.tenant_id: s for s in TenantSubscription.objects.select_related('tier')}
+    for tenant in tenants:
+        sub = subs.get(tenant.pk)
+        state = status.status_of(sub, day)
+        if state in (status.GRACE, status.EXPIRED, status.NONE) or (
+                state in (status.ACTIVE, status.TRIAL) and sub.current_period_end <= horizon):
+            rows.append({'tenant': tenant, 'subscription': sub, 'status': state})
+    return rows
