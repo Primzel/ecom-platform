@@ -220,6 +220,25 @@ class AdminTests(SubscriptionTestCase):
         self.assertFalse(form.is_valid())
         self.assertIn('note', form.errors)
 
+    def test_add_forms_never_offer_the_public_tenant(self):
+        from django_tenants.utils import get_public_schema_name, get_tenant_model
+        self._public()
+        public = get_tenant_model().objects.get(schema_name=get_public_schema_name())
+        feature = Entitlement.objects.get(key='dashboard.banners')
+        cases = ((TenantSubscription, {'tier': self.sub.tier.pk, 'current_period_end': '2030-08-01',
+                                       'billing_cycle': 'monthly', 'note': 'ACME-TEST'}),
+                 (TenantEntitlementOverride, {'entitlement': feature.pk, 'enabled': 'on', 'limit': 0,
+                                              'note': 'ACME-TEST'}))
+        for model, data in cases:
+            form_class = site._registry[model].get_form(self._request())
+            with self.subTest(model=model.__name__):
+                queryset = form_class().fields['tenant'].queryset
+                self.assertIn(self.tenant, queryset)
+                self.assertNotIn(public, queryset)
+                form = form_class(dict(data, tenant=public.pk))
+                self.assertFalse(form.is_valid())
+                self.assertIn('tenant', form.errors)
+
     def test_override_form_rejects_a_limit_on_a_feature(self):
         self._public()
         override_admin = site._registry[TenantEntitlementOverride]

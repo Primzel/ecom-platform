@@ -1,4 +1,5 @@
 from django import forms
+from django_tenants.utils import get_public_schema_name
 
 from apps.subscriptions import services
 from apps.subscriptions.models import TenantEntitlementOverride, TenantSubscription, Tier, TierEntitlement
@@ -11,7 +12,17 @@ def _note_field(**kwargs):
     return forms.CharField(widget=forms.Textarea(attrs={'rows': 2}), **kwargs)
 
 
-class SubscriptionForm(forms.ModelForm):
+class StoreTenantMixin:
+    """Only stores can be chosen: the public schema is the platform, never a subscriber."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        field = self.fields.get('tenant')  # read-only (absent) when changing an existing row
+        if field is not None:
+            field.queryset = field.queryset.exclude(schema_name=get_public_schema_name())
+
+
+class SubscriptionForm(StoreTenantMixin, forms.ModelForm):
     note = _note_field()
 
     class Meta:
@@ -52,7 +63,7 @@ class TierEntitlementForm(forms.ModelForm):
         return data
 
 
-class OverrideForm(forms.ModelForm):
+class OverrideForm(StoreTenantMixin, forms.ModelForm):
     class Meta:
         model = TenantEntitlementOverride
         fields = ['tenant', 'entitlement', 'enabled', 'unlimited', 'limit', 'expires_at', 'note']
