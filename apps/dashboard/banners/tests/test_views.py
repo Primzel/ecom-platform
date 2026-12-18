@@ -75,6 +75,19 @@ class PageTests(ViewTestCase):
         self.assertContains(response, 'id="banner-editor"')
         self.assertEqual(self.client.get(reverse(NS + 'banner-editor', args=(999999,))).status_code, 404)
 
+    def test_editor_page_wires_urls_and_strings(self):
+        response = self.client.get(reverse(NS + 'banner-editor', args=(self.banner.pk,)))
+        b = self.banner.pk
+        for url in (reverse(NS + 'slide-list', args=(b,)), reverse(NS + 'slide-reorder', args=(b,)),
+                    reverse(NS + 'slide-update', args=(b, 0)), reverse(NS + 'slide-image', args=(b, 0)),
+                    reverse(NS + 'slide-delete', args=(b, 0)), reverse(NS + 'banner-preview', args=(b,)),
+                    reverse('dashboard:configurable_menu:link-targets')):
+            with self.subTest(url=url):
+                self.assertContains(response, '"{}"'.format(url))
+        self.assertContains(response, 'id="banner-editor-strings"')
+        self.assertContains(response, 'banners/banner-editor.js')
+        self.assertContains(response, 'value="acme-test-banner"')
+
     def test_old_urls_redirect(self):
         b = self.banner.pk
         for old, new in (('/dashboard/banners/create/', reverse(NS + 'banner-list')),
