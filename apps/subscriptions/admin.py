@@ -179,11 +179,11 @@ class TenantSubscriptionAdmin(PublicSchemaOnlyMixin, admin.ModelAdmin):
     def get_urls(self):
         info = 'subscriptions_tenantsubscription_{}'
         return [
-            path('<str:object_id>/extend-grace/', self.admin_site.admin_view(self.extend_grace_view),
+            path('<int:object_id>/extend-grace/', self.admin_site.admin_view(self.extend_grace_view),
                  name=info.format('extend_grace')),
-            path('<str:object_id>/suspend/', self.admin_site.admin_view(self.suspend_view),
+            path('<int:object_id>/suspend/', self.admin_site.admin_view(self.suspend_view),
                  name=info.format('suspend')),
-            path('<str:object_id>/unsuspend/', self.admin_site.admin_view(self.unsuspend_view),
+            path('<int:object_id>/unsuspend/', self.admin_site.admin_view(self.unsuspend_view),
                  name=info.format('unsuspend')),
         ] + super().get_urls()
 

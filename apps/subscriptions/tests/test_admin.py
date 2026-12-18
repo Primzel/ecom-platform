@@ -412,6 +412,26 @@ class PlatformAdminHostTests(SubscriptionTestCase):
         self._hosts([])
         self.assertEqual(Client(HTTP_HOST=ALLOWED_HOST).get(reverse('admin:login')).status_code, 404)
 
+    def test_action_urls_need_an_integer_id(self):
+        from django.contrib.auth import get_user_model
+        self._hosts([ALLOWED_HOST])
+        changelist = reverse('admin:subscriptions_tenantsubscription_changelist')
+        for name in ('extend-grace', 'suspend', 'unsuspend'):
+            url_name = 'subscriptions_tenantsubscription_' + name.replace('-', '_')
+            with self.subTest(name=name):
+                self.assertEqual(resolve('{}12/{}/'.format(changelist, name)).url_name, url_name)
+                self.assertNotEqual(resolve('{}acme-test/{}/'.format(changelist, name)).url_name, url_name)
+        # End to end on the public schema: a non-integer id is never a server error.
+        self._public()
+        admin_user = get_user_model().objects.create_superuser('acme-test-platform', 'acme-test@example.test',
+                                                               None)
+        client = Client(HTTP_HOST=ALLOWED_HOST)
+        client.force_login(admin_user)
+        events = SubscriptionEvent.objects.count()
+        response = client.get('{}acme-test/suspend/'.format(changelist), follow=True)
+        self.assertIn(response.status_code, (200, 404))
+        self.assertEqual(SubscriptionEvent.objects.count(), events)
+
     def test_store_admin_login_unchanged(self):
         from django_tenants.test.client import TenantClient
         self._hosts([])
