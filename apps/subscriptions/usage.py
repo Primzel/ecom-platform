@@ -92,17 +92,22 @@ def banner_for(tenant, entitlements):
     from apps.subscriptions import status
     from apps.subscriptions.models import SubscriptionSettings
     state = entitlements.status
+    if state == status.SUSPENDED:
+        return {'level': 'danger', 'message': _('Your store is suspended. Contact support to restore it.')}
     if state == status.EXPIRED:
         return {'level': 'danger',
-                'message': _('Your plan has ended. Your store is on the %(tier)s plan.') % {'tier': entitlements.tier_name}}
+                'message': _('Your plan has expired; you are on the %(tier)s plan.') % {'tier': entitlements.tier_name}}
     if state == status.GRACE:
         return {'level': 'warning', 'message': _('Your plan ended on %(end)s. Features will be reduced on %(grace)s.') % {
             'end': date_format(entitlements.current_period_end), 'grace': date_format(entitlements.grace_until)}}
-    if state in (status.ACTIVE, status.TRIAL) and entitlements.current_period_end:
+    if state == status.TRIAL:
+        return {'level': 'info', 'message': _('You are on a free trial of the %(tier)s plan until %(end)s.') % {
+            'tier': entitlements.tier_name, 'end': date_format(entitlements.current_period_end)}}
+    if state == status.ACTIVE and entitlements.current_period_end:
         days_left = (entitlements.current_period_end - status.today()).days
         if days_left <= SubscriptionSettings.load().alert_days_before_end:
-            return {'level': 'info', 'message': _('Your plan ends on %(end)s.') % {
-                'end': date_format(entitlements.current_period_end)}}
+            return {'level': 'info', 'message': _('Your plan ends in %(days)s days (on %(end)s).') % {
+                'days': days_left, 'end': date_format(entitlements.current_period_end)}}
     for row in limit_rows(tenant, entitlements):
         if row['warn']:
             return {'level': 'warning', 'message': _("You've used %(used)s of %(limit)s %(label)s on your plan.") % {

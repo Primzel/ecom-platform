@@ -17,7 +17,10 @@ def subscriptions_attention(request):
 def feature_locked(url, request):
     from apps.subscriptions.paths import feature_for_path
     entitlements = getattr(request, 'entitlements', None)
-    key = feature_for_path(url) if entitlements is not None and url else None
+    user = getattr(request, 'user', None)
+    if entitlements is None or not url or not (user and user.is_authenticated and user.is_staff):
+        return False
+    key = feature_for_path(url)
     return bool(key) and not entitlements.has_feature(key)
 
 

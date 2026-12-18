@@ -6,11 +6,11 @@
   <div class="card card-body mb-3">
     <h2>{{ entitlements.tier_name|default:_("No plan") }} <small class="text-muted">({{ entitlements.status }})</small></h2>
     {% if entitlements.current_period_end %}<p>{% trans "Ends on" %} {{ entitlements.current_period_end }}{% if entitlements.status == 'grace' %} · {% trans "grace until" %} {{ entitlements.grace_until }}{% endif %}</p>{% endif %}
-    {% if banner %}<div class="alert alert-{{ banner.level }}">{{ banner.message }}</div>{% endif %}
     {% if upgrade_url %}<p><a class="btn btn-primary" href="{{ upgrade_url }}" rel="noopener">{% trans "Upgrade" %}</a></p>{% endif %}
   </div>
   <div class="card card-body mb-3">
     <h3>{% trans "Usage" %}</h3>
+    {% if suspended %}<p class="text-muted">{% trans "Usage is not shown while your store is suspended." %}</p>{% endif %}
     {% for row in limit_rows %}
       <div class="mb-2">
         <strong>{{ row.label }}</strong>:
