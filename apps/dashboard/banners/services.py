@@ -172,6 +172,7 @@ def create_slide(banner_id, version, user):
         last = Slide.objects.filter(banner=banner).aggregate(last=Max('position'))['last']
         slide = Slide.objects.create(banner=banner, position=0 if last is None else last + 1, is_visible=False)
         banner.touch()
+        slide.banner = banner  # the touched banner: callers read the new version from it
     audit('slide_created', user, banner_id, slide.pk)
     return slide
 
@@ -185,6 +186,7 @@ def update_slide(banner_id, slide_id, version, data, user):
             raise InvalidData(form_errors(form))
         slide = form.save()
         banner.touch()
+        slide.banner = banner
     audit('slide_updated', user, banner_id, slide_id)
     return slide
 
@@ -201,6 +203,7 @@ def reorder_slides(banner_id, version, order, user):
             Slide.objects.filter(pk=slide_id, banner=banner).update(position=position)
         banner.touch()
     audit('slides_reordered', user, banner_id)
+    return banner.version
 
 
 def delete_slide(banner_id, slide_id, version, user):
@@ -209,6 +212,7 @@ def delete_slide(banner_id, slide_id, version, user):
         _get_slide(banner, slide_id).delete()
         banner.touch()
     audit('slide_deleted', user, banner_id, slide_id)
+    return banner.version
 
 
 def _check_image(image):
@@ -240,5 +244,6 @@ def set_slide_image(banner_id, slide_id, version, kind, image, user):
             action = 'slide_image_removed'
         slide.save(update_fields=[field])
         banner.touch()
+        slide.banner = banner
     audit(action, user, banner_id, slide_id)
     return slide

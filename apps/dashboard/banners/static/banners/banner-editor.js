@@ -1,7 +1,9 @@
 /* Banner editor: slide list (drag or keyboard reorder), edit panel, image uploads and preview.
    Uses jQuery, jquery-sortable and select2, which the Oscar dashboard layout already loads.
    Every change is saved at once; after each save (or error) the slides are reloaded from the server,
-   so the server stays the source of truth. User content is only ever inserted with .text() or .val(). */
+   so the server stays the source of truth. Requests run one at a time (each sends the version the previous
+   one returned), and the first one waits for the first load. User content is only ever inserted with
+   .text() or .val(). */
 (function ($) {
   'use strict';
 
@@ -42,9 +44,10 @@
     this.selectedId = null;
     this.focusId = null;
     this.renders = 0;
+    this.chain = Promise.resolve();
     this.bind();
     this.initPickers();
-    this.load();
+    this.refresh();
   }
 
   BannerEditor.prototype.slideUrl = function (template, id) {
@@ -55,31 +58,78 @@
 
   /* ---------- server ---------- */
 
-  BannerEditor.prototype.post = function (url, payload) {
-    var self = this;
-    return $.ajax({
-      url: url, method: 'POST', contentType: 'application/json', dataType: 'json',
-      data: JSON.stringify($.extend({version: this.version}, payload || {})),
-      headers: {'X-CSRFToken': this.csrf}
-    }).fail(function (xhr) { self.handleError(xhr); });
+  /* Runs task() (returning a jQuery promise) after every earlier task has finished, so requests never overlap
+     and each one reads the latest version. A failing task does not stop the queue. */
+  BannerEditor.prototype.enqueue = function (task) {
+    var result = $.Deferred();
+    this.chain = this.chain.then(function () {
+      return new Promise(function (resolve) {
+        task().done(function () { result.resolve.apply(result, arguments); })
+          .fail(function () { result.reject.apply(result, arguments); })
+          .always(resolve);
+      });
+    });
+    return result.promise();
   };
 
+  /* Reloads the slides in turn with the other requests. */
+  BannerEditor.prototype.refresh = function (refill) {
+    var self = this;
+    return this.enqueue(function () { return self.load(refill); });
+  };
+
+  /* Sends one change. send(version) returns a jqXHR. The response's version is applied at once. On failure,
+     handled(xhr) may return true to skip the default error handling (which reloads). */
+  BannerEditor.prototype.mutate = function (send, handled) {
+    var self = this;
+    return this.enqueue(function () {
+      var done = $.Deferred();
+      var ready = self.version === null ? self.load() : $.Deferred().resolve();
+      ready.fail(function () { done.reject({status: 0}); }).done(function () {
+        send(self.version).done(function (response) {
+          if (response && response.version) { self.version = response.version; }
+          done.resolve(response);
+        }).fail(function (xhr) {
+          if (handled && handled(xhr)) { done.reject(xhr); return; }
+          self.handleError(xhr).always(function () { done.reject(xhr); });
+        });
+      });
+      return done.promise();
+    });
+  };
+
+  BannerEditor.prototype.post = function (url, payload) {
+    var self = this;
+    return this.mutate(function (version) {
+      return $.ajax({
+        url: url, method: 'POST', contentType: 'application/json', dataType: 'json',
+        data: JSON.stringify($.extend({version: version}, payload || {})),
+        headers: {'X-CSRFToken': self.csrf}
+      });
+    });
+  };
+
+  /* Shows the error, then reloads and re-fills the open slide from the server, dropping unsaved edits that
+     may be out of date. Field errors (400) keep the form as it is, so they can be fixed. */
   BannerEditor.prototype.handleError = function (xhr) {
     var errors = (xhr.responseJSON || {}).errors || {};
+    var refill = true;
     if (xhr.status === 409) {
       this.toast(this.strings.stale, 'warning');
     } else if (xhr.status === 400) {
       var shown = this.showFieldErrors(errors);
+      refill = !shown;
       this.toast(shown ? this.strings.fixErrors : ((errors.__all__ || [])[0] || this.strings.failed), 'danger');
     } else if (xhr.status === 403) {
       this.toast(this.strings.forbidden, 'danger');
     } else {
       this.toast(this.strings.failed, 'danger');
     }
-    this.load();
+    return this.load(refill);
   };
 
-  BannerEditor.prototype.load = function () {
+  /* Loads the slides. Its own failure only shows a message (no reload, so no loop). */
+  BannerEditor.prototype.load = function (refill) {
     var self = this;
     return $.getJSON(this.urls.slides).done(function (data) {
       self.version = data.version;
@@ -88,7 +138,10 @@
       data.slides.forEach(function (slide) { self.byId[slide.id] = slide; });
       if (self.selectedId && !self.byId[self.selectedId]) { self.closePanel(); }
       self.render();
+      if (refill && self.selectedId) { self.fillForm(self.byId[self.selectedId]); }
       self.refreshPreview();
+    }).fail(function (xhr) {
+      self.toast(xhr.status === 403 ? self.strings.forbidden : self.strings.failed, 'danger');
     });
   };
 
@@ -180,7 +233,7 @@
     if (order.join() === this.currentOrder().join()) { return; }
     this.post(this.urls.reorder, {order: order}).done(function () {
       self.toast(self.strings.reordered, 'success');
-      self.load();
+      self.refresh();
     });
   };
 
@@ -197,7 +250,7 @@
     var self = this;
     this.post(this.urls.slides).done(function (response) {
       self.toast(self.strings.created, 'success');
-      self.load().done(function () { self.select(response.slide.id); });
+      self.refresh().done(function () { self.select(response.slide.id); });
     });
   };
 
@@ -208,7 +261,7 @@
     this.post(this.slideUrl(this.urls.remove, id)).done(function () {
       if (self.selectedId === id) { self.closePanel(); }
       self.toast(self.strings.deleted, 'success');
-      self.load();
+      self.refresh();
     });
   };
 
@@ -291,29 +344,31 @@
     $error.text('');
     var problem = file ? this.checkFile(file) : null;
     if (problem) { $error.text(problem); return; }
-    var form = new FormData();
-    form.append('version', this.version);
-    form.append('kind', kind);
-    if (file) { form.append('file', file); } else { form.append('remove', '1'); }
-    $.ajax({
-      url: this.slideUrl(this.urls.image, id), method: 'POST', data: form, dataType: 'json',
-      processData: false, contentType: false, headers: {'X-CSRFToken': this.csrf}
+    this.mutate(function (version) {
+      var form = new FormData();
+      form.append('version', version);
+      form.append('kind', kind);
+      if (file) { form.append('file', file); } else { form.append('remove', '1'); }
+      return $.ajax({
+        url: self.slideUrl(self.urls.image, id), method: 'POST', data: form, dataType: 'json',
+        processData: false, contentType: false, headers: {'X-CSRFToken': self.csrf}
+      });
+    }, function (xhr) {
+      var errors = (xhr.responseJSON && xhr.responseJSON.errors) || {};
+      if (xhr.status === 400 && errors.image) {
+        $error.text(errors.image.join(' '));
+        return true;
+      }
+      return false;
     }).done(function () {
       self.toast(file ? self.strings.imageSaved : self.strings.imageRemoved, 'success');
-      self.load().done(function () {
+      self.refresh().done(function () {
         var slide = self.byId[id];
         if (slide && self.selectedId === id) {
           self.fillImage('desktop', slide.image_url);
           self.fillImage('mobile', slide.mobile_image_url);
         }
       });
-    }).fail(function (xhr) {
-      var errors = (xhr.responseJSON && xhr.responseJSON.errors) || {};
-      if (xhr.status === 400 && errors.image) {
-        $error.text(errors.image.join(' '));
-        return;
-      }
-      self.handleError(xhr);
     });
   };
 
@@ -363,7 +418,7 @@
     this.clearFieldErrors();
     this.post(this.slideUrl(this.urls.update, this.selectedId), this.formData()).done(function () {
       self.toast(self.strings.saved, 'success');
-      self.load();
+      self.refresh();
     });
   };
 

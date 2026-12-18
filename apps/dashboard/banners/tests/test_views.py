@@ -187,3 +187,57 @@ class ApiTests(ViewTestCase):
         self.assertEqual(self.client.post(url, {'version': 'old', 'kind': 'desktop',
                                                 'file': image_file()}).status_code, 409)
         self.assertEqual(Slide.objects.get(pk=slide.pk).image.name, '')
+
+    def test_every_slide_mutation_returns_the_banners_new_version(self):
+        response = self.post_json('slide-list', {'version': self.version()}, self.banner.pk)
+        self.assertEqual(response.json()['version'], self.version())
+        slide_id = response.json()['slide']['id']
+        response = self.post_json('slide-update', {'version': self.version(), 'heading': 'ACME-TEST H',
+                                                   'color': '#FFFFFF', 'text_color': '#222222'},
+                                  self.banner.pk, slide_id)
+        self.assertEqual(response.json()['version'], self.version())
+        other = make_slide(self.banner)
+        response = self.post_json('slide-reorder', {'version': self.version(), 'order': [other.pk, slide_id]},
+                                  self.banner.pk)
+        self.assertEqual(response.json()['version'], self.version())
+        url = reverse(NS + 'slide-image', args=(self.banner.pk, slide_id))
+        response = self.client.post(url, {'version': self.version(), 'kind': 'desktop', 'file': image_file()})
+        self.assertEqual(response.json()['version'], self.version())
+        response = self.post_json('slide-delete', {'version': self.version()}, self.banner.pk, slide_id)
+        self.assertEqual(response.json()['version'], self.version())
+
+    def test_two_quick_uploads_can_chain_on_the_returned_version(self):
+        slide = make_slide(self.banner, image=False)
+        url = reverse(NS + 'slide-image', args=(self.banner.pk, slide.pk))
+        first = self.client.post(url, {'version': self.version(), 'kind': 'desktop', 'file': image_file()})
+        second = self.client.post(url, {'version': first.json()['version'], 'kind': 'mobile',
+                                        'file': image_file('acme-test-m.png')})
+        self.assertEqual(second.status_code, 200, second.content)
+
+
+class ImageEndpointTests(ViewTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.staff)
+
+    def test_mobile_upload_succeeds(self):
+        slide = make_slide(self.banner)
+        url = reverse(NS + 'slide-image', args=(self.banner.pk, slide.pk))
+        response = self.client.post(url, {'version': self.version(), 'kind': 'mobile', 'file': image_file()})
+        self.assertEqual(response.status_code, 200, response.content)
+        slide.refresh_from_db()
+        self.assertTrue(slide.mobile_image)
+
+    def test_slide_of_another_banner_is_404(self):
+        other = make_banner('ACME-TEST Other')
+        slide = make_slide(other)
+        url = reverse(NS + 'slide-image', args=(self.banner.pk, slide.pk))
+        response = self.client.post(url, {'version': self.version(), 'kind': 'desktop', 'file': image_file()})
+        self.assertEqual(response.status_code, 404)
+
+    def test_unknown_kind_is_400(self):
+        slide = make_slide(self.banner)
+        url = reverse(NS + 'slide-image', args=(self.banner.pk, slide.pk))
+        response = self.client.post(url, {'version': self.version(), 'kind': 'tablet', 'file': image_file()})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('kind', response.json()['errors'])

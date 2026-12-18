@@ -63,23 +63,28 @@ def form_errors(form):
     return {field: [str(message) for message in messages] for field, messages in form.errors.items()}
 
 
+def api_response(fn):
+    """Run fn() -> dict and map the result to a JSON response. The one place errors become status codes."""
+    try:
+        return JsonResponse(fn())
+    except BadRequest as error:
+        return error_response(error, 400)
+    except InvalidData as error:
+        return JsonResponse({'errors': error.errors}, status=400)
+    except ActionError as error:
+        return error_response(error, 400)
+    except ConflictError as error:
+        return error_response(error.message, 409)
+    except ObjectDoesNotExist:
+        raise Http404
+
+
 class JsonApiView(StaffRequiredMixin, View):
     """POST-only JSON endpoint. Subclasses implement handle(request, data, **url_kwargs) -> dict."""
     http_method_names = ['post']
 
     def post(self, request, *args, **kwargs):
-        try:
-            return JsonResponse(self.handle(request, parse_json(request), **kwargs))
-        except BadRequest as error:
-            return error_response(error, 400)
-        except InvalidData as error:
-            return JsonResponse({'errors': error.errors}, status=400)
-        except ActionError as error:
-            return error_response(error, 400)
-        except ConflictError as error:
-            return error_response(error.message, 409)
-        except ObjectDoesNotExist:
-            raise Http404
+        return api_response(lambda: self.handle(request, parse_json(request), **kwargs))
 
     def handle(self, request, data, **kwargs):
         raise NotImplementedError

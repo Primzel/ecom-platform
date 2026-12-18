@@ -1,6 +1,6 @@
 """Banners dashboard: list page, editor page, JSON API, image upload and preview. Staff only."""
 from django.core.exceptions import PermissionDenied
-from django.http import Http404, JsonResponse
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -11,7 +11,7 @@ from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.generic import DetailView, TemplateView
 from oscar.core.loading import get_model
 
-from apps.dashboard.ajax import ConflictError, InvalidData, JsonApiView, StaffRequiredMixin, error_response
+from apps.dashboard.ajax import JsonApiView, StaffRequiredMixin, api_response, error_response
 from apps.dashboard.banners import services
 
 Banner = get_model('banners', 'Banner')
@@ -121,25 +121,25 @@ class SlideListView(JsonApiView):
 
     def handle(self, request, data, banner_id):
         slide = services.create_slide(banner_id, data.get('version'), request.user)
-        return {'slide': {'id': slide.pk}}
+        return {'slide': {'id': slide.pk}, 'version': slide.banner.version}
 
 
 class SlideUpdateView(JsonApiView):
     def handle(self, request, data, banner_id, slide_id):
-        services.update_slide(banner_id, slide_id, data.get('version'), data, request.user)
-        return {'slide': {'id': slide_id}}
+        slide = services.update_slide(banner_id, slide_id, data.get('version'), data, request.user)
+        return {'slide': {'id': slide_id}, 'version': slide.banner.version}
 
 
 class SlideReorderView(JsonApiView):
     def handle(self, request, data, banner_id):
-        services.reorder_slides(banner_id, data.get('version'), data.get('order'), request.user)
-        return {'ok': True}
+        version = services.reorder_slides(banner_id, data.get('version'), data.get('order'), request.user)
+        return {'ok': True, 'version': version}
 
 
 class SlideDeleteView(JsonApiView):
     def handle(self, request, data, banner_id, slide_id):
-        services.delete_slide(banner_id, slide_id, data.get('version'), request.user)
-        return {'ok': True}
+        version = services.delete_slide(banner_id, slide_id, data.get('version'), request.user)
+        return {'ok': True, 'version': version}
 
 
 class SlideImageView(StaffRequiredMixin, View):
@@ -150,16 +150,13 @@ class SlideImageView(StaffRequiredMixin, View):
         image = request.FILES.get('file')
         if image is None and request.POST.get('remove') != '1':
             return error_response(_('Choose an image to upload.'), 400)
-        try:
-            services.set_slide_image(banner_id, slide_id, request.POST.get('version'), request.POST.get('kind'),
-                                     image, request.user)
-        except InvalidData as error:
-            return JsonResponse({'errors': error.errors}, status=400)
-        except ConflictError as error:
-            return error_response(error.message, 409)
-        except (Banner.DoesNotExist, Slide.DoesNotExist):
-            raise Http404
-        return JsonResponse({'slide': {'id': slide_id}})
+
+        def upload():
+            slide = services.set_slide_image(banner_id, slide_id, request.POST.get('version'),
+                                             request.POST.get('kind'), image, request.user)
+            return {'slide': {'id': slide_id}, 'version': slide.banner.version}
+
+        return api_response(upload)
 
 
 @method_decorator(xframe_options_sameorigin, name='dispatch')
