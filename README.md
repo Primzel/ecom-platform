@@ -65,6 +65,16 @@ make dev.web.shell                        # Shell into web container
 make dev.postgres.shell                   # psql shell
 ```
 
+### Navigation menus
+
+Staff manage the store's navigation at **Dashboard > Navigation menus** (`/dashboard/menus/`):
+a drag-and-drop tree (up to 3 levels, keyboard moves too), items linking to a category, product,
+flat page or URL, optional item images (used by themes with a mega-menu) and a live preview.
+The menu marked **Primary** is shown in the storefront nav bar.
+
+After pulling these changes, run `make dev.migrate` and re-upload static files
+(`make dev.collectstatic.all`) so the editor's scripts are served when `LOCAL_STORAGE=s3`.
+
 ### Import products from PrestaShop
 
 Imports categories, products, price, stock and images from a PrestaShop shop into one tenant,

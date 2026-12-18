@@ -1,0 +1,137 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n static %}
+
+{% block title %}{{ menu.title }} | {% trans "Navigation menus" %} | {{ block.super }}{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'configurable_menu/menu-editor.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:configurable_menu:menu-list' %}">{% trans "Navigation menus" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{{ menu.title }}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}
+    {{ menu.title }}
+    {% if menu.is_primary %}<span class="badge badge-success align-middle">{% trans "Primary" %}</span>{% endif %}
+{% endblock %}
+
+{% block dashboard_content %}
+<div id="menu-editor" class="menu-editor"
+     data-tree-url="{% url 'dashboard:configurable_menu:menu-tree' menu.pk %}"
+     data-create-url="{% url 'dashboard:configurable_menu:item-create' menu.pk %}"
+     data-update-url="{% url 'dashboard:configurable_menu:item-update' menu.pk 0 %}"
+     data-move-url="{% url 'dashboard:configurable_menu:item-move' menu.pk 0 %}"
+     data-delete-url="{% url 'dashboard:configurable_menu:item-delete' menu.pk 0 %}"
+     data-image-url="{% url 'dashboard:configurable_menu:item-image' menu.pk 0 %}"
+     data-targets-url="{% url 'dashboard:configurable_menu:link-targets' %}"
+     data-preview-url="{% url 'dashboard:configurable_menu:menu-preview' menu.pk %}">
+    {% csrf_token %}
+
+    <div class="d-flex flex-wrap align-items-center mb-3">
+        <div class="btn-group mr-auto" role="group" aria-label="{% trans 'Tree view' %}">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="expand-all">{% trans "Expand all" %}</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="collapse-all">{% trans "Collapse all" %}</button>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="add-root">+ {% trans "Add item" %}</button>
+    </div>
+
+    <div class="alert menu-toast" data-role="toast" role="status" aria-live="polite"></div>
+
+    <div class="row">
+        <div class="col-lg-7 mb-3">
+            <div class="card">
+                <div class="card-body">
+                    <div data-role="tree" role="tree" aria-label="{% trans 'Menu items' %}"></div>
+                    <p class="small text-muted mt-3 mb-0">
+                        {% trans "Drag ☰ to reorder or nest items (up to 3 levels). Keyboard: ↑/↓ to move focus, Enter to edit, Alt+↑/↓ to move, Alt+→/← to indent or outdent, Delete to remove." %}
+                    </p>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-5 mb-3">
+            <p class="text-muted" data-role="panel-empty">{% trans "Select an item to edit it, or add a new one." %}</p>
+            <div class="card" data-role="panel" hidden>
+                <div class="card-header font-weight-bold" data-role="panel-title"></div>
+                <div class="card-body">
+                    <form data-role="item-form" class="no-widget-init" novalidate>{# Oscar's dashboard.js would otherwise re-init the pickers without AJAX #}
+                        <div class="form-group">
+                            <label for="menu-item-name">{% trans "Label" %}</label>
+                            <input id="menu-item-name" name="name" class="form-control" maxlength="255" required>
+                            <div class="invalid-feedback" data-error-for="name"></div>
+                        </div>
+                        <fieldset class="form-group">
+                            <legend class="col-form-label pt-0">{% trans "Links to" %}</legend>
+                            {% for value, label in link_types %}
+                                <div class="custom-control custom-radio custom-control-inline">
+                                    <input type="radio" id="menu-item-type-{{ value }}" name="link_type" value="{{ value }}" class="custom-control-input">
+                                    <label class="custom-control-label" for="menu-item-type-{{ value }}">{{ label }}</label>
+                                </div>
+                            {% endfor %}
+                            <div class="invalid-feedback d-block" data-error-for="link_type"></div>
+                        </fieldset>
+                        {% for value, label in target_types %}
+                            <div class="form-group" data-link-field="{{ value }}">
+                                <label for="menu-item-{{ value }}">{{ label }}</label>
+                                <select id="menu-item-{{ value }}" name="link_{{ value }}" class="form-control" data-target-type="{{ value }}"></select>
+                                <div class="invalid-feedback d-block" data-error-for="link_{{ value }}"></div>
+                            </div>
+                        {% endfor %}
+                        <div class="form-group" data-link-field="url">
+                            <label for="menu-item-url">{% trans "URL" %}</label>
+                            <input id="menu-item-url" name="link_url" class="form-control" maxlength="500" placeholder="https://… or /path" aria-describedby="menu-item-url-help">
+                            <small id="menu-item-url-help" class="form-text text-muted">{% trans "Starts with https://, http:// or /" %}</small>
+                            <div class="invalid-feedback d-block" data-error-for="link_url"></div>
+                        </div>
+                        <div class="custom-control custom-switch">
+                            <input type="checkbox" class="custom-control-input" id="menu-item-visible" name="is_public">
+                            <label class="custom-control-label" for="menu-item-visible">{% trans "Visible" %}</label>
+                        </div>
+                        <div class="custom-control custom-switch mt-1">
+                            <input type="checkbox" class="custom-control-input" id="menu-item-new-tab" name="open_in_new_tab">
+                            <label class="custom-control-label" for="menu-item-new-tab">{% trans "Open in new tab" %}</label>
+                        </div>
+                        <div class="form-group mt-3" data-role="image-field" hidden>
+                            <label for="menu-item-image">{% trans "Image" %}
+                                <small class="text-muted">{% trans "(optional; shown by themes with a mega-menu)" %}</small></label>
+                            <div class="d-flex align-items-center">
+                                <img data-role="image-preview" class="menu-image-thumb mr-2" alt="" hidden>
+                                <div class="custom-file">
+                                    <input type="file" class="custom-file-input" id="menu-item-image" name="image" accept="image/*">
+                                    <label class="custom-file-label" for="menu-item-image">{% trans "Choose image…" %}</label>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-link text-danger ml-1" data-action="remove-image" hidden>{% trans "Remove" %}</button>
+                            </div>
+                            <div class="invalid-feedback d-block" data-error-for="image"></div>
+                        </div>
+                        <div class="invalid-feedback d-block" data-error-for="__all__"></div>
+                        <div class="d-flex mt-3">
+                            <button type="button" class="btn btn-outline-danger" data-action="delete-selected">{% trans "Delete" %}</button>
+                            <button type="button" class="btn btn-link" data-action="cancel">{% trans "Cancel" %}</button>
+                            <button type="submit" class="btn btn-primary ml-auto">{% trans "Save" %}</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">{% trans "Preview" %} <small class="text-muted">{% trans "(hidden items and broken links are left out, as on the store)" %}</small></div>
+        <iframe data-role="preview" class="menu-preview" title="{% trans 'Storefront menu preview' %}" sandbox="allow-same-origin"></iframe>
+    </div>
+</div>
+{{ strings|json_script:"menu-editor-strings" }}
+{% endblock %}
+
+{% block extrascripts %}
+    {{ block.super }}
+    <script src="{% static 'configurable_menu/menu-editor.js' %}"></script>
+{% endblock %}

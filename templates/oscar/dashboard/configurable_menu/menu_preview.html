@@ -1,0 +1,28 @@
+{% extends 'oscar/base.html' %}
+{% load i18n static %}
+
+{% block title %}{% trans "Menu preview" %}{% endblock %}
+
+{# Oscar's own storefront CSS (Bootstrap 4), so the preview looks the same whichever theme a tenant uses. #}
+{% block styles %}
+    <link rel="stylesheet" href="{% static 'oscar/css/styles.css' %}">
+{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <style>
+        .menu-preview-nav .dropdown-menu { display: block; position: static; float: none; }
+        .menu-preview-nav .navbar-nav { flex-wrap: wrap; align-items: flex-start; }
+    </style>
+{% endblock %}
+
+{% block layout %}
+    <nav class="navbar navbar-expand navbar-dark bg-dark menu-preview-nav">
+        <ul class="navbar-nav mr-auto">
+            {% include 'oscar/partials/configurable_menu_nav.html' %}
+        </ul>
+    </nav>
+    {% if not menu_items %}
+        <p class="p-3 text-muted">{% trans "Nothing to show: this menu has no visible items." %}</p>
+    {% endif %}
+{% endblock %}

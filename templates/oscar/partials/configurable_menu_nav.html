@@ -1,0 +1,26 @@
+{% comment %}
+Navigation menu items for a Bootstrap 4 ul.navbar-nav. Expects menu_items: a list of
+{label, url, new_tab, children} (see services.build_nav_tree). Up to 3 levels.
+{% endcomment %}
+{% for item in menu_items %}
+    {% if item.children %}
+        <li class="nav-item dropdown">
+            <a class="nav-link dropdown-toggle" href="{{ item.url }}" id="menu-nav-{{ forloop.counter }}" role="button"
+               data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">{{ item.label }}</a>
+            <div class="dropdown-menu" aria-labelledby="menu-nav-{{ forloop.counter }}">
+                <a class="dropdown-item font-weight-bold" href="{{ item.url }}"{% if item.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ item.label }}</a>
+                <div class="dropdown-divider"></div>
+                {% for child in item.children %}
+                    <a class="dropdown-item" href="{{ child.url }}"{% if child.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ child.label }}</a>
+                    {% for grandchild in child.children %}
+                        <a class="dropdown-item pl-5 small" href="{{ grandchild.url }}"{% if grandchild.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ grandchild.label }}</a>
+                    {% endfor %}
+                {% endfor %}
+            </div>
+        </li>
+    {% else %}
+        <li class="nav-item">
+            <a class="nav-link" href="{{ item.url }}"{% if item.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ item.label }}</a>
+        </li>
+    {% endif %}
+{% endfor %}

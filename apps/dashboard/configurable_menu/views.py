@@ -1,171 +1,242 @@
-# Create your views here.
-from django.contrib import messages
-from django.http import Http404
-from django.urls import reverse
-from django.utils.translation import gettext_lazy as _
-from django.views import generic
-from django_tables2 import SingleTableView, SingleTableMixin
-from oscar.core.loading import get_model, get_class
+"""Navigation menu dashboard: list page, editor page, JSON API, link search and preview. Staff only."""
+import json
 
-from apps.dashboard.configurable_menu.forms import PartnerMenuItemForm
-from apps.dashboard.configurable_menu.tables import MenuItemTable
+from django.core.exceptions import BadRequest, PermissionDenied
+from django.db.models import Count
+from django.http import Http404, JsonResponse
+from django.shortcuts import get_object_or_404, redirect
+from django.utils.decorators import method_decorator
+from django.utils.translation import gettext as _
+from django.views import View
+from django.views.decorators.clickjacking import xframe_options_sameorigin
+from django.views.generic import DetailView, TemplateView
+from oscar.core.loading import get_model
 
-PartnerConfigurableMenu = get_model('configurable_menu', 'PartnerConfigurableMenu')
-PartnerConfigurableMenuForm = get_class('dashboard.configurable_menu.forms', 'PartnerConfigurableMenuForm')
-MenuTable = get_class('dashboard.configurable_menu.tables', 'MenuTable')
-PartnerConfigurableMenuItem = get_model('configurable_menu', 'PartnerConfigurableMenuItem')
+from apps.dashboard.configurable_menu import services
 
+Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
+MenuItem = get_model('configurable_menu', 'PartnerConfigurableMenuItem')
+Category = get_model('catalogue', 'Category')
+Product = get_model('catalogue', 'Product')
+FlatPage = get_model('flatpages', 'FlatPage')
 
-class PartnerConfigurableMenuCreateView(generic.CreateView):
-    template_name = 'oscar/dashboard/configurable_menu/partner_configurable_menu_form.html'
-    model = PartnerConfigurableMenu
-    form_class = PartnerConfigurableMenuForm
-
-    def get_form_kwargs(self):
-        kwargs = super(PartnerConfigurableMenuCreateView, self).get_form_kwargs()
-        return kwargs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(PartnerConfigurableMenuCreateView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Add a new menu")
-        return ctx
+SEARCH_LIMIT = 20
 
 
-class ConfigurableMenuListView(SingleTableView):
-    table_class = MenuTable
-    context_object_name = 'table'
-    template_name = 'oscar/dashboard/configurable_menu/partner_configurable_menu_listing.html'
-    queryset = PartnerConfigurableMenu.objects.all()
+class StaffRequiredMixin:
+    """Deny by default. Enforced here as well as by the dashboard URL permissions."""
 
-    def get_queryset(self, **kwargs):
-        qs = super(ConfigurableMenuListView, self).get_queryset()
-        return qs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(ConfigurableMenuListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Menus")
-        return ctx
+    def dispatch(self, request, *args, **kwargs):
+        user = request.user
+        if not (user.is_authenticated and user.is_active and user.is_staff):
+            raise PermissionDenied
+        return super().dispatch(request, *args, **kwargs)
 
 
-class MenuItemListView(SingleTableView):
-    template_name = 'oscar/dashboard/configurable_menu/menuitems_listing.html'
-    table_class = MenuItemTable
-    context_table_name = 'menuitems'
-
-    def get(self, request, *args, **kwargs):
-        self.object_list = self.get_queryset().filter(patner_menu_id=kwargs.get('menu_id'))
-        allow_empty = self.get_allow_empty()
-
-        if not allow_empty:
-            # When pagination is enabled and object_list is a queryset,
-            # it's better to do a cheap query than to load the unpaginated
-            # queryset in memory.
-            if self.get_paginate_by(self.object_list) is not None and hasattr(self.object_list, 'exists'):
-                is_empty = not self.object_list.exists()
-            else:
-                is_empty = not self.object_list
-            if is_empty:
-                raise Http404(_("Empty list and '%(class_name)s.allow_empty' is False.") % {
-                    'class_name': self.__class__.__name__,
-                })
-        context = self.get_context_data(*args,**kwargs)
-        return self.render_to_response(context)
-
-    def get_queryset(self):
-        return PartnerConfigurableMenuItem.get_root_nodes()
-
-    def get_context_data(self, *args, **kwargs):
-        ctx = super().get_context_data(*args, **kwargs)
-        ctx['child_categories'] = PartnerConfigurableMenuItem.get_root_nodes()
-        ctx['menu_id'] = kwargs.get('menu_id')
-        return ctx
+def parse_json(request):
+    try:
+        data = json.loads(request.body.decode('utf-8') or '{}')
+    except (UnicodeDecodeError, ValueError):
+        raise BadRequest(_('The request body is not valid JSON.'))
+    if not isinstance(data, dict):
+        raise BadRequest(_('The request body must be a JSON object.'))
+    return data
 
 
-class MenuItemListMixin(object):
+def optional_id(value):
+    if value in (None, ''):
+        return None
+    if isinstance(value, bool):
+        raise BadRequest(_('Invalid id.'))
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise BadRequest(_('Invalid id.'))
 
-    def get_success_url(self):
-        parent = self.object.get_parent()
-        menu_id = self.kwargs.get('menu_id')
-        if parent is None:
-            return reverse("dashboard:configurable_menu:partner-configurable-menu-items", args=(menu_id,))
-        else:
-            return reverse("dashboard:configurable_menu:partner-configurable-menu-item-details",
-                           args=(menu_id,parent.pk,))
+
+def error_response(message, status):
+    return JsonResponse({'errors': {'__all__': [str(message)]}}, status=status)
 
 
-class MenuItemCreateView(MenuItemListMixin, generic.CreateView):
-    template_name = 'oscar/dashboard/configurable_menu/menuitem_form.html'
-    model = PartnerConfigurableMenuItem
-    form_class = PartnerMenuItemForm
+class JsonApiView(StaffRequiredMixin, View):
+    """POST-only JSON endpoint. Subclasses implement handle(request, data, **url_kwargs) -> dict."""
+    http_method_names = ['post']
+
+    def post(self, request, *args, **kwargs):
+        try:
+            return JsonResponse(self.handle(request, parse_json(request), **kwargs))
+        except BadRequest as error:
+            return error_response(error, 400)
+        except services.InvalidData as error:
+            return JsonResponse({'errors': error.errors}, status=400)
+        except services.MoveError as error:
+            return error_response(error, 400)
+        except services.StaleMenuError:
+            return error_response(_('This menu was changed by someone else; it has been reloaded.'), 409)
+        except (Menu.DoesNotExist, MenuItem.DoesNotExist):
+            raise Http404
+
+    def handle(self, request, data, **kwargs):
+        raise NotImplementedError
+
+
+class MenuListView(StaffRequiredMixin, TemplateView):
+    template_name = 'oscar/dashboard/configurable_menu/menu_list.html'
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _("Add a new menu item")
-        ctx['menu_id'] = self.kwargs.get('menu_id', None)
-        return ctx
-
-    def get_success_url(self):
-        messages.info(self.request, _("Menu item created successfully"))
-        return super().get_success_url()
-
-    def get_initial(self):
-        # set child category if set in the URL kwargs
-        initial = super().get_initial()
-        initial['patner_menu'] = self.kwargs.get('menu_id', None)
-        if 'parent' in self.kwargs:
-            initial['_ref_node_id'] = self.kwargs['parent']
-        return initial
-
-
-class MenuItemDetailListView(SingleTableMixin, generic.DetailView):
-    template_name = 'oscar/dashboard/configurable_menu/menuitems_listing.html'
-    model = PartnerConfigurableMenuItem
-    context_object_name = 'menuitem'
-    table_class = MenuItemTable
-    context_table_name = 'menuitems'
-
-    def get_table_data(self):
-        return self.object.get_children()
-
-    def get(self, request, *args, **kwargs):
-        self.object = self.get_object()
-        return self.render_to_response(self.get_context_data(object=self.object,*args,**kwargs))
-
-    def get_context_data(self, *args, **kwargs):
-        ctx = super(MenuItemDetailListView,self).get_context_data(*args, **kwargs)
-        ctx['child_categories'] = self.object.get_children()
-        ctx['ancestors'] = self.object.get_ancestors_and_self()
-        ctx['menu_id'] = kwargs.get('menu_id')
-        ctx['parent']=kwargs.get('pk')
+        ctx['menus'] = Menu.objects.annotate(item_count=Count('menu')).order_by('-is_primary', 'title')
+        ctx['strings'] = {
+            'confirmDelete': _('Delete the menu "%(title)s" and all its items? This cannot be undone.'),
+            'confirmDeletePrimary': _('"%(title)s" is the primary menu. Deleting it leaves the store without a '
+                                      'menu. Delete it and all its items?'),
+            'failed': _('Something went wrong. Please try again.'),
+        }
         return ctx
 
 
-class MenuItemUpdateView(MenuItemListMixin, generic.UpdateView):
-    template_name = 'oscar/dashboard/configurable_menu/menuitem_form.html'
-    model = PartnerConfigurableMenuItem
-    form_class = PartnerMenuItemForm
+class MenuCreateView(JsonApiView):
+    def handle(self, request, data):
+        menu = services.create_menu(data, request.user)
+        return {'id': menu.pk, 'url': menu.get_absolute_url()}
+
+
+class MenuUpdateView(JsonApiView):
+    def handle(self, request, data, menu_id):
+        menu = services.update_menu(menu_id, data, request.user)
+        return {'id': menu.pk, 'title': menu.title, 'is_primary': menu.is_primary}
+
+
+class MenuDeleteView(JsonApiView):
+    def handle(self, request, data, menu_id):
+        return {'deleted_items': services.delete_menu(menu_id, request.user)}
+
+
+class MenuEditorView(StaffRequiredMixin, DetailView):
+    template_name = 'oscar/dashboard/configurable_menu/menu_editor.html'
+    model = Menu
+    pk_url_kwarg = 'menu_id'
+    context_object_name = 'menu'
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['menu_id'] = self.object.patner_menu.id
-        ctx['title'] = _("Update menuitem '%s'") % self.object.name
+        ctx['link_types'] = MenuItem.LINK_TYPE_CHOICES
+        ctx['target_types'] = [(value, label) for value, label in MenuItem.LINK_TYPE_CHOICES
+                               if value != MenuItem.LINK_URL]
+        ctx['strings'] = {
+            'types': {value: str(label) for value, label in MenuItem.LINK_TYPE_CHOICES},
+            'hidden': _('Hidden'),
+            'broken': _('Broken link'),
+            'empty': _('No items yet. Add your first item.'),
+            'newItem': _('New item'),
+            'editItem': _('Edit item'),
+            'saved': _('Saved'),
+            'created': _('Item added'),
+            'moved': _('Moved'),
+            'deleted': _('Deleted'),
+            'imageSaved': _('Image saved'),
+            'imageRemoved': _('Image removed'),
+            'confirmRemoveImage': _('Remove this image?'),
+            'stale': _('This menu was changed by someone else; it has been reloaded.'),
+            'fixErrors': _('Please fix the highlighted fields.'),
+            'forbidden': _('You are not allowed to change menus.'),
+            'failed': _('Something went wrong; the menu has been reloaded.'),
+            'confirmDelete': _('Delete "%(label)s"?'),
+            'confirmDeleteTree': _('Delete "%(label)s" and its %(count)s sub-items?'),
+            'actions': {
+                'addChild': _('Add child'), 'moveUp': _('Move up'), 'moveDown': _('Move down'),
+                'indent': _('Indent'), 'outdent': _('Outdent'), 'delete': _('Delete'),
+                'more': _('More actions'), 'expand': _('Expand'), 'collapse': _('Collapse'),
+            },
+        }
         return ctx
 
-    def get_success_url(self):
-        messages.info(self.request, _("Menu Item updated successfully"))
-        return super().get_success_url()
+
+class MenuTreeView(StaffRequiredMixin, View):
+    def get(self, request, menu_id):
+        return JsonResponse(services.serialize_tree(get_object_or_404(Menu, pk=menu_id)))
 
 
-class MenuItemDeleteView(generic.DeleteView):
-    model = PartnerConfigurableMenuItem
-    template_name = 'oscar/dashboard/configurable_menu/partnerconfigurablemenuitem_confirm_delete.html'
+class ItemCreateView(JsonApiView):
+    def handle(self, request, data, menu_id):
+        item = services.create_item(menu_id, data.get('version'), data, request.user,
+                                    parent_id=optional_id(data.get('parent_id')))
+        return {'item': {'id': item.pk}}
 
-    def get_success_url(self):
-        messages.info(self.request, _("Menu item deleted successfully"))
-        parent = self.object.get_parent()
-        menu_id = self.kwargs.get('menu_id')
-        if parent is None:
-            return reverse("dashboard:configurable_menu:partner-configurable-menu-items", kwargs={'menu_id': menu_id})
+
+class ItemUpdateView(JsonApiView):
+    def handle(self, request, data, menu_id, item_id):
+        item = services.update_item(menu_id, item_id, data.get('version'), data, request.user)
+        return {'item': {'id': item.pk}}
+
+
+class ItemMoveView(JsonApiView):
+    def handle(self, request, data, menu_id, item_id):
+        item = services.move_item(menu_id, item_id, data.get('version'), optional_id(data.get('target_id')),
+                                  data.get('position'), request.user)
+        return {'item': {'id': item.pk}}
+
+
+class ItemDeleteView(JsonApiView):
+    def handle(self, request, data, menu_id, item_id):
+        return {'deleted': services.delete_item(menu_id, item_id, data.get('version'), request.user)}
+
+
+
+class ItemImageView(StaffRequiredMixin, View):
+    """Multipart upload (field `image`) or removal (`remove=1`) of an item's image. Needs `version`."""
+    http_method_names = ['post']
+
+    def post(self, request, menu_id, item_id):
+        image = request.FILES.get('image')
+        if image is None and request.POST.get('remove') != '1':
+            return error_response(_('Choose an image to upload.'), 400)
+        try:
+            services.set_item_image(menu_id, item_id, request.POST.get('version'), image, request.user)
+        except services.InvalidData as error:
+            return JsonResponse({'errors': error.errors}, status=400)
+        except services.StaleMenuError:
+            return error_response(_('This menu was changed by someone else; it has been reloaded.'), 409)
+        except (Menu.DoesNotExist, MenuItem.DoesNotExist):
+            raise Http404
+        return JsonResponse({'item': {'id': item_id}})
+
+class LinkTargetsView(StaffRequiredMixin, View):
+    """Search for the editor's pickers, in select2's format. Public objects of this store only."""
+
+    def get(self, request):
+        kind = request.GET.get('type')
+        query = request.GET.get('q', '').strip()[:100]
+        if kind == MenuItem.LINK_CATEGORY:
+            objects = Category.objects.filter(is_public=True, name__icontains=query).order_by('path')
+            results = [{'id': c.pk, 'text': c.full_name} for c in objects[:SEARCH_LIMIT]]
+        elif kind == MenuItem.LINK_PRODUCT:
+            objects = (Product.objects.filter(is_public=True, title__icontains=query)
+                       .exclude(structure=Product.CHILD).order_by('title'))
+            results = [{'id': p.pk, 'text': p.get_title()} for p in objects[:SEARCH_LIMIT]]
+        elif kind == MenuItem.LINK_PAGE:
+            objects = FlatPage.objects.filter(title__icontains=query).order_by('title')
+            results = [{'id': p.pk, 'text': p.title} for p in objects[:SEARCH_LIMIT]]
         else:
-            return reverse("dashboard:configurable_menu:partner-configurable-menu-item-details",
-                           args=(menu_id, parent.pk,))
+            return JsonResponse({'errors': {'type': [_('Unknown link type.')]}}, status=400)
+        return JsonResponse({'results': results})
+
+
+@method_decorator(xframe_options_sameorigin, name='dispatch')
+class MenuPreviewView(StaffRequiredMixin, DetailView):
+    template_name = 'oscar/dashboard/configurable_menu/menu_preview.html'
+    model = Menu
+    pk_url_kwarg = 'menu_id'
+    context_object_name = 'menu'
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx['menu_items'] = services.build_nav_tree(self.object)
+        return ctx
+
+
+def legacy_redirect(request, menu_id=None, rest=None):
+    """Old /dashboard/partner-configurable-menu/... URLs. The targets are permission-protected."""
+    if menu_id is None:
+        return redirect('dashboard:configurable_menu:menu-list', permanent=True)
+    return redirect('dashboard:configurable_menu:menu-editor', menu_id=menu_id, permanent=True)

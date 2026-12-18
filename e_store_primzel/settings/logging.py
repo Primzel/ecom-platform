@@ -55,6 +55,11 @@ LOGGING = {
         },
     },
     'loggers': {
+        'primzel.audit': {
+            'handlers': ['console', 'logstash'],
+            'level': 'INFO',
+            'propagate': False,
+        },
         'template_loader': {
             'handlers': ['console','logstash'],
             'level': os.getenv('DJANGO_LOG_LEVEL', 'INFO'),

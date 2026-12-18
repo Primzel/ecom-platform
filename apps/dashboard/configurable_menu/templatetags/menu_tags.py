@@ -1,100 +1,38 @@
-from six import with_metaclass
+"""Storefront navigation: {% menu_tree as menu_items %} gives the primary menu as a nested list."""
 from django import template
+from django.core.cache import cache
+from django.db import connection
 from oscar.core.loading import get_model
 
+from apps.dashboard.configurable_menu.services import build_nav_tree
+
 register = template.Library()
-PartnerConfigurableMenuItem = get_model("configurable_menu", "PartnerConfigurableMenuItem")
+Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
+
+CACHE_TIMEOUT = 15 * 60
 
 
-class PassThrough(object):
-    def __init__(self, name):
-        self.name = name
-
-    def __get__(self, obj, objtype):
-        if obj is None:
-            return self
-
-        return getattr(obj.category, self.name)
+def primary_menu_cache_key(menu):
+    # The schema keeps stores apart; the version changes on every menu edit.
+    return 'menus:{}:primary:{}'.format(connection.schema_name, menu.version)
 
 
-class MenuItemFieldPassThroughMetaClass(type):
-    """
-    Add accessors for category fields to whichever class is of this type.
-    """
-
-    def __new__(cls, name, bases, attrs):
-        field_accessors = {}
-        for field in PartnerConfigurableMenuItem._meta.get_fields():
-            name = field.name
-            field_accessors[name] = PassThrough(name)
-
-        # attrs win of silly field accessors
-        field_accessors.update(attrs)
-        return type.__new__(cls, name, bases, field_accessors)
+@register.simple_tag(name='menu_tree')
+def menu_tree():
+    menu = Menu.objects.filter(is_primary=True).first()
+    if menu is None:
+        return []
+    key = primary_menu_cache_key(menu)
+    tree = cache.get(key)
+    if tree is None:
+        tree = build_nav_tree(menu)
+        cache.set(key, tree, CACHE_TIMEOUT)
+    return tree
 
 
-class CheapMenuItemInfo(with_metaclass(MenuItemFieldPassThroughMetaClass, dict)):
-    """
-    Wrapper class for Category.
-
-    Besides allowing inclusion of extra info, useful while rendering a template,
-    this class hides any expensive properties people should not use by accident
-    in templates.
-
-    This replaces both the node as the info object returned by the ``category_tree``
-    templatetag, so it mimics a tuple of 2 items (which are the same) for
-    backwards compatibility.
-    """
-
-    def __init__(self, category, **info):
-        super().__init__(info)
-        self.category = category
-
-    @property
-    def pk(self):
-        return self.category.pk
-
-    def get_absolute_url(self):
-        return self["url"]
-
-    def __len__(self):
-        "Mimic a tuple of 2 items"
-        return 2
-
-    def __iter__(self):
-        "be an iterable of 2 times the same item"
-        yield self
-        yield self
-
-
-@register.simple_tag(name="menu_tree")  # noqa: C901 too complex
-def get_annotated_list(depth=None, parent=None):
-    """
-    Gets an annotated list from a tree branch.
-
-    Borrows heavily from treebeard's get_annotated_list
-    """
-    # 'depth' is the backwards-compatible name for the template tag,
-    # 'max_depth' is the better variable name.
-    max_depth = depth
-
-    if parent:
-        menu_items = parent.get_descendants()
-        if max_depth is not None:
-            max_depth += parent.get_depth()
-    else:
-        menu_items = PartnerConfigurableMenuItem.get_tree().prefetch_related('included_categories').filter(
-            patner_menu__is_primary=True)
-
-    if max_depth is not None:
-        menu_items = menu_items.filter(depth__lte=max_depth)
-
-    menu_row = []
-    menu_rows = [menu_row, ]
-    for menu_item in menu_items:
-        menu_row.append(menu_item)
-        if len(menu_row) % 3 == 0:
-            menu_row = []
-            menu_rows.append(menu_row)
-
-    return menu_rows
+@register.filter(name='menu_rows')
+def menu_rows(items, size=3):
+    """Split a list into rows of `size`, for grid layouts such as the eggs theme's mega-menu."""
+    items = list(items or [])
+    size = max(int(size or 3), 1)
+    return [items[start:start + size] for start in range(0, len(items), size)]
