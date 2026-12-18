@@ -26,8 +26,10 @@ def feature_locked(url, request):
 
 @register.filter
 def has_entitlement(request, key):
+    """Deny by default: with no tier context (public schema, or a page rendered without TierMiddleware) the
+    store is not entitled."""
     entitlements = getattr(request, 'entitlements', None)
-    return entitlements is None or entitlements.has_feature(key)  # no tier context (public) → unrestricted
+    return entitlements is not None and entitlements.has_feature(key)
 
 
 @register.inclusion_tag('subscriptions/banner.html', takes_context=True)
