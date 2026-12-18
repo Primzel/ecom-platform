@@ -155,3 +155,6 @@ OSCAR_DASHBOARD_NAVIGATION += [
         ]
     }
 ]
+
+# Unknown entitlement keys raise instead of being treated as "off" (always on in tests).
+SUBSCRIPTIONS_STRICT_KEYS = DEBUG

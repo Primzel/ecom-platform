@@ -58,6 +58,7 @@ TENANT_APPS += PRIMZEL_APPS
 SHARED_APPS = [
     'django_tenants',
     'multitenancy',
+    'apps.subscriptions',
     'django.contrib.sites',
 
     # everything below here is optional
