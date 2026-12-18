@@ -70,7 +70,7 @@ class PaymentDetailsView(PaymentDetailsView):
         if not getattr(request, '_captured_gateway_logged', False):
             request._captured_gateway_logged = True
             basket = getattr(request, 'basket', None)
-            audit_logger.warning('captured payment for disallowed gateway accepted schema=%s basket_id=%s gateway=%s',
+            audit_logger.warning('captured payment for disallowed gateway presented schema=%s basket_id=%s gateway=%s',
                                  connection.schema_name, getattr(basket, 'id', None), method.payment_gateway.slug)
         return method
 

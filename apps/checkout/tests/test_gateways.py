@@ -130,6 +130,8 @@ class GatewayTests(SubscriptionTestCase):
                 self.assertEqual(view.handle_payment_details_submission(request), 'ok')
         output = '\n'.join(logs.output)
         self.assertEqual(len(logs.records), 1)
+        # Logged before the order exists: the payment is presented, not yet accepted.
+        self.assertIn('captured payment for disallowed gateway presented', output)
         self.assertIn('schema={}'.format(self.tenant.schema_name), output)
         self.assertIn('basket_id=4242', output)
         self.assertIn('gateway=paypal', output)
