@@ -67,6 +67,15 @@ class MiddlewareTests(SubscriptionTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertContains(response, 'Banners editor', status_code=403)
 
+    def test_store_admin_offer_app_is_gated_for_staff(self):
+        # The Django admin must not bypass the dashboard's tier gates, even for the store's superuser.
+        self.staff.is_superuser = True
+        self.staff.save(update_fields=['is_superuser'])
+        response = self.client.get(reverse('admin:index') + 'offer/')
+        self.assertEqual(response.status_code, 403)
+        self.assertContains(response, 'Offers', status_code=403)
+        self.assertTemplateUsed(response, 'subscriptions/upgrade.html')
+
     def test_enabled_feature_passes(self):
         set_value(self.tier, 'dashboard.banners', enabled=True)
         response = self.client.get(reverse('dashboard:dashboard_banners:banner-list'))
