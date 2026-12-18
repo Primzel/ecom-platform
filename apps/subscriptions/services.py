@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils.translation import gettext as _
 from django_tenants.utils import get_public_schema_name, get_tenant_model
 
-from apps.subscriptions import resolver, status
+from apps.subscriptions import registry, resolver, status
 from apps.subscriptions.models import (SubscriptionEvent, SubscriptionSettings, TenantEntitlementOverride,
                                        TenantSubscription)
 
@@ -32,9 +32,41 @@ def _record(tenant, action, actor, note='', keys=(), **details):
         details['keys'] = sorted(keys)
     SubscriptionEvent.objects.create(tenant_id=tenant.pk, action=action, details=details, actor_id=actor_id,
                                      actor_label=actor_label, note=note)
-    audit_log.info('subscription_audit action=%s keys=%s tenant=%s actor_id=%s', action,
-                   ','.join(sorted(keys)) or '-', tenant.schema_name, actor_id or '-')
-    resolver.invalidate_tenant(tenant)
+    key_text = ','.join(sorted(keys)) or '-'
+    schema_name = tenant.schema_name
+
+    def after_commit():
+        # Only a committed change is audited and flushed from the cache; a rollback leaves neither.
+        audit_log.info('subscription_audit action=%s keys=%s tenant=%s actor_id=%s', action, key_text,
+                       schema_name, actor_id or '-')
+        resolver.invalidate_tenant(tenant)
+
+    transaction.on_commit(after_commit)
+
+
+def _override_values(override):
+    if override is None:
+        return None
+    return {'enabled': override.enabled, 'limit': override.limit, 'unlimited': override.unlimited,
+            'expires_at': override.expires_at.isoformat() if override.expires_at else None}
+
+
+def _validate_override(entitlement, enabled, limit, unlimited, expires_at):
+    errors = {}
+    if entitlement.kind == registry.FEATURE:
+        if limit:
+            errors['limit'] = _('A feature has no limit.')
+        if unlimited:
+            errors['unlimited'] = _('A feature cannot be unlimited.')
+    elif entitlement.kind == registry.LIMIT:
+        if enabled:
+            errors['enabled'] = _('A limit is not switched on or off; set a number or unlimited.')
+        if unlimited and limit:
+            errors['unlimited'] = _('Choose either a number or unlimited, not both.')
+    if expires_at is not None and expires_at < status.today():
+        errors['expires_at'] = _('The expiry date cannot be in the past.')
+    if errors:
+        raise ValidationError(errors)
 
 
 @transaction.atomic
@@ -86,13 +118,16 @@ def unsuspend(subscription, actor, note):
 @transaction.atomic
 def set_override(tenant, entitlement, actor, note, enabled=False, limit=0, unlimited=False, expires_at=None):
     note = _require_text(note, 'note')
+    _validate_override(entitlement, enabled, limit or 0, unlimited, expires_at)
     actor_id, actor_label = _actor(actor)
-    override, _created = TenantEntitlementOverride.objects.update_or_create(
+    old = _override_values(TenantEntitlementOverride.objects.select_for_update().filter(
+        tenant=tenant, entitlement=entitlement).first())
+    override, created = TenantEntitlementOverride.objects.update_or_create(
         tenant=tenant, entitlement=entitlement,
         defaults={'enabled': enabled, 'limit': limit or 0, 'unlimited': unlimited, 'expires_at': expires_at,
                   'note': note, 'created_by_id': actor_id, 'created_by_label': actor_label})
     _record(tenant, 'override_set', actor, note, keys=[entitlement.key],
-            expires_at=expires_at.isoformat() if expires_at else None)
+            action_kind='created' if created else 'updated', old=old, new=_override_values(override))
     return override
 
 
@@ -100,8 +135,9 @@ def set_override(tenant, entitlement, actor, note, enabled=False, limit=0, unlim
 def remove_override(override, actor, note):
     note = _require_text(note, 'note')
     tenant, key = override.tenant, override.entitlement.key
+    old = _override_values(override)
     override.delete()
-    _record(tenant, 'override_removed', actor, note, keys=[key])
+    _record(tenant, 'override_removed', actor, note, keys=[key], old=old)
 
 
 def needs_attention():
