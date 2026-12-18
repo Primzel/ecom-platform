@@ -1,7 +1,4 @@
 """Navigation menu dashboard: list page, editor page, JSON API, link search and preview. Staff only."""
-import json
-
-from django.core.exceptions import BadRequest, PermissionDenied
 from django.db.models import Count
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -12,6 +9,7 @@ from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.generic import DetailView, TemplateView
 from oscar.core.loading import get_model
 
+from apps.dashboard.ajax import JsonApiView, StaffRequiredMixin, error_response, optional_id
 from apps.dashboard.configurable_menu import services
 
 Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
@@ -21,63 +19,6 @@ Product = get_model('catalogue', 'Product')
 FlatPage = get_model('flatpages', 'FlatPage')
 
 SEARCH_LIMIT = 20
-
-
-class StaffRequiredMixin:
-    """Deny by default. Enforced here as well as by the dashboard URL permissions."""
-
-    def dispatch(self, request, *args, **kwargs):
-        user = request.user
-        if not (user.is_authenticated and user.is_active and user.is_staff):
-            raise PermissionDenied
-        return super().dispatch(request, *args, **kwargs)
-
-
-def parse_json(request):
-    try:
-        data = json.loads(request.body.decode('utf-8') or '{}')
-    except (UnicodeDecodeError, ValueError):
-        raise BadRequest(_('The request body is not valid JSON.'))
-    if not isinstance(data, dict):
-        raise BadRequest(_('The request body must be a JSON object.'))
-    return data
-
-
-def optional_id(value):
-    if value in (None, ''):
-        return None
-    if isinstance(value, bool):
-        raise BadRequest(_('Invalid id.'))
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        raise BadRequest(_('Invalid id.'))
-
-
-def error_response(message, status):
-    return JsonResponse({'errors': {'__all__': [str(message)]}}, status=status)
-
-
-class JsonApiView(StaffRequiredMixin, View):
-    """POST-only JSON endpoint. Subclasses implement handle(request, data, **url_kwargs) -> dict."""
-    http_method_names = ['post']
-
-    def post(self, request, *args, **kwargs):
-        try:
-            return JsonResponse(self.handle(request, parse_json(request), **kwargs))
-        except BadRequest as error:
-            return error_response(error, 400)
-        except services.InvalidData as error:
-            return JsonResponse({'errors': error.errors}, status=400)
-        except services.MoveError as error:
-            return error_response(error, 400)
-        except services.StaleMenuError:
-            return error_response(_('This menu was changed by someone else; it has been reloaded.'), 409)
-        except (Menu.DoesNotExist, MenuItem.DoesNotExist):
-            raise Http404
-
-    def handle(self, request, data, **kwargs):
-        raise NotImplementedError
 
 
 class MenuListView(StaffRequiredMixin, TemplateView):
