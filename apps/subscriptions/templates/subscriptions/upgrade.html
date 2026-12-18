@@ -7,7 +7,7 @@
     <p>{% trans "Your existing content is safe. Upgrade your plan to use this feature again." %}</p>
     <p>
       <a class="btn btn-secondary" href="{% url 'dashboard:index' %}">{% trans "Back to dashboard" %}</a>
-      {% if upgrade_url %}<a class="btn btn-primary" href="{{ upgrade_url }}" rel="noopener">{% trans "Upgrade" %}</a>{% endif %}
+      {% if upgrade_url %}<a class="btn btn-primary" href="{{ upgrade_url }}">{% trans "Upgrade" %}</a>{% endif %}
     </p>
   </div>
 {% endblock %}
