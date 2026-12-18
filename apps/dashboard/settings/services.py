@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger('primzel.audit')
 
 MAX_LOGO_BYTES = 2 * 1024 * 1024
+MAX_LOGO_SIDE = 4000  # pixels; a small file can still decode to hundreds of MB
 LOGO_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 TEST_EMAIL_INTERVAL = 60  # seconds, per staff user
 
@@ -132,6 +133,9 @@ def _check_logo(image):
         raise InvalidData({'logo': error.messages})
     if getattr(getattr(checked, 'image', None), 'format', None) not in LOGO_FORMATS:
         raise InvalidData({'logo': [_('Use a JPEG, PNG or WebP image.')]})
+    width, height = checked.image.size  # read from the header; pixels are not decoded
+    if width > MAX_LOGO_SIDE or height > MAX_LOGO_SIDE:
+        raise InvalidData({'logo': [_('Use an image no larger than 4000 x 4000 pixels.')]})
 
 
 def set_logo(version, image, user):
@@ -140,10 +144,11 @@ def set_logo(version, image, user):
     _require_staff(user)
     if version is None:
         raise ActionError(_('Save the store name before adding a logo.'))
+    if image is not None:
+        _check_logo(image)  # before the row lock, so Pillow never runs while it is held
     with transaction.atomic():
         setting = _lock_current(version)
         if image is not None:
-            _check_logo(image)
             setting.logo, action = image, 'logo_uploaded'
         else:
             setting.logo, action = None, 'logo_removed'

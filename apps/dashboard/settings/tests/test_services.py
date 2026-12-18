@@ -1,3 +1,4 @@
+import io
 import time
 from unittest import mock
 
@@ -8,6 +9,7 @@ from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import override_settings
+from PIL import Image
 
 from apps.dashboard.ajax import ActionError, InvalidData
 from apps.dashboard.settings import services
@@ -182,6 +184,28 @@ class LogoTests(ServiceTestCase):
                     services.set_logo(setting.version, upload, self.user)
                 self.assertIn('logo', raised.exception.errors)
         self.assertFalse(Setting.current().logo)
+
+    def flat_png(self, width, height):
+        buffer = io.BytesIO()
+        Image.new('RGB', (width, height), (10, 20, 30)).save(buffer, 'PNG')
+        return SimpleUploadedFile('acme-test.png', buffer.getvalue(), content_type='image/png')
+
+    def test_rejects_logos_wider_or_taller_than_the_cap(self):
+        setting = make_setting()
+        for size in [(services.MAX_LOGO_SIDE + 1, 10), (10, services.MAX_LOGO_SIDE + 1)]:
+            with self.subTest(size=size):
+                with self.assertLogs('primzel.audit', 'INFO') as logs:
+                    services.audit_logger.info('sentinel')  # assertLogs fails on no output; this is the baseline
+                    with self.assertRaises(InvalidData) as raised:
+                        services.set_logo(setting.version, self.flat_png(*size), self.user)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn('logo', raised.exception.errors)
+        self.assertFalse(Setting.current().logo)
+
+    def test_accepts_a_logo_at_the_cap(self):
+        setting = make_setting()
+        updated = services.set_logo(setting.version, self.flat_png(services.MAX_LOGO_SIDE, 10), self.user)
+        self.assertTrue(updated.logo)
 
 
 class TestEmailTests(ServiceTestCase):
