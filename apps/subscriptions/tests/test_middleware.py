@@ -1,5 +1,4 @@
 import datetime
-import unittest
 
 from django.conf import settings
 from django.contrib.auth.models import Permission
@@ -118,7 +117,6 @@ class MiddlewareTests(SubscriptionTestCase):
         self.assertNotEqual(anonymous.get(resolve_url(settings.LOGIN_URL)).status_code, 503)
         self.assertNotEqual(anonymous.get('/ipn/acme-test-gateway/1/acme-test-method/').status_code, 503)
 
-    @unittest.skip('needs Task 9')
     def test_suspended_store(self):
         TenantSubscription.objects.filter(pk=self.sub.pk).update(suspended_at=datetime.datetime(2030, 6, 1))
         resolver.invalidate_tenant(self.tenant)

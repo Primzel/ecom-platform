@@ -1,0 +1,36 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Plan & usage" %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% trans "Plan & usage" %}{% endblock %}
+{% block dashboard_content %}
+  <div class="card card-body mb-3">
+    <h2>{{ entitlements.tier_name|default:_("No plan") }} <small class="text-muted">({{ entitlements.status }})</small></h2>
+    {% if entitlements.current_period_end %}<p>{% trans "Ends on" %} {{ entitlements.current_period_end }}{% if entitlements.status == 'grace' %} · {% trans "grace until" %} {{ entitlements.grace_until }}{% endif %}</p>{% endif %}
+    {% if banner %}<div class="alert alert-{{ banner.level }}">{{ banner.message }}</div>{% endif %}
+    {% if upgrade_url %}<p><a class="btn btn-primary" href="{{ upgrade_url }}" rel="noopener">{% trans "Upgrade" %}</a></p>{% endif %}
+  </div>
+  <div class="card card-body mb-3">
+    <h3>{% trans "Usage" %}</h3>
+    {% for row in limit_rows %}
+      <div class="mb-2">
+        <strong>{{ row.label }}</strong>:
+        {% if row.limit is None %}{{ row.used }} · {% trans "Unlimited" %}{% else %}{{ row.used }} / {{ row.limit }}{% endif %}
+        {% if row.limit is not None %}
+          <div class="progress"><div class="progress-bar {% if row.warn %}bg-warning{% endif %}" role="progressbar"
+               style="width: {{ row.percent }}%" aria-valuenow="{{ row.percent }}" aria-valuemin="0" aria-valuemax="100"></div></div>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+  <div class="card card-body">
+    <h3>{% trans "Features" %}</h3>
+    {% for group, features in feature_groups %}
+      <h4 class="h6 mt-2">{{ group }}</h4>
+      <ul class="list-unstyled">
+        {% for feature in features %}
+          <li>{% if feature.enabled %}<i class="fas fa-check text-success"></i>{% else %}<i class="fas fa-lock text-muted"></i>{% endif %} {{ feature.label }}</li>
+        {% endfor %}
+      </ul>
+    {% endfor %}
+  </div>
+{% endblock %}

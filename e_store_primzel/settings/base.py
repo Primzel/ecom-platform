@@ -152,6 +152,10 @@ OSCAR_DASHBOARD_NAVIGATION += [
                 'label': _('Banners'),
                 'url_name': 'dashboard:dashboard_banners:banner-list',
             },
+            {
+                'label': _('Plan & usage'),
+                'url_name': 'dashboard:plan:plan',
+            },
         ]
     }
 ]

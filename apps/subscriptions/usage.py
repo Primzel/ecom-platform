@@ -53,3 +53,58 @@ def usage_for(tenant):
         usage = {name: count_usage(tenant, name) for name in COUNTED_LIMITS}
         cache.set(key, usage, USAGE_TTL)
     return usage
+
+
+def limit_rows(tenant, entitlements):
+    from apps.subscriptions import registry
+    used = usage_for(tenant)
+    rows = []
+    for key in COUNTED_LIMITS:
+        limit_value = entitlements.limit(key)
+        count = used.get(key, 0)
+        if limit_value is None:
+            percent = 0
+        elif limit_value == 0:
+            percent = 100 if count else 0
+        else:
+            percent = min(100, count * 100 // limit_value)
+        # A limit of 0 with nothing used is "not in your plan", not a warning.
+        warn = limit_value is not None and (count > limit_value or (limit_value > 0 and percent >= 80))
+        rows.append({'key': key, 'label': registry.get(key).label, 'used': count, 'limit': limit_value,
+                     'percent': percent, 'warn': warn})
+    return rows
+
+
+def feature_groups(entitlements):
+    from apps.subscriptions import registry
+    groups = {}
+    for d in registry.all_definitions():
+        if d.kind == registry.FEATURE:
+            groups.setdefault(d.group, []).append(
+                {'key': d.key, 'label': d.label, 'enabled': entitlements.has_feature(d.key)})
+    return list(groups.items())
+
+
+def banner_for(tenant, entitlements):
+    from django.utils.formats import date_format
+    from django.utils.translation import gettext as _
+
+    from apps.subscriptions import status
+    from apps.subscriptions.models import SubscriptionSettings
+    state = entitlements.status
+    if state == status.EXPIRED:
+        return {'level': 'danger',
+                'message': _('Your plan has ended. Your store is on the %(tier)s plan.') % {'tier': entitlements.tier_name}}
+    if state == status.GRACE:
+        return {'level': 'warning', 'message': _('Your plan ended on %(end)s. Features will be reduced on %(grace)s.') % {
+            'end': date_format(entitlements.current_period_end), 'grace': date_format(entitlements.grace_until)}}
+    if state in (status.ACTIVE, status.TRIAL) and entitlements.current_period_end:
+        days_left = (entitlements.current_period_end - status.today()).days
+        if days_left <= SubscriptionSettings.load().alert_days_before_end:
+            return {'level': 'info', 'message': _('Your plan ends on %(end)s.') % {
+                'end': date_format(entitlements.current_period_end)}}
+    for row in limit_rows(tenant, entitlements):
+        if row['warn']:
+            return {'level': 'warning', 'message': _("You've used %(used)s of %(limit)s %(label)s on your plan.") % {
+                'used': row['used'], 'limit': row['limit'], 'label': row['label'].lower()}}
+    return None

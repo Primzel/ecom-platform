@@ -43,6 +43,7 @@ PRIMZEL_APPS = [
     'apps.checkout',
     'apps.shipping',
     'apps.dashboard.settings.apps.SettingsConfig',
+    'apps.dashboard.plan.apps.PlanConfig',
     'apps.payment',
     'apps.dashboard.dashboard_payment.apps.PaymentDashboardConfig',
     'apps.dashboard.partners',

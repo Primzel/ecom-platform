@@ -1,0 +1,4 @@
+{% load i18n %}{% if banner %}
+<div class="alert alert-{{ banner.level }} mb-0 rounded-0" role="status">
+  {{ banner.message }} <a href="{% url 'dashboard:plan:plan' %}" class="alert-link">{% trans "See your plan" %}</a>
+</div>{% endif %}
