@@ -29,7 +29,7 @@
                                                  style="height: 150px;width: 208px">
                                         </a>
                                     {% endif %}
-                                    <h6 class="font-size-base mb-2">{{ menu_item.label }}</h6>
+                                    <h6 class="font-size-base mb-2"><a class="widget-list-link" href="{{ menu_item.url }}"{% if menu_item.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ menu_item.label }}</a></h6>
                                     <ul class="widget-list">
                                         {% for child in menu_item.children %}
                                         <li class="widget-list-item">

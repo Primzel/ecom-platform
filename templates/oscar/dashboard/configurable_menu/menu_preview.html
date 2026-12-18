@@ -1,7 +1,12 @@
 {% extends 'oscar/base.html' %}
-{% load i18n %}
+{% load i18n static %}
 
 {% block title %}{% trans "Menu preview" %}{% endblock %}
+
+{# Oscar's own storefront CSS (Bootstrap 4), so the preview looks the same whichever theme a tenant uses. #}
+{% block styles %}
+    <link rel="stylesheet" href="{% static 'oscar/css/styles.css' %}">
+{% endblock %}
 
 {% block extrastyles %}
     {{ block.super }}

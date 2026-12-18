@@ -96,6 +96,7 @@ class EggsThemeTests(TenantTestCase):
         make_item(menu, name='ACME-TEST Hidden', parent=department, is_public=False)
         with open(self.TEMPLATE) as source:
             html = Template(source.read()).render(Context({}))
-        for expected in ('ACME-TEST Department', 'href="/acme-test/child/"', 'href="/acme-test/grandchild/"'):
+        for expected in ('href="/acme-test/dept/"', 'ACME-TEST Department', 'href="/acme-test/child/"',
+                         'href="/acme-test/grandchild/"'):
             self.assertIn(expected, html)
         self.assertNotIn('ACME-TEST Hidden', html)
