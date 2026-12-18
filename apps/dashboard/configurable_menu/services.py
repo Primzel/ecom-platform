@@ -95,7 +95,10 @@ def serialize_tree(menu):
 
 
 def build_nav_tree(menu):
-    """What customers see: visible items with a working link, minus subtrees of skipped items."""
+    """What customers see: visible items with a working link, minus subtrees of skipped items.
+
+    Nodes: {label, url, new_tab, image, children}.
+    """
     roots, stack, skip_below = [], [], None
     for item in _menu_items(menu):
         if skip_below is not None and item.depth > skip_below:
@@ -105,8 +108,11 @@ def build_nav_tree(menu):
         if not item.is_public or url is None:
             skip_below = item.depth
             continue
-        _attach(roots, stack, item.depth,
-                {'label': item.name, 'url': url, 'new_tab': item.open_in_new_tab, 'children': []})
+        _attach(roots, stack, item.depth, {
+            'label': item.name, 'url': url, 'new_tab': item.open_in_new_tab, 'children': [],
+            # Storage name (a plain string, so the tree caches cleanly); used by the eggs mega-menu.
+            'image': item.image.name if item.image else None,
+        })
     return roots
 
 

@@ -1,32 +1,12 @@
 {% extends 'oscar/partials/nav_primary.html' %}
-{% load currency_filters %}
 {% load menu_tags %}
-{% load i18n %}
 
-{% block nav_dropdown %}
-<ul id="browse" class="nav navbar-nav">
-    {% menu_tree as tree_categories %}
-    <li><a tabindex="-1" href="{% url 'catalogue:index' %}">{% trans "All products" %}</a></li>
-    {% if tree_categories %}
-    {% for tree_category in tree_categories %}
-    {% if tree_category.has_children %}
-    <li class="dropdown {% if expand_dropdown %}open{% endif %}">
-        <a tabindex="-1" href="{{ tree_category.included_categories.first.get_absolute_url }}">{{ tree_category.name }}</a>
-        <ul class="dropdown-menu">
-            {% else %}
-            <li><a tabindex="-1" href="{{ tree_category.included_categories.first.get_absolute_url }}">{{ tree_category.name }}</a></li>
-            {% endif %}
-
-            {% for close in tree_category.num_to_close %}
-        </ul></li>
-    {% endfor %}
-    {% endfor %}
+{% block nav_items %}
+    {% menu_tree as menu_items %}
+    {% if menu_items %}
+        {% include 'oscar/partials/configurable_menu_nav.html' %}
+    {% else %}
+        {# No primary menu (or nothing visible): keep Oscar's default "Browse store" dropdown. #}
+        {{ block.super }}
     {% endif %}
-
-    {% block nav_dropdown_extra_items %}
-    <li><a href="{% url 'offer:list' %}">{% trans "Offers" %}</a></li>
-    {% endblock %}
-    {% block nav_extra %}
-    {% endblock %}
-</ul>
 {% endblock %}
