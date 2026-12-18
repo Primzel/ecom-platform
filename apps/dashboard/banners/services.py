@@ -6,7 +6,7 @@ check the editor's version (409 on mismatch) and bump it.
 import logging
 
 from django import forms
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, transaction
 from django.db.models import Max
 from django.utils.translation import gettext as _, gettext_lazy
@@ -36,6 +36,12 @@ def audit(action, user, banner_id, slide_id=None):
     # Ids only: no text, file names or URLs in logs.
     audit_logger.info('banner_audit action=%s banner_id=%s slide_id=%s user_id=%s schema=%s', action, banner_id,
                       slide_id if slide_id is not None else '-', getattr(user, 'pk', None), connection.schema_name)
+
+
+def _require_staff(user):
+    """Data-layer authorisation, in addition to the views': allow active staff only, deny everything else."""
+    if user is None or not (user.is_authenticated and user.is_active and user.is_staff):
+        raise PermissionDenied
 
 
 def _lock_banner(banner_id, version):
@@ -135,6 +141,7 @@ def banner_summaries(at):
 # ---------- banners ----------
 
 def create_banner(data, user):
+    _require_staff(user)
     form = BannerForm({'title': data.get('title') or ''})
     if not form.is_valid():
         raise InvalidData(form_errors(form))
@@ -144,6 +151,7 @@ def create_banner(data, user):
 
 
 def rename_banner(banner_id, data, user):
+    _require_staff(user)
     with transaction.atomic():
         banner = Banner.objects.select_for_update().get(pk=banner_id)
         form = BannerForm({'title': data.get('title') or ''}, instance=banner)
@@ -155,6 +163,7 @@ def rename_banner(banner_id, data, user):
 
 
 def delete_banner(banner_id, user):
+    _require_staff(user)
     with transaction.atomic():
         banner = Banner.objects.select_for_update().get(pk=banner_id)
         count = Slide.objects.filter(banner=banner).count()
@@ -167,6 +176,7 @@ def delete_banner(banner_id, user):
 
 def create_slide(banner_id, version, user):
     """A new, empty slide at the end. Hidden until staff fill it in and switch it on."""
+    _require_staff(user)
     with transaction.atomic():
         banner = _lock_banner(banner_id, version)
         last = Slide.objects.filter(banner=banner).aggregate(last=Max('position'))['last']
@@ -178,6 +188,7 @@ def create_slide(banner_id, version, user):
 
 
 def update_slide(banner_id, slide_id, version, data, user):
+    _require_staff(user)
     with transaction.atomic():
         banner = _lock_banner(banner_id, version)
         slide = _get_slide(banner, slide_id)
@@ -192,6 +203,7 @@ def update_slide(banner_id, slide_id, version, data, user):
 
 
 def reorder_slides(banner_id, version, order, user):
+    _require_staff(user)
     if not isinstance(order, list) or not all(type(slide_id) is int for slide_id in order):
         raise ActionError(_('Invalid slide order.'))
     with transaction.atomic():
@@ -207,6 +219,7 @@ def reorder_slides(banner_id, version, order, user):
 
 
 def delete_slide(banner_id, slide_id, version, user):
+    _require_staff(user)
     with transaction.atomic():
         banner = _lock_banner(banner_id, version)
         _get_slide(banner, slide_id).delete()
@@ -229,6 +242,7 @@ def _check_image(image):
 def set_slide_image(banner_id, slide_id, version, kind, image, user):
     """Replace the desktop or mobile image with an upload, or remove it when `image` is None.
     Old files stay in storage (retention); only the reference changes."""
+    _require_staff(user)
     field = IMAGE_KINDS.get(kind)
     if field is None:
         raise InvalidData({'kind': [_('Unknown image kind.')]})

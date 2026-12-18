@@ -62,13 +62,19 @@
      and each one reads the latest version. A failing task does not stop the queue. */
   BannerEditor.prototype.enqueue = function (task) {
     var result = $.Deferred();
-    this.chain = this.chain.then(function () {
+    var run = function () {
       return new Promise(function (resolve) {
-        task().done(function () { result.resolve.apply(result, arguments); })
-          .fail(function () { result.reject.apply(result, arguments); })
-          .always(resolve);
+        try {
+          task().done(function () { result.resolve.apply(result, arguments); })
+            .fail(function () { result.reject.apply(result, arguments); })
+            .always(resolve);
+        } catch (error) {
+          result.reject({status: 0});
+          resolve();
+        }
       });
-    });
+    };
+    this.chain = this.chain.then(run, run);
     return result.promise();
   };
 

@@ -1,6 +1,8 @@
 import datetime
 import time
 
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 
@@ -29,6 +31,47 @@ class ServiceTestCase(TenantTestCase):
     def version(self):
         self.banner.refresh_from_db()
         return self.banner.version
+
+
+class StaffOnlyServiceTests(ServiceTestCase):
+    """Defence in depth: the service layer denies everyone but active staff, whatever the view did."""
+
+    def mutations(self, user):
+        slide = make_slide(self.banner)
+        version = self.version()
+        return {
+            'create_banner': lambda: services.create_banner({'title': 'ACME-TEST New'}, user),
+            'rename_banner': lambda: services.rename_banner(self.banner.pk, {'title': 'ACME-TEST X'}, user),
+            'delete_banner': lambda: services.delete_banner(self.banner.pk, user),
+            'create_slide': lambda: services.create_slide(self.banner.pk, version, user),
+            'update_slide': lambda: services.update_slide(self.banner.pk, slide.pk, version, slide_data(), user),
+            'reorder_slides': lambda: services.reorder_slides(self.banner.pk, version, [slide.pk], user),
+            'delete_slide': lambda: services.delete_slide(self.banner.pk, slide.pk, version, user),
+            'set_slide_image': lambda: services.set_slide_image(self.banner.pk, slide.pk, version, 'desktop', None,
+                                                                user),
+        }
+
+    def assert_all_denied(self, user):
+        for name, call in self.mutations(user).items():
+            with self.subTest(mutation=name), self.assertRaises(PermissionDenied):
+                call()
+        self.assertEqual(Banner.objects.count(), 1)
+        self.assertEqual(Slide.objects.count(), 1)
+
+    def test_non_staff_user_is_denied(self):
+        self.assert_all_denied(make_user('acme-test-customer', staff=False))
+
+    def test_anonymous_user_is_denied(self):
+        self.assert_all_denied(AnonymousUser())
+
+    def test_none_user_is_denied(self):
+        self.assert_all_denied(None)
+
+    def test_inactive_staff_user_is_denied(self):
+        user = make_user('acme-test-inactive', staff=True)
+        user.is_active = False
+        user.save()
+        self.assert_all_denied(user)
 
 
 class BannerServiceTests(ServiceTestCase):
