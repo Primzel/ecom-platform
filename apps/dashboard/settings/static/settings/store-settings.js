@@ -44,7 +44,8 @@
   /* ---------- server ---------- */
 
   /* Runs task() (returning a jQuery promise) after every earlier task has finished, so requests never overlap
-     and each one reads the latest version. A failing task does not stop the queue. */
+     and each one reads the latest version. A failing task does not stop the queue: every handler a task attaches
+     is wrapped in safe(), because in jQuery an exception in one callback skips the rest, including resolve. */
   StoreSettings.prototype.enqueue = function (task) {
     var run = function () {
       return new Promise(function (resolve) {
@@ -58,12 +59,27 @@
     this.chain = this.chain.then(run, run);
   };
 
+  /* Wraps a response handler so that an exception is logged and shown as the generic failure toast instead of
+     escaping into jQuery's callback list. */
+  StoreSettings.prototype.safe = function (fn) {
+    var self = this;
+    return function () {
+      try {
+        return fn.apply(this, arguments);
+      } catch (error) {
+        console.error(error);
+        try { self.toast(self.strings.failed, 'danger'); } catch (ignored) { /* nothing more to do */ }
+        return undefined;
+      }
+    };
+  };
+
   StoreSettings.prototype.load = function () {
     var self = this;
     this.enqueue(function () {
       return $.getJSON(self.urls.data)
-        .done(function (data) { self.saved = data; self.fill(data); })
-        .fail(function () { self.toast(self.strings.loadFailed, 'danger'); });
+        .done(self.safe(function (data) { self.saved = data; self.fill(data); }))
+        .fail(self.safe(function () { self.toast(self.strings.loadFailed, 'danger'); }));
     });
   };
 
@@ -175,13 +191,13 @@
     this.button('save').prop('disabled', true);
     this.enqueue(function () {
       return self.send(self.urls.save, $.extend({version: self.saved.version}, changes))
-        .done(function (data) {
+        .done(self.safe(function (data) {
           self.saved = data;
           self.afterSave(changes);
           self.toast(self.strings.saved, 'success');
-        })
-        .fail(function (xhr) { self.handleError(xhr); })
-        .always(function () { self.button('save').prop('disabled', false); });
+        }))
+        .fail(self.safe(function (xhr) { self.handleError(xhr); }))
+        .always(self.safe(function () { self.button('save').prop('disabled', false); }));
     });
   };
 
@@ -224,13 +240,13 @@
     this.enqueue(function () {
       form.append('version', self.saved.version);
       return self.send(self.urls.logo, form, true)
-        .done(function (data) {
+        .done(self.safe(function (data) {
           self.saved.version = data.version;
           self.saved.logo_url = data.logo_url;
           self.update();
           self.toast(message, 'success');
-        })
-        .fail(function (xhr) { self.handleError(xhr); });
+        }))
+        .fail(self.safe(function (xhr) { self.handleError(xhr); }));
     });
   };
 
@@ -240,9 +256,9 @@
     this.button('test-email').prop('disabled', true);
     this.enqueue(function () {
       return self.send(self.urls.testEmail, {})
-        .done(function (data) { self.toast(format(self.strings.testSent, {email: data.sent_to}), 'success'); })
-        .fail(function (xhr) { self.handleError(xhr); })
-        .always(function () { self.update(); });
+        .done(self.safe(function (data) { self.toast(format(self.strings.testSent, {email: data.sent_to}), 'success'); }))
+        .fail(self.safe(function (xhr) { self.handleError(xhr); }))
+        .always(self.safe(function () { self.update(); }));
     });
   };
 
@@ -260,10 +276,13 @@
   StoreSettings.prototype.showErrors = function (errors) {
     var self = this, shown = false;
     Object.keys(errors).forEach(function (field) {
-      var $target = self.$root.find('[data-error-for="' + field + '"]');
+      // Match the key against the attribute instead of building a selector from server-supplied text.
+      var $target = self.$root.find('[data-error-for]').filter(function () {
+        return $(this).attr('data-error-for') === field;
+      });
       if (field !== '__all__' && $target.length) {
-        $target.text(errors[field].join(' '));
-        self.field(field).addClass('is-invalid');
+        $target.text([].concat(errors[field]).map(String).join(' '));
+        if (/^[a-z_]+$/.test(field)) { self.field(field).addClass('is-invalid'); }
         shown = true;
       }
     });
