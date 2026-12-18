@@ -178,13 +178,16 @@ class TestEmailTests(ViewTestCase):
 
 
 class AdminTests(ViewTestCase):
-    def test_no_add_once_a_row_exists_and_no_delete(self):
+    def test_admin_is_read_only(self):
+        """Every change goes through the dashboard page, which validates, checks the version and audits it."""
         model_admin = admin.site._registry[Setting]
         request = RequestFactory().get('/admin/')
         request.user = make_user('acme-test-superuser', staff=True)
         request.user.is_superuser = True
         request.user.save()
-        self.assertTrue(model_admin.has_add_permission(request))
-        setting = make_setting()
         self.assertFalse(model_admin.has_add_permission(request))
+        setting = make_setting()
+        self.assertTrue(model_admin.has_view_permission(request, setting))
+        self.assertFalse(model_admin.has_add_permission(request))
+        self.assertFalse(model_admin.has_change_permission(request, setting))
         self.assertFalse(model_admin.has_delete_permission(request, setting))
