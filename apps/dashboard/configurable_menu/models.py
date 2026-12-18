@@ -1,28 +1,12 @@
-from urllib.parse import urlparse
-
-from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Q
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from oscar.apps.catalogue.abstract_models import AbstractCategory
 
-URL_ERROR = _('Enter a URL starting with https://, http:// or /.')
-
-
-def validate_menu_url(value):
-    """Allow http(s) URLs with a host, or site paths. Blocks javascript:, data:, //host and similar."""
-    if (not value or value != value.strip() or '\\' in value
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
-        raise ValidationError(URL_ERROR, code='invalid_url')
-    if value.startswith('/'):
-        if value.startswith('//'):
-            raise ValidationError(URL_ERROR, code='invalid_url')
-        return
-    parsed = urlparse(value)
-    if parsed.scheme.lower() in ('http', 'https') and parsed.netloc:
-        return
-    raise ValidationError(URL_ERROR, code='invalid_url')
+# validate_menu_url and URL_ERROR stay importable from here: migration 0009 refers to
+# apps.dashboard.configurable_menu.models.validate_menu_url.
+from apps.dashboard.configurable_menu.links import URL_ERROR, LinkTargetMixin, validate_menu_url  # noqa: F401
 
 
 class PartnerConfigurableMenu(models.Model):
@@ -57,20 +41,7 @@ class PartnerConfigurableMenu(models.Model):
             self.save(update_fields=['is_primary', 'updated_at'])
 
 
-class PartnerConfigurableMenuItem(AbstractCategory):
-    LINK_CATEGORY, LINK_PRODUCT, LINK_PAGE, LINK_URL = 'category', 'product', 'page', 'url'
-    LINK_TYPE_CHOICES = (
-        (LINK_CATEGORY, _('Category')),
-        (LINK_PRODUCT, _('Product')),
-        (LINK_PAGE, _('Page')),
-        (LINK_URL, _('URL')),
-    )
-    TARGET_FIELDS = {
-        LINK_CATEGORY: 'link_category',
-        LINK_PRODUCT: 'link_product',
-        LINK_PAGE: 'link_page',
-        LINK_URL: 'link_url',
-    }
+class PartnerConfigurableMenuItem(LinkTargetMixin, AbstractCategory):
     MAX_DEPTH = 3
 
     # Legacy fields: no longer used; removal is a separate, confirmed follow-up.
@@ -82,14 +53,6 @@ class PartnerConfigurableMenuItem(AbstractCategory):
         'catalogue.Category', related_name='menu_includes', blank=True,
         verbose_name=_("Included Categories"))
 
-    link_type = models.CharField(_('Links to'), max_length=16, choices=LINK_TYPE_CHOICES, default=LINK_CATEGORY)
-    link_category = models.ForeignKey('catalogue.Category', null=True, blank=True, on_delete=models.SET_NULL,
-                                      related_name='+', verbose_name=_('Category'))
-    link_product = models.ForeignKey('catalogue.Product', null=True, blank=True, on_delete=models.SET_NULL,
-                                     related_name='+', verbose_name=_('Product'))
-    link_page = models.ForeignKey('flatpages.FlatPage', null=True, blank=True, on_delete=models.SET_NULL,
-                                  related_name='+', verbose_name=_('Page'))
-    link_url = models.CharField(_('URL'), max_length=500, blank=True, validators=[validate_menu_url])
     open_in_new_tab = models.BooleanField(_('Open in new tab'), default=False)
 
     class Meta:
@@ -98,52 +61,3 @@ class PartnerConfigurableMenuItem(AbstractCategory):
         ordering = ['path']
         verbose_name = _("Configurable MenuItem")
         verbose_name_plural = _("Configurable MenuItems")
-
-    def clean(self):
-        super().clean()
-        field = self.TARGET_FIELDS.get(self.link_type)
-        if field is None:
-            raise ValidationError({'link_type': _('Choose what this item links to.')})
-        value = self.link_url if field == 'link_url' else getattr(self, field + '_id')
-        if not value:
-            raise ValidationError({field: _('This field is required.')})
-
-    def save(self, *args, **kwargs):
-        # Keep only the target of the current link type.
-        for link_type, field in self.TARGET_FIELDS.items():
-            if link_type != self.link_type:
-                setattr(self, field, '' if field == 'link_url' else None)
-        super().save(*args, **kwargs)
-
-    def get_link_target(self):
-        field = self.TARGET_FIELDS.get(self.link_type)
-        return getattr(self, field) if field else None
-
-    def get_link_url(self):
-        """The URL customers should go to, or None when the target is missing, hidden or unsafe."""
-        if self.link_type == self.LINK_URL:
-            try:
-                validate_menu_url(self.link_url)
-            except ValidationError:
-                return None
-            return self.link_url
-        target = self.get_link_target()
-        if target is None:
-            return None
-        if self.link_type == self.LINK_CATEGORY and not (target.is_public and target.ancestors_are_public):
-            return None
-        if self.link_type == self.LINK_PRODUCT and not target.is_public:
-            return None
-        return target.get_absolute_url()
-
-    def get_target_label(self):
-        if self.link_type == self.LINK_URL:
-            return self.link_url
-        target = self.get_link_target()
-        if target is None:
-            return ''
-        if self.link_type == self.LINK_CATEGORY:
-            return target.full_name
-        if self.link_type == self.LINK_PRODUCT:
-            return target.get_title()
-        return target.title
