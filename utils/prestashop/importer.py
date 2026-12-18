@@ -13,6 +13,7 @@ from django.utils.text import slugify
 from oscar.apps.catalogue.categories import create_from_breadcrumbs
 from oscar.core.loading import get_model
 
+from apps.subscriptions.guards import LimitReached
 from utils.prestashop.client import PrestaShopError
 from utils.prestashop.mapping import BREADCRUMB_SEPARATOR
 
@@ -45,7 +46,8 @@ class PrestaShopImporter:
         self.import_images = import_images
         self.limit = limit
         self.dry_run = dry_run
-        self.stats = {'created': 0, 'updated': 0, 'failed': 0, 'images': 0, 'image_errors': 0}
+        self.stats = {'created': 0, 'updated': 0, 'failed': 0, 'images': 0, 'image_errors': 0,
+                      'skipped_limit': 0, 'skipped_category_limit': 0}
 
     def run(self):
         records = self.source.product_records()
@@ -68,6 +70,12 @@ class PrestaShopImporter:
                 with transaction.atomic():
                     product, created = self._save_product(record, product_class, partner)
                 self.stats['created' if created else 'updated'] += 1
+            except LimitReached:
+                # Soft block: the plan's product limit stops new products; updates keep applying.
+                if not self.stats['skipped_limit']:
+                    logger.warning('prestashop import: plan product limit reached; new products are skipped')
+                self.stats['skipped_limit'] += 1
+                continue
             except Exception:
                 # One bad product must not abort the whole import.
                 logger.exception('prestashop import: product %s (%s) failed', record['prestashop_id'], record['upc'])
@@ -92,7 +100,12 @@ class PrestaShopImporter:
         product.save()
 
         for path in record['categories']:
-            category = create_from_breadcrumbs(path, separator=BREADCRUMB_SEPARATOR.strip())
+            try:
+                category = create_from_breadcrumbs(path, separator=BREADCRUMB_SEPARATOR.strip())
+            except LimitReached:
+                # The guard fires before any write, so the surrounding transaction stays healthy.
+                self.stats['skipped_category_limit'] += 1
+                continue
             ProductCategory.objects.get_or_create(product=product, category=category)
 
         if record['price'] is not None:

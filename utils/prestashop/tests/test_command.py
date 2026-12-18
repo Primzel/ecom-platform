@@ -26,6 +26,13 @@ class CommandTests(TenantTestCase):
         tenant.paid_until = datetime.date(2099, 1, 1)
         tenant.on_trial = False
 
+    def setUp(self):
+        super().setUp()
+        # Plan gating has its own tests (apps.subscriptions.tests.test_importers).
+        patcher = mock.patch('apps.dashboard.catalogue.management.commands.import_from_prestashop.require_feature')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_rejects_non_http_host(self):
         with self.assertRaisesMessage(CommandError, 'http(s) URL'):
             call_command(COMMAND, 'file:///etc/passwd', ws_key='TEST-KEY')

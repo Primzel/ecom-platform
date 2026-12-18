@@ -1,5 +1,6 @@
-from django.core.management import BaseCommand
+from django.core.management import BaseCommand, CommandError
 
+from apps.subscriptions.guards import FeatureDisabled
 from celery_tasks.wordpress_import_tasks import import_categories_from_wordpress
 
 
@@ -10,4 +11,7 @@ class Command(BaseCommand):
         parser.add_argument('consumer_secret', type=str, help='woocommerce consumer secret')
 
     def handle(self, *args, **options):
-        import_categories_from_wordpress(**options)
+        try:
+            import_categories_from_wordpress(**options)
+        except FeatureDisabled:
+            raise CommandError('WooCommerce import is not included in this store\'s plan.')

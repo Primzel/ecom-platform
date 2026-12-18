@@ -25,6 +25,7 @@ class WordpressImportCredentialsTests(SimpleTestCase):
 
     def test_passes_given_credentials_to_client(self):
         with mock.patch('celery_tasks.wordpress_import_tasks.Client') as client, \
+                mock.patch('celery_tasks.wordpress_import_tasks.require_feature'), \
                 mock.patch('celery_tasks.wordpress_import_tasks.get_categories', return_value=[]), \
                 mock.patch('celery_tasks.wordpress_import_tasks.get_products', return_value=[]):
             import_categories_from_wordpress(**CREDENTIALS)

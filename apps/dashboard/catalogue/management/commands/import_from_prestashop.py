@@ -6,6 +6,7 @@ from django.core.management import BaseCommand, CommandError
 from django.db import connection
 from django_tenants.utils import get_public_schema_name
 
+from apps.subscriptions.guards import FeatureDisabled, require_feature
 from utils.prestashop.admin_api import AdminApiClient
 from utils.prestashop.client import PrestaShopClient, PrestaShopError
 from utils.prestashop.importer import PrestaShopImporter
@@ -60,6 +61,11 @@ class Command(BaseCommand):
             raise CommandError('Refusing to import into the public schema. Run it for one tenant: '
                                'manage.py tenant_command import_from_prestashop --schema=<schema> <host>')
 
+        try:
+            require_feature(connection.tenant, 'catalogue.import_prestashop')
+        except FeatureDisabled:
+            raise CommandError('PrestaShop import is not included in this store\'s plan.')
+
         host = options['host']
         if urlparse(host).scheme not in ('http', 'https') or not urlparse(host).netloc:
             raise CommandError('host must be an http(s) URL, e.g. https://shop.example.com')
@@ -82,5 +88,6 @@ class Command(BaseCommand):
         prefix = '[dry run] would have ' if options['dry_run'] else ''
         self.stdout.write(self.style.SUCCESS(
             '{}created {created}, updated {updated}, failed {failed} products into schema "{schema}" via the {api}; '
-            'images {images} (errors {image_errors})'.format(prefix, schema=connection.schema_name, api=api_name,
-                                                             **stats)))
+            'images {images} (errors {image_errors}); '
+            'skipped at plan limit: {skipped_limit} products, {skipped_category_limit} categories'.format(
+                prefix, schema=connection.schema_name, api=api_name, **stats)))
