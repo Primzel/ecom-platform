@@ -1,18 +1,20 @@
-<!-- Hero page Slider-->
+{# Storefront carousel (Cartzilla markup, used by the eggs theme). All text is auto-escaped: never add |safe. #}
 <section class="cz-carousel cz-controls-lg">
     <div class="cz-carousel-inner" data-carousel-options="{&quot;mode&quot;: &quot;gallery&quot;, &quot;responsive&quot;: {&quot;0&quot;:{&quot;nav&quot;:true, &quot;controls&quot;: false},&quot;992&quot;:{&quot;nav&quot;:false, &quot;controls&quot;: true}}}">
-        {% if banner %}
-        {% for banner_image in banner.images.all %}
-        <!-- Item-->
-        <div class="px-lg-5" style="background-color: {{ banner_image.color }};">
+        {% for slide in slides %}
+        <div class="px-lg-5" style="background-color: {{ slide.color }};">
             <div class="d-lg-flex justify-content-between align-items-center pl-lg-4">
-                <img class="d-block order-lg-2 mr-lg-n5 flex-shrink-0" src="{{ banner_image.image.url }}" alt="Summer Collection">
-                <div class="position-relative mx-auto mr-lg-n5 py-5 px-4 mb-lg-5 order-lg-1" style="max-width: 42rem; z-index: 10;">
-                    {{ banner_image.content|safe }}
+                <picture class="d-block order-lg-2 mr-lg-n5 flex-shrink-0">
+                    {% if slide.mobile_image_url %}<source media="(max-width: 767.98px)" srcset="{{ slide.mobile_image_url }}">{% endif %}
+                    <img class="d-block mw-100" src="{{ slide.image_url }}" alt="{{ slide.alt }}">
+                </picture>
+                <div class="position-relative mx-auto mr-lg-n5 py-5 px-4 mb-lg-5 order-lg-1" style="max-width: 42rem; z-index: 10; color: {{ slide.text_color }};">
+                    {% if slide.heading %}<h2 class="display-4 font-weight-light mb-3" style="color: inherit;">{{ slide.heading }}</h2>{% endif %}
+                    {% if slide.subheading %}<p class="lead mb-4">{{ slide.subheading }}</p>{% endif %}
+                    {% if slide.url %}<a class="btn btn-primary" href="{{ slide.url }}">{{ slide.button_text }}</a>{% endif %}
                 </div>
             </div>
         </div>
         {% endfor %}
-        {% endif %}
     </div>
 </section>
