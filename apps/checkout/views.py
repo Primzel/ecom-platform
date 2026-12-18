@@ -3,13 +3,15 @@ import logging
 
 from django.contrib import messages
 from django.contrib.sites.shortcuts import get_current_site
+from django.shortcuts import redirect
 from django.urls import reverse, NoReverseMatch
 from django.utils.translation import gettext_lazy as _
 from django_tenants.utils import get_model
+from oscar.apps.payment.exceptions import UnableToTakePayment
 from oscar.core.loading import get_class
 
-from apps.checkout.applicator import SurchargeApplicator
-from apps.payment.models import PaymentMethod
+from apps.checkout.applicator import SurchargeApplicator, _as_int
+from apps.checkout.gateways import allowed_payment_methods
 
 BillingAddress = get_model("order", "BillingAddress")
 PaymentDetailsView = get_class("checkout.views", "PaymentDetailsView")
@@ -24,7 +26,7 @@ class PaymentDetailsView(PaymentDetailsView):
     def get_context_data(self, **kwargs):
         ctx = super(PaymentDetailsView, self).get_context_data(**kwargs)
         payment_method = self.get_payment_method(self.request)
-        payment_method_object = PaymentMethod.objects.get(pk=payment_method) if payment_method else None
+        payment_method_object = self.get_allowed_payment_method(self.request)
 
         stripe_token = self.is_stripe_payment(self.request)
         paypal_object_str = self.is_paypal_payment(self.request)
@@ -44,6 +46,9 @@ class PaymentDetailsView(PaymentDetailsView):
     def get_payment_method(self, request):
         return request.POST.get('payment_method') or request.session.get('selected_payment_method')
 
+    def get_allowed_payment_method(self, request):
+        return allowed_payment_methods().filter(pk=_as_int(self.get_payment_method(request))).first()
+
     def set_selected_payment_method(self, request, payment_method):
         request.session['selected_payment_method'] = payment_method
 
@@ -54,7 +59,9 @@ class PaymentDetailsView(PaymentDetailsView):
         request.session['stripe_token'] = stripe_token
 
     def handle_payment(self, order_number, total, **kwargs):
-        payment_method = PaymentMethod.objects.get(pk=self.get_payment_method(request=self.request))
+        payment_method = self.get_allowed_payment_method(self.request)
+        if payment_method is None:
+            raise UnableToTakePayment(_('This payment method is not available.'))
 
         module = importlib.import_module(
             'primzel.payment_gateways.gateway.{gateway}.client'.format(gateway=payment_method.payment_gateway.slug))
@@ -73,6 +80,9 @@ class PaymentDetailsView(PaymentDetailsView):
         self.add_payment_source(source)
 
     def handle_payment_details_submission(self, request):
+        if self.get_payment_method(request) and self.get_allowed_payment_method(request) is None:
+            messages.error(request, _('Please choose an available payment method.'))
+            return redirect('checkout:payment-details')
         self.clean_session(request)
         return self.render_preview(request)
 
@@ -90,8 +100,8 @@ class PaymentDetailsView(PaymentDetailsView):
         paypal_object_str = self.is_paypal_payment(request)
         self.set_paypal_object(request, paypal_object_str)
 
-        payment_method = self.get_payment_method(request)
-        self.set_selected_payment_method(request, payment_method)
+        allowed = self.get_allowed_payment_method(request)
+        self.set_selected_payment_method(request, allowed.pk if allowed else None)
 
         return super(PaymentDetailsView, self).render_preview(request, **kwargs)
 
@@ -110,7 +120,9 @@ class PaymentDetailsView(PaymentDetailsView):
             pass
     def handle_place_order_submission(self, request):
         response = super(PaymentDetailsView, self).handle_place_order_submission(request)
-        payment_method = PaymentMethod.objects.get(pk=self.get_payment_method(request=self.request))
+        payment_method = self.get_allowed_payment_method(self.request)
+        if payment_method is None:
+            return response
 
         self.clean_session(request)
 
