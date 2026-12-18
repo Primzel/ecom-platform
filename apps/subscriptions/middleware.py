@@ -1,11 +1,12 @@
 from django.contrib import messages
-from django.http import HttpResponseForbidden
+from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django_tenants.utils import get_public_schema_name
 
 from apps.subscriptions import registry, status
 from apps.subscriptions.guards import FeatureDisabled, LimitReached
+from apps.subscriptions.hosts import platform_host_allowed
 from apps.subscriptions.paths import admin_root, dashboard_root, feature_for_path, is_always_allowed
 from apps.subscriptions.resolver import get_entitlements
 
@@ -41,6 +42,10 @@ class TierMiddleware:
     def __call__(self, request):
         tenant = getattr(request, 'tenant', None)
         if tenant is None or tenant.schema_name == get_public_schema_name():
+            # Unknown hosts land on the public schema: its admin (and login) answers only on platform admin hosts.
+            root = admin_root()
+            if root and request.path_info.startswith(root) and not platform_host_allowed(request):
+                raise Http404
             return self.get_response(request)
         entitlements = get_entitlements(tenant)
         request.entitlements = entitlements

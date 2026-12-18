@@ -15,6 +15,7 @@ from django_tenants.utils import get_public_schema_name
 from apps.subscriptions import services, status
 from apps.subscriptions.admin_forms import (VALUE_FIELDS, ExtendGraceForm, OverrideForm, ReasonForm,
                                             SubscriptionForm, TierEntitlementForm, TierForm)
+from apps.subscriptions.hosts import platform_host_allowed
 from apps.subscriptions.models import (Entitlement, SubscriptionEvent, SubscriptionSettings,
                                        TenantEntitlementOverride, TenantSubscription, Tier, TierEntitlement)
 
@@ -30,12 +31,14 @@ def on_public_schema():
 
 def can_manage(request):
     user = getattr(request, 'user', None)
-    return bool(on_public_schema() and user is not None and user.is_authenticated and user.is_active
+    return bool(on_public_schema() and platform_host_allowed(request) and user is not None
+                and user.is_authenticated and user.is_active
                 and user.is_staff and (user.is_superuser or user.has_perm(PERMISSION)))
 
 
 class PublicSchemaOnlyMixin:
-    """Deny by default: only on the public schema, only for active staff who are superusers or hold the permission."""
+    """Deny by default: only on the public schema and a platform admin host, only for active staff who are
+    superusers or hold the permission."""
 
     def has_module_permission(self, request):
         return can_manage(request)

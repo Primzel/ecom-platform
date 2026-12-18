@@ -8,7 +8,7 @@ from django.contrib.messages.storage.fallback import FallbackStorage
 from django.core.exceptions import PermissionDenied
 from django.db import connection
 from django.template import Context, Template
-from django.test import RequestFactory, override_settings
+from django.test import Client, RequestFactory, override_settings
 from django.urls import resolve, reverse
 
 from apps.subscriptions.models import (Entitlement, SubscriptionEvent, SubscriptionSettings,
@@ -36,6 +36,10 @@ class AdminTests(SubscriptionTestCase):
         })
         static.enable()
         self.addCleanup(static.disable)
+        # RequestFactory requests come from 'testserver'; the platform admin only answers on listed hosts.
+        hosts = override_settings(PLATFORM_ADMIN_HOSTS=['testserver'])
+        hosts.enable()
+        self.addCleanup(hosts.disable)
         self.sub = subscribe(self.tenant, make_tier())
         self.superuser = fake_user(superuser=True)
         self.model_admin = site._registry[TenantSubscription]
@@ -340,6 +344,78 @@ class AdminTests(SubscriptionTestCase):
         self.assertIn('Stores that need attention', public_page)
         self.assertIn(reverse('admin:subscriptions_tenantsubscription_extend_grace', args=[self.sub.pk]),
                       public_page)
+
+
+ALLOWED_HOST = 'acme-test-admin.example.test'
+OTHER_HOST = 'acme-test-other.example.test'
+
+
+class PlatformAdminHostTests(SubscriptionTestCase):
+    """The platform admin answers only on PLATFORM_ADMIN_HOSTS; an empty setting means nowhere."""
+
+    def setUp(self):
+        super().setUp()
+        static = override_settings(STORAGES={
+            'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+            'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+        })
+        static.enable()
+        self.addCleanup(static.disable)
+        self.factory = RequestFactory()
+        # Pages look up the Site for the request's host.
+        from django.contrib.sites.models import Site
+        for host in (ALLOWED_HOST, OTHER_HOST, self.domain.domain):
+            Site.objects.get_or_create(domain=host, defaults={'name': 'ACME-TEST'})
+        Site.objects.clear_cache()
+        self.addCleanup(Site.objects.clear_cache)
+
+    def _hosts(self, hosts):
+        hosts = override_settings(PLATFORM_ADMIN_HOSTS=hosts)
+        hosts.enable()
+        self.addCleanup(hosts.disable)
+
+    def _request(self, host):
+        request = self.factory.get('/admin/', HTTP_HOST=host)
+        request.user = fake_user(superuser=True)
+        return request
+
+    def _public(self):
+        connection.set_schema_to_public()
+        self.addCleanup(connection.set_tenant, self.tenant)
+
+    def test_can_manage_only_on_an_allowed_host(self):
+        from apps.subscriptions.admin import can_manage
+        self._hosts([ALLOWED_HOST])
+        self._public()
+        self.assertTrue(can_manage(self._request(ALLOWED_HOST)))
+        self.assertTrue(can_manage(self._request(ALLOWED_HOST.upper() + ':8443')))
+        self.assertFalse(can_manage(self._request(OTHER_HOST)))
+
+    def test_empty_setting_denies_everywhere(self):
+        from apps.subscriptions.admin import can_manage
+        self._public()
+        for hosts in ([], ['']):
+            self._hosts(hosts)
+            with self.subTest(hosts=hosts):
+                self.assertFalse(can_manage(self._request(ALLOWED_HOST)))
+                self.assertFalse(can_manage(self._request('testserver')))
+
+    def test_public_admin_login_refused_on_other_hosts(self):
+        self._hosts([ALLOWED_HOST])
+        url = reverse('admin:login')
+        self.assertEqual(Client(HTTP_HOST=OTHER_HOST).get(url).status_code, 404)
+        self.assertEqual(Client(HTTP_HOST=OTHER_HOST).post(url, {'username': 'acme-test', 'password': 'x'})
+                         .status_code, 404)
+        self.assertEqual(Client(HTTP_HOST=ALLOWED_HOST).get(url).status_code, 200)
+
+    def test_public_admin_login_refused_when_setting_empty(self):
+        self._hosts([])
+        self.assertEqual(Client(HTTP_HOST=ALLOWED_HOST).get(reverse('admin:login')).status_code, 404)
+
+    def test_store_admin_login_unchanged(self):
+        from django_tenants.test.client import TenantClient
+        self._hosts([])
+        self.assertEqual(TenantClient(self.tenant).get(reverse('admin:login')).status_code, 200)
 
 
 class SharedAuthSettingsTests(SubscriptionTestCase):

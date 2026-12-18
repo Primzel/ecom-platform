@@ -29,6 +29,16 @@ TEMPLATE_DEBUG = DEBUG = eval(os.getenv('PRIMZEL_DEBUG', 'False'))
 
 ALLOWED_HOSTS = ['*']
 
+from .env_utils import env_bool, env_list  # noqa: E402
+
+# Hosts (no port, comma-separated) where the platform admin on the public schema answers. Empty means no
+# platform admin anywhere: unknown hosts fall through to the public schema, so it must be an allow-list.
+PLATFORM_ADMIN_HOSTS = env_list('PLATFORM_ADMIN_HOSTS')
+
+# Cookies only over HTTPS, except when debugging locally. env/local.py turns them off for local development.
+SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', not DEBUG)
+CSRF_COOKIE_SECURE = env_bool('CSRF_COOKIE_SECURE', not DEBUG)
+
 # Password validation
 # https://docs.djangoproject.com/en/1.11/ref/settings/#auth-password-validators
 
