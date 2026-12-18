@@ -105,7 +105,7 @@ def assign_tier(tenant, tier, current_period_end, billing_cycle, actor, note='')
     sub = TenantSubscription.objects.select_for_update().select_related('tier').filter(tenant=tenant).first()
     if sub is None:
         sub = TenantSubscription(tenant=tenant)
-        action, old_slug = 'tier_changed', ''
+        action, old_slug = 'created', ''
     else:
         old_slug = sub.tier.slug
         action = 'renewed' if old_slug == tier.slug else 'tier_changed'

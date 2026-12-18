@@ -17,14 +17,20 @@ class ServiceTests(SubscriptionTestCase):
         self.tier = make_tier()
 
     def test_assign_tier_creates_then_changes_with_events_and_audit(self):
+        TenantSubscription.objects.filter(tenant=self.tenant).delete()
         with self.assertLogs('primzel.audit', 'INFO') as logs, self.captureOnCommitCallbacks(execute=True):
             sub = services.assign_tier(self.tenant, self.tier, TODAY + 30 * DAY, 'annual', self.admin)
         self.assertEqual(sub.grace_until, TODAY + 37 * DAY)
         line = logs.output[0]
-        self.assertIn('subscription_audit action=tier_changed keys=- tenant={} actor_id={}'.format(
+        self.assertIn('subscription_audit action=created keys=- tenant={} actor_id={}'.format(
             self.tenant.schema_name, self.admin.pk), line)
+        event = SubscriptionEvent.objects.filter(tenant_id=self.tenant.pk).first()
+        self.assertEqual((event.action, event.details['old_tier'], event.details['new_tier']),
+                         ('created', '', self.tier.slug))
         services.assign_tier(self.tenant, self.tier, TODAY + 60 * DAY, 'annual', self.admin)
         self.assertEqual(SubscriptionEvent.objects.filter(tenant_id=self.tenant.pk).first().action, 'renewed')
+        services.assign_tier(self.tenant, make_tier('acme-test-other'), TODAY + 60 * DAY, 'annual', self.admin)
+        self.assertEqual(SubscriptionEvent.objects.filter(tenant_id=self.tenant.pk).first().action, 'tier_changed')
 
     def test_extend_grace_needs_future_date_and_note(self):
         sub = subscribe(self.tenant, self.tier, period_end=TODAY - 10 * DAY, grace_until=TODAY - DAY)
