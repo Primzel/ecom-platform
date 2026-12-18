@@ -1,0 +1,15 @@
+/* Store settings page. Bootstrap's .d-flex would otherwise beat the hidden attribute. */
+.store-settings [hidden] { display: none !important; }
+.store-settings .settings-toast { display: none; position: fixed; right: 1.5rem; bottom: 5rem; z-index: 2050; min-width: 14rem; }
+.store-settings .settings-dropzone { border: 2px dashed #ced4da; border-radius: .25rem; padding: 1rem; text-align: center; transition: border-color .15s, background-color .15s; }
+.store-settings .settings-dropzone.is-dragover { border-color: #007bff; background: #f1f8ff; }
+.store-settings .settings-dropzone.is-locked { opacity: .6; }
+.store-settings .settings-logo { display: block; max-width: 100%; max-height: 150px; margin: 0 auto .75rem; }
+.store-settings .settings-preview { border: 1px solid #dee2e6; border-radius: .25rem; overflow: hidden; width: 100%; margin: 0 auto; transition: width .2s; }
+.store-settings .settings-preview.is-mobile { width: 390px; max-width: 100%; }
+.store-settings .settings-preview-topbar { background: #373f50; color: #fff; font-size: .8rem; padding: .35rem .75rem; }
+.store-settings .settings-preview-muted { opacity: .6; }
+.store-settings .settings-preview-header { display: flex; align-items: center; padding: .75rem; }
+.store-settings .settings-preview-header img { object-fit: cover; flex-shrink: 0; max-width: 60%; margin-right: .75rem; }
+.store-settings .settings-preview-name { font-weight: 600; word-break: break-word; }
+.store-settings .settings-bar { position: sticky; bottom: 0; z-index: 1020; display: flex; align-items: center; margin: 0 -15px; padding: .5rem 1rem; background: #fff3cd; border-top: 1px solid #ffeeba; }
