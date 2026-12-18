@@ -97,6 +97,17 @@ class PageTests(ViewTestCase):
         self.assertContains(response, 'ACME-TEST Future')
         self.assertEqual(self.client.get(url + '?at=not-a-date').status_code, 200)
 
+    def test_list_page_shows_cards_with_counts_slug_and_placement(self):
+        make_slide(self.banner)
+        make_slide(self.banner, is_visible=False)
+        make_banner('Main Banner')
+        response = self.client.get(reverse(NS + 'banner-list'))
+        self.assertContains(response, 'data-copy-scope')
+        self.assertContains(response, 'value="acme-test-banner"')
+        self.assertContains(response, '2 slides · 1 live')
+        self.assertContains(response, 'Home page')
+        self.assertContains(response, 'banners/banner-list.js')
+
 
 class ApiTests(ViewTestCase):
     def setUp(self):
