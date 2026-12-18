@@ -1,0 +1,194 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n static %}
+
+{% block title %}{{ banner.title }} | {% trans "Banners" %} | {{ block.super }}{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'banners/banner-editor.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:dashboard_banners:banner-list' %}">{% trans "Banners" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{{ banner.title }}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}
+    {{ banner.title }}
+    {% if placement %}<span class="badge badge-info align-middle">{{ placement }}</span>{% endif %}
+{% endblock %}
+
+{% block dashboard_content %}
+<div id="banner-editor" class="banner-editor"
+     data-slides-url="{% url 'dashboard:dashboard_banners:slide-list' banner.pk %}"
+     data-update-url="{% url 'dashboard:dashboard_banners:slide-update' banner.pk 0 %}"
+     data-reorder-url="{% url 'dashboard:dashboard_banners:slide-reorder' banner.pk %}"
+     data-delete-url="{% url 'dashboard:dashboard_banners:slide-delete' banner.pk 0 %}"
+     data-image-url="{% url 'dashboard:dashboard_banners:slide-image' banner.pk 0 %}"
+     data-targets-url="{% url 'dashboard:configurable_menu:link-targets' %}"
+     data-preview-url="{% url 'dashboard:dashboard_banners:banner-preview' banner.pk %}">
+    {% csrf_token %}
+
+    <div class="d-flex flex-wrap align-items-center mb-3">
+        <div class="input-group input-group-sm banner-slug mr-auto mb-2" data-copy-scope>
+            <div class="input-group-prepend"><span class="input-group-text">{% trans "Slug" %}</span></div>
+            <input class="form-control" value="{{ banner.slug }}" readonly data-role="slug" aria-label="{% trans 'Slug' %}">
+            <div class="input-group-append">
+                <button type="button" class="btn btn-outline-secondary" data-action="copy-slug" data-copied-text="{% trans 'Copied' %}">{% trans "Copy" %}</button>
+            </div>
+        </div>
+        <button type="button" class="btn btn-primary mb-2" data-action="add-slide">+ {% trans "Add slide" %}</button>
+    </div>
+
+    <div class="alert banner-toast" data-role="toast" role="status" aria-live="polite"></div>
+
+    <div class="row">
+        <div class="col-lg-6 mb-3">
+            <div class="card">
+                <div class="card-body">
+                    <div data-role="slides" aria-label="{% trans 'Slides' %}"></div>
+                    <p class="small text-muted mt-3 mb-0">
+                        {% trans "Drag ☰ to reorder. Keyboard: ↑/↓ to move focus, Enter to edit, Alt+↑/↓ to move, Delete to remove." %}
+                    </p>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6 mb-3">
+            <p class="text-muted" data-role="panel-empty">{% trans "Select a slide to edit it, or add a new one." %}</p>
+            <div class="card" data-role="panel" hidden>
+                <div class="card-header font-weight-bold">{% trans "Edit slide" %}</div>
+                <div class="card-body">
+                    <form data-role="slide-form" class="no-widget-init" novalidate>{# Oscar's dashboard.js would otherwise re-init the pickers without AJAX #}
+                        {% for kind, label, hint in image_fields %}
+                            <div class="form-group" data-image-kind="{{ kind }}">
+                                <label for="slide-image-{{ kind }}">{{ label }}</label>
+                                <div class="banner-drop" data-role="drop">
+                                    <img data-role="image-preview" class="banner-image-thumb" alt="" hidden>
+                                    <div class="custom-file">
+                                        <input type="file" class="custom-file-input" id="slide-image-{{ kind }}" accept="image/jpeg,image/png,image/webp" aria-describedby="slide-image-{{ kind }}-help">
+                                        <label class="custom-file-label" for="slide-image-{{ kind }}">{% trans "Drop an image here or choose…" %}</label>
+                                    </div>
+                                    <button type="button" class="btn btn-sm btn-link text-danger" data-action="remove-image" hidden>{% trans "Remove" %}</button>
+                                </div>
+                                <small id="slide-image-{{ kind }}-help" class="form-text text-muted">{{ hint }}</small>
+                                <div class="invalid-feedback d-block" data-role="image-error"></div>
+                            </div>
+                        {% endfor %}
+                        <div class="form-group">
+                            <label for="slide-alt">{% trans "Alt text" %} <small class="text-muted">{% trans "(describes the image; defaults to the heading)" %}</small></label>
+                            <input id="slide-alt" name="alt_text" class="form-control" maxlength="255">
+                            <div class="invalid-feedback" data-error-for="alt_text"></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="slide-heading">{% trans "Heading" %}</label>
+                            <input id="slide-heading" name="heading" class="form-control" maxlength="120">
+                            <div class="invalid-feedback" data-error-for="heading"></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="slide-subheading">{% trans "Subheading" %}</label>
+                            <input id="slide-subheading" name="subheading" class="form-control" maxlength="255">
+                            <div class="invalid-feedback" data-error-for="subheading"></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="slide-button">{% trans "Button text" %}</label>
+                            <input id="slide-button" name="button_text" class="form-control" maxlength="40">
+                            <div class="invalid-feedback" data-error-for="button_text"></div>
+                        </div>
+                        <fieldset class="form-group">
+                            <legend class="col-form-label pt-0">{% trans "Button links to" %}</legend>
+                            <div class="custom-control custom-radio custom-control-inline">
+                                <input type="radio" id="slide-type-none" name="link_type" value="" class="custom-control-input">
+                                <label class="custom-control-label" for="slide-type-none">{% trans "No button" %}</label>
+                            </div>
+                            {% for value, label in link_types %}
+                                <div class="custom-control custom-radio custom-control-inline">
+                                    <input type="radio" id="slide-type-{{ value }}" name="link_type" value="{{ value }}" class="custom-control-input">
+                                    <label class="custom-control-label" for="slide-type-{{ value }}">{{ label }}</label>
+                                </div>
+                            {% endfor %}
+                            <div class="invalid-feedback d-block" data-error-for="link_type"></div>
+                        </fieldset>
+                        {% for value, label in target_types %}
+                            <div class="form-group" data-link-field="{{ value }}" hidden>
+                                <label for="slide-{{ value }}">{{ label }}</label>
+                                <select id="slide-{{ value }}" name="link_{{ value }}" class="form-control" data-target-type="{{ value }}"></select>
+                                <div class="invalid-feedback d-block" data-error-for="link_{{ value }}"></div>
+                            </div>
+                        {% endfor %}
+                        <div class="form-group" data-link-field="url" hidden>
+                            <label for="slide-url">{% trans "URL" %}</label>
+                            <input id="slide-url" name="link_url" class="form-control" maxlength="500" placeholder="https://… or /path" aria-describedby="slide-url-help">
+                            <small id="slide-url-help" class="form-text text-muted">{% trans "Starts with https://, http:// or /" %}</small>
+                            <div class="invalid-feedback d-block" data-error-for="link_url"></div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group col">
+                                <label for="slide-color">{% trans "Background" %}</label>
+                                <input type="color" id="slide-color" name="color" class="form-control">
+                                <div class="invalid-feedback d-block" data-error-for="color"></div>
+                            </div>
+                            <div class="form-group col">
+                                <label for="slide-text-color">{% trans "Text" %}</label>
+                                <input type="color" id="slide-text-color" name="text_color" class="form-control">
+                                <div class="invalid-feedback d-block" data-error-for="text_color"></div>
+                            </div>
+                        </div>
+                        <div class="custom-control custom-switch mb-3">
+                            <input type="checkbox" class="custom-control-input" id="slide-visible" name="is_visible">
+                            <label class="custom-control-label" for="slide-visible">{% trans "Visible" %}</label>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group col">
+                                <label for="slide-starts">{% trans "Show from" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                                <input type="datetime-local" id="slide-starts" name="starts_at" class="form-control">
+                                <div class="invalid-feedback d-block" data-error-for="starts_at"></div>
+                            </div>
+                            <div class="form-group col">
+                                <label for="slide-ends">{% trans "Show until" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                                <input type="datetime-local" id="slide-ends" name="ends_at" class="form-control">
+                                <div class="invalid-feedback d-block" data-error-for="ends_at"></div>
+                            </div>
+                        </div>
+                        <details data-role="legacy" hidden>
+                            <summary class="small">{% trans "Original content (from the old editor)" %}</summary>
+                            <pre class="banner-legacy" data-role="legacy-text"></pre>
+                        </details>
+                        <div class="invalid-feedback d-block" data-error-for="__all__"></div>
+                        <div class="d-flex mt-3">
+                            <button type="button" class="btn btn-outline-danger" data-action="delete-selected">{% trans "Delete" %}</button>
+                            <button type="button" class="btn btn-link" data-action="cancel">{% trans "Close" %}</button>
+                            <button type="submit" class="btn btn-primary ml-auto">{% trans "Save" %}</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header d-flex flex-wrap align-items-center">
+            <span class="mr-3">{% trans "Preview" %} <small class="text-muted">{% trans "(only slides live at that time, as on the store)" %}</small></span>
+            <div class="btn-group btn-group-sm mr-3" role="group" aria-label="{% trans 'Preview size' %}">
+                <button type="button" class="btn btn-outline-secondary active" data-preview-mode="desktop" aria-pressed="true">{% trans "Desktop" %}</button>
+                <button type="button" class="btn btn-outline-secondary" data-preview-mode="mobile" aria-pressed="false">{% trans "Mobile" %}</button>
+            </div>
+            <label class="mb-0 mr-2 small" for="preview-at">{% trans "As of" %}</label>
+            <input type="datetime-local" id="preview-at" class="form-control form-control-sm w-auto mr-1" data-role="preview-at">
+            <button type="button" class="btn btn-sm btn-link" data-action="preview-now">{% trans "Now" %}</button>
+        </div>
+        <iframe data-role="preview" class="banner-preview" title="{% trans 'Storefront banner preview' %}" sandbox="allow-same-origin"></iframe>
+    </div>
+</div>
+{{ strings|json_script:"banner-editor-strings" }}
+{% endblock %}
+
+{% block extrascripts %}
+    {{ block.super }}
+    <script src="{% static 'banners/copy-slug.js' %}"></script>
+    <script src="{% static 'banners/banner-editor.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends 'oscar/base.html' %}
+{% load i18n static %}
+
+{% block title %}{% trans "Banner preview" %}{% endblock %}
+
+{# Oscar's own storefront CSS (Bootstrap 4). No theme scripts run here, so slides are shown side by side, one per view. #}
+{% block styles %}
+    <link rel="stylesheet" href="{% static 'oscar/css/styles.css' %}">
+{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <style>
+        .cz-carousel-inner { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; }
+        .cz-carousel-inner > * { flex: 0 0 100%; scroll-snap-align: start; }
+    </style>
+{% endblock %}
+
+{% block layout %}
+    {% if slides %}
+        {% include 'banners/banner.html' %}
+    {% else %}
+        <p class="p-3 text-muted">{% trans "Nothing to show: no slide is live at this time." %}</p>
+    {% endif %}
+{% endblock %}

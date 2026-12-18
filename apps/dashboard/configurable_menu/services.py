@@ -9,10 +9,11 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.db.models import Max
-from django.utils.translation import gettext as _
+from django.utils.translation import gettext as _, gettext_lazy
 from oscar.core.loading import get_model
 
 from apps.dashboard.configurable_menu.forms import MenuForm, MenuItemDataForm
+from apps.dashboard.ajax import ActionError, ConflictError, InvalidData, form_errors  # noqa: F401 (InvalidData is re-exported)
 
 Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
 MenuItem = get_model('configurable_menu', 'PartnerConfigurableMenuItem')
@@ -24,18 +25,12 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 TREEBEARD_POSITIONS = {'before': 'left', 'after': 'right', 'first-child': 'first-child', 'last-child': 'last-child'}
 
 
-class InvalidData(Exception):
-    def __init__(self, errors):
-        super().__init__('invalid data')
-        self.errors = errors
-
-
-class MoveError(Exception):
+class MoveError(ActionError):
     pass
 
 
-class StaleMenuError(Exception):
-    pass
+class StaleMenuError(ConflictError):
+    message = gettext_lazy('This menu was changed by someone else; it has been reloaded.')
 
 
 def audit(action, user, menu_id, item_id=None):
@@ -44,8 +39,7 @@ def audit(action, user, menu_id, item_id=None):
                       item_id if item_id is not None else '-', getattr(user, 'pk', None), connection.schema_name)
 
 
-def _form_errors(form):
-    return {field: [str(message) for message in messages] for field, messages in form.errors.items()}
+_form_errors = form_errors
 
 
 def _lock_menu(menu_id, version):

@@ -1,0 +1,31 @@
+/* Banners list and editor. */
+.banner-card-thumb { display: flex; align-items: center; justify-content: center; height: 9rem; background: #f1f3f5; overflow: hidden; }
+.banner-card-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.banner-slug { max-width: 24rem; }
+
+.banner-editor ol.banner-slides { list-style: none; margin: 0; padding: 0; }
+.banner-editor .banner-row {
+  display: flex; align-items: center; gap: .75rem; padding: .4rem .5rem; margin: .25rem 0;
+  border: 1px solid #dee2e6; border-radius: .25rem; background: #fff; cursor: pointer;
+}
+.banner-editor .banner-row:focus { outline: 2px solid #80bdff; outline-offset: 1px; }
+.banner-editor .banner-row.active { border-color: #007bff; background: #e7f1ff; }
+.banner-editor .banner-handle { cursor: move; color: #6c757d; padding: 0 .25rem; user-select: none; }
+.banner-editor .banner-thumb {
+  width: 96px; height: 40px; object-fit: cover; border-radius: .2rem; flex-shrink: 0;
+  background: #f1f3f5; color: #adb5bd; display: inline-flex; align-items: center; justify-content: center;
+}
+.banner-editor .banner-text { min-width: 0; }
+.banner-editor .banner-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.banner-editor .banner-when { font-size: .8rem; color: #6c757d; }
+.banner-editor .banner-actions { margin-left: auto; white-space: nowrap; }
+.banner-editor .banner-placeholder { height: 3rem; margin: .25rem 0; border: 2px dashed #007bff; border-radius: .25rem; }
+.banner-editor .banner-drop { display: flex; align-items: center; gap: .5rem; padding: .5rem; border: 2px dashed #ced4da; border-radius: .25rem; }
+.banner-editor .banner-drop.is-over { border-color: #007bff; background: #e7f1ff; }
+.banner-editor .banner-image-thumb { width: 96px; height: 48px; object-fit: cover; border-radius: .2rem; }
+.banner-editor .banner-legacy { white-space: pre-wrap; max-height: 10rem; overflow: auto; font-size: .8rem; margin: .5rem 0 0; }
+.banner-editor .banner-toast { display: none; position: fixed; right: 1.5rem; bottom: 1.5rem; z-index: 2050; min-width: 14rem; }
+.banner-editor .banner-preview { display: block; width: 100%; height: 26rem; border: 0; margin: 0 auto; transition: width .2s; }
+.banner-editor .banner-preview.is-mobile { width: 390px; max-width: 100%; }
+body.dragging, body.dragging * { cursor: move !important; }
+li.banner-slide.dragged { position: absolute; opacity: .6; z-index: 2000; }

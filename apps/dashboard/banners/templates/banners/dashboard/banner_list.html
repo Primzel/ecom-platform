@@ -1,0 +1,112 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n static %}
+
+{% block title %}{% trans "Banners" %} | {{ block.super }}{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'banners/banner-editor.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Banners" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Banners" %}{% endblock %}
+
+{% block dashboard_content %}
+<div id="banner-list" data-create-url="{% url 'dashboard:dashboard_banners:banner-create' %}">
+    {% csrf_token %}
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <p class="text-muted mb-0">{% trans "Themes show a banner by its slug. The home page shows the banner with the slug main-banner." %}</p>
+        <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#new-banner-modal">{% trans "New banner" %}</button>
+    </div>
+    <div class="alert alert-danger d-none" data-role="message" role="alert"></div>
+
+    {% if summaries %}
+        <div class="row">
+        {% for summary in summaries %}{% with banner=summary.banner %}
+            <div class="col-md-6 col-xl-4 mb-4">
+                <div class="card h-100 banner-card" data-copy-scope
+                     data-update-url="{% url 'dashboard:dashboard_banners:banner-update' banner.pk %}"
+                     data-delete-url="{% url 'dashboard:dashboard_banners:banner-delete' banner.pk %}"
+                     data-title="{{ banner.title }}" data-count="{{ summary.slide_count }}"
+                     data-placement="{{ summary.placement|default:'' }}">
+                    <a class="banner-card-thumb" href="{{ banner.get_absolute_url }}" tabindex="-1" aria-hidden="true">
+                        {% if summary.thumbnail_url %}<img src="{{ summary.thumbnail_url }}" alt="">{% else %}<span class="text-muted">{% trans "No image yet" %}</span>{% endif %}
+                    </a>
+                    <div class="card-body">
+                        <h3 class="h5 card-title mb-2" data-role="title">
+                            <a href="{{ banner.get_absolute_url }}">{{ banner.title }}</a>
+                            {% if summary.placement %}<span class="badge badge-info ml-1">{{ summary.placement }}</span>{% endif %}
+                        </h3>
+                        <form class="mb-2 d-none" data-role="rename-form">
+                            <label class="sr-only" for="rename-{{ banner.pk }}">{% trans "Banner title" %}</label>
+                            <div class="input-group input-group-sm">
+                                <input id="rename-{{ banner.pk }}" class="form-control" name="title" value="{{ banner.title }}" maxlength="255" required>
+                                <div class="input-group-append">
+                                    <button class="btn btn-primary" type="submit">{% trans "Save" %}</button>
+                                    <button class="btn btn-secondary" type="button" data-action="cancel-rename">{% trans "Cancel" %}</button>
+                                </div>
+                            </div>
+                            <small class="form-text text-muted">{% trans "The slug stays the same." %}</small>
+                        </form>
+                        <div class="input-group input-group-sm mb-2 banner-slug">
+                            <div class="input-group-prepend"><span class="input-group-text">{% trans "Slug" %}</span></div>
+                            <input class="form-control" value="{{ banner.slug }}" readonly data-role="slug" aria-label="{% trans 'Slug' %}">
+                            <div class="input-group-append">
+                                <button class="btn btn-outline-secondary" type="button" data-action="copy-slug" data-copied-text="{% trans 'Copied' %}">{% trans "Copy" %}</button>
+                            </div>
+                        </div>
+                        <p class="small text-muted mb-0">
+                            {% blocktranslate with live=summary.live_count count counter=summary.slide_count %}{{ counter }} slide · {{ live }} live{% plural %}{{ counter }} slides · {{ live }} live{% endblocktranslate %}<br>
+                            {% trans "Updated" %} {{ banner.updated_at|date:"SHORT_DATETIME_FORMAT" }}
+                        </p>
+                    </div>
+                    <div class="card-footer bg-white text-right text-nowrap">
+                        <a class="btn btn-sm btn-primary" href="{{ banner.get_absolute_url }}">{% trans "Edit" %}</a>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename">{% trans "Rename" %}</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete">{% trans "Delete" %}</button>
+                    </div>
+                </div>
+            </div>
+        {% endwith %}{% endfor %}
+        </div>
+    {% else %}
+        <p class="text-muted">{% trans "No banners yet. Create your first banner." %}</p>
+    {% endif %}
+
+    <div class="modal fade" id="new-banner-modal" tabindex="-1" role="dialog" aria-labelledby="new-banner-title" aria-hidden="true">
+        <div class="modal-dialog" role="document">
+            <form class="modal-content" data-role="create-form" novalidate>
+                <div class="modal-header">
+                    <h5 class="modal-title" id="new-banner-title">{% trans "New banner" %}</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{% trans 'Close' %}"><span aria-hidden="true">&times;</span></button>
+                </div>
+                <div class="modal-body">
+                    <label for="new-banner-input">{% trans "Title" %}</label>
+                    <input id="new-banner-input" class="form-control" name="title" maxlength="255" required>
+                    <small class="form-text text-muted">{% trans "The slug is made from the title and never changes." %}</small>
+                    <div class="invalid-feedback" data-error-for="title"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-dismiss="modal">{% trans "Cancel" %}</button>
+                    <button type="submit" class="btn btn-primary">{% trans "Create and edit" %}</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{{ strings|json_script:"banner-list-strings" }}
+{% endblock %}
+
+{% block extrascripts %}
+    {{ block.super }}
+    <script src="{% static 'banners/copy-slug.js' %}"></script>
+    <script src="{% static 'banners/banner-list.js' %}"></script>
+{% endblock %}
