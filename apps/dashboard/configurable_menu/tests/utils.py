@@ -23,6 +23,12 @@ class TenantTestCase(BaseTenantTestCase):
         tenant.paid_until = datetime.date(2099, 1, 1)
         tenant.on_trial = False
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from apps.subscriptions.testing import put_on_unlimited_tier
+        put_on_unlimited_tier(cls.tenant)
+
 
 def make_menu(title='ACME-TEST Menu', primary=False):
     return Menu.objects.create(title=title, is_primary=primary)
