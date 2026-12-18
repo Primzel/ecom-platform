@@ -3,10 +3,7 @@ from apps.payment.models import PaymentMethod
 
 
 def store(request):
-    setting = Setting.effective_settings.get()
-    payment_methods = PaymentMethod.objects.filter(is_active=True)
-    kwargs = {
-        'setting': setting,
-        'payment_methods': payment_methods
+    return {
+        'setting': Setting.current(),
+        'payment_methods': PaymentMethod.objects.filter(is_active=True),
     }
-    return kwargs

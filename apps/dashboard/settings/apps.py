@@ -3,16 +3,14 @@ from oscar.core.application import OscarDashboardConfig
 
 
 class SettingsConfig(OscarDashboardConfig):
-    name = 'settings'
+    name = 'apps.dashboard.settings'
+    # The label must stay 'settings': it names the table (settings_setting) and the migration history.
+    label = 'settings'
     verbose_name = _('Settings')
-    namespace = 'settings'
+    namespace = 'store_settings'
+    # Staff only, for every URL.
     default_permissions = ['is_staff']
-
-    def ready(self):
-        pass
+    permissions_map = {}
 
     def get_urls(self):
-        urls = [
-
-        ]
-        return self.post_process_urls(urls)
+        return self.post_process_urls([])
