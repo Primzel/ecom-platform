@@ -40,7 +40,7 @@ docker exec -w /src/backend com.oscar.store python3 manage.py makemigrations con
 docker exec -w /src/backend com.oscar.store python3 manage.py makemigrations --check --dry-run
 ```
 
-Tests use `django_tenants.test.cases.TenantTestCase`, which creates a test tenant schema. Use `django_tenants.test.client.TenantClient(self.tenant)` for HTTP tests.
+Tests use `apps.dashboard.configurable_menu.tests.utils.TenantTestCase`, a subclass of django-tenants' `TenantTestCase` that fills the project's required tenant fields (`paid_until`, `on_trial`). Import it instead of the django-tenants class in every test module (added during Task 1). Use `django_tenants.test.client.TenantClient(self.tenant)` for HTTP tests.
 
 ## File structure
 
