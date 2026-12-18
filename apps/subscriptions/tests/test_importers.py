@@ -126,21 +126,22 @@ class ImporterTests(SubscriptionTestCase):
 
     def test_woocommerce_import_reports_skips(self):
         set_value(self.tier, 'catalogue.import_woocommerce', enabled=True)
-        set_value(self.tier, 'catalogue.max_categories', limit=1)
+        set_value(self.tier, 'catalogue.max_categories', limit=0)
         from apps.subscriptions import resolver
         resolver.invalidate_tenant(self.tenant)
-        products = [woo_product(0, ['ACME-TEST A > ACME-TEST B']), woo_product(1), woo_product(2)]
+        products = [woo_product(0, ['ACME-TEST A']), woo_product(1), woo_product(2)]
         with mock.patch(WOO + '.Client'), \
                 mock.patch(WOO + '.get_categories', return_value=[]), \
                 mock.patch(WOO + '.get_products', return_value=[]), \
                 mock.patch(WOO + '.oscar_friendly_products', return_value=products), \
-                mock.patch(WOO + '.stringify_breadcrumbs', return_value=['ACME-TEST C > ACME-TEST D']):
+                mock.patch(WOO + '.stringify_breadcrumbs', return_value=['ACME-TEST A', 'ACME-TEST B', 'ACME-TEST C']):
             out = StringIO()
             call_command('import_from_woocommerce', *CREDENTIALS.values(), stdout=out)
-        # 2 products fit; the third is over the limit. Category C is created (limit 1); C > D is skipped,
-        # and product 0's link to A > B is skipped.
+        # Independent top-level breadcrumbs with no category room: all 3 are skipped (a `return` instead of
+        # `continue` would count only 1). Product 0's link is skipped; the third product is over its limit.
         self.assertEqual(Product.objects.count(), 2)
-        self.assertIn('skipped at plan limit: 1 products, 1 categories, 1 category links', out.getvalue())
+        self.assertEqual(Category.objects.count(), 0)
+        self.assertIn('skipped at plan limit: 1 products, 3 categories, 1 category links', out.getvalue())
 
     def test_woocommerce_command_refuses_public_schema(self):
         with mock.patch(WOO + '.Client') as client, mock.patch.object(connection, 'schema_name', 'public'):
