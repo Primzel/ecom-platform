@@ -1,0 +1,2 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% block dashboard_content %}<div id="banner-list">{% for summary in summaries %}<p>{{ summary.banner.title }} {{ summary.banner.slug }}</p>{% endfor %}</div>{% endblock %}

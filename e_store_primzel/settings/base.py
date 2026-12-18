@@ -146,12 +146,8 @@ OSCAR_DASHBOARD_NAVIGATION += [
         'children': [
             {
                 'label': _('Banners'),
-                'url_name': 'dashboard:dashboard_banners:banners-listing',
+                'url_name': 'dashboard:dashboard_banners:banner-list',
             },
-            {
-                'label': _('New Banner'),
-                'url_name': 'dashboard:dashboard_banners:banners-create',
-            }
         ]
     }
 ]

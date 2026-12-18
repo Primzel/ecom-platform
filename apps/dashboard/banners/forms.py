@@ -38,11 +38,3 @@ class SlideDataForm(forms.ModelForm):
 
     def clean_text_color(self):
         return self._hex('text_color')
-
-
-class SlideForm(forms.ModelForm):
-    """Legacy form used by the old dashboard views until they are replaced."""
-
-    class Meta:
-        model = BannerImage
-        fields = '__all__'
