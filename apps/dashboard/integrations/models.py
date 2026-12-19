@@ -84,8 +84,9 @@ class IntegrationEvent(models.Model):
     objects = AppendOnlyQuerySet.as_manager()
 
     def save(self, *args, **kwargs):
-        if not self._state.adding:
+        if not self._state.adding or self.pk is not None:
             raise AppendOnlyError('IntegrationEvent rows cannot be changed')
+        kwargs['force_insert'] = True
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

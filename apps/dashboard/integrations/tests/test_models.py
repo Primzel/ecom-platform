@@ -14,9 +14,16 @@ class IntegrationEventTests(TenantTestCase):
         with self.assertRaises(AppendOnlyError):
             self.event.save()
 
+    def test_save_with_existing_pk_is_refused(self):
+        overwrite = IntegrationEvent(pk=self.event.pk, action='overwritten', object_type='integration')
+        with self.assertRaises(AppendOnlyError):
+            overwrite.save()
+        self.assertEqual(IntegrationEvent.objects.get(pk=self.event.pk).action, 'integration_saved')
+
     def test_delete_is_refused(self):
         with self.assertRaises(AppendOnlyError):
             self.event.delete()
+        self.assertTrue(IntegrationEvent.objects.filter(pk=self.event.pk).exists())
 
     def test_queryset_update_and_delete_are_refused(self):
         with self.assertRaises(AppendOnlyError):
