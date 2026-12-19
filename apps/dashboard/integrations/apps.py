@@ -12,3 +12,7 @@ class IntegrationsConfig(OscarDashboardConfig):
 
     def get_urls(self):
         return self.post_process_urls([])
+
+    def ready(self):
+        super().ready()
+        from apps.dashboard.integrations import signals  # noqa: F401 (connects receivers)
