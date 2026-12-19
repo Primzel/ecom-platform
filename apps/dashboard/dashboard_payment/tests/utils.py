@@ -45,12 +45,13 @@ def make_method(slug='cod', **fields):
     return PaymentMethod.objects.create(payment_gateway=make_gateway(slug), **fields)
 
 
-def make_payment(number, amount, currency='GBP', refunded=0, method='ACME-TEST COD', placed=None):
+def make_payment(number, amount, currency='GBP', refunded=0, method='ACME-TEST COD', placed=None,
+                 debited=None):
     order = Order.objects.create(number=number, currency=currency, total_incl_tax=D(amount),
                                  total_excl_tax=D(amount), date_placed=placed or timezone.now())
     source_type, _ = SourceType.objects.get_or_create(name=method)
     return Source.objects.create(order=order, source_type=source_type, currency=currency,
-                                 amount_allocated=D(amount), amount_debited=D(amount), amount_refunded=D(refunded))
+                                 amount_allocated=D(amount), amount_debited=D(amount if debited is None else debited), amount_refunded=D(refunded))
 
 
 def grant(user, *perms):

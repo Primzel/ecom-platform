@@ -48,3 +48,21 @@ class StatsTests(TenantTestCase):
         from apps.dashboard.dashboard_payment.tests.utils import Source
         Source.objects.all().delete()
         self.assertEqual(stats.totals_by_currency(stats.period_start(30, now=NOW)), [])
+
+
+class PaidOrdersTests(TenantTestCase):
+    def setUp(self):
+        super().setUp()
+        make_payment('ACME-TEST-PAID', '10.00', placed=NOW - datetime.timedelta(days=1))
+        make_payment('ACME-TEST-COD-UNPAID', '25.00', debited='0.00', placed=NOW - datetime.timedelta(days=1))
+
+    def test_paid_orders_count_only_debited_sources(self):
+        start = stats.period_start(30, now=NOW)
+        self.assertEqual(stats.totals_by_currency(start),
+                         [{'currency': 'GBP', 'orders': 1, 'collected': D('10.00'), 'refunded': D('0.00'),
+                           'net': D('10.00')}])
+        self.assertEqual([(r['orders'], r['collected']) for r in stats.totals_by_method(start)],
+                         [(1, D('10.00'))])
+
+    def test_record_views_still_include_zero_debited_rows(self):
+        self.assertEqual(stats.payments_queryset().count(), 2)

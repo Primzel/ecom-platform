@@ -96,3 +96,39 @@ class PaymentPageTests(TenantTestCase):
         self.assertIn('Payment methods', labels(editor))
         self.assertNotIn('Overview', labels(editor))
         self.assertNotIn('Payment', labels(make_user('acme-test-staff', staff=True)))
+
+
+class PaymentViewAuditTests(TenantTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client = TenantClient(self.tenant)
+        self.viewer = grant(make_user('acme-test-viewer', staff=True), VIEW_PERM)
+        self.source = make_payment('ACME-TEST-AUDIT-001', '10.00')
+
+    def test_detail_view_is_logged_without_amounts_or_references(self):
+        self.client.force_login(self.viewer)
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            response = self.client.get(reverse(NS + 'payment-detail', args=(self.source.pk,)))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(logs.output), 1)
+        line = logs.output[0]
+        self.assertIn('action=payment_view', line)
+        self.assertIn('schema={}'.format(self.tenant.schema_name), line)
+        self.assertIn('user={}'.format(self.viewer.pk), line)
+        self.assertIn('source={}'.format(self.source.pk), line)
+        for forbidden in ('ACME-TEST-AUDIT-001', '10.00'):
+            self.assertNotIn(forbidden, line)
+
+    def test_denied_and_missing_do_not_log_a_view(self):
+        no_perm = make_user('acme-test-staff', staff=True)
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            self.client.force_login(no_perm)
+            self.assertEqual(self.client.get(reverse(NS + 'payment-detail', args=(self.source.pk,))).status_code, 403)
+            self.client.force_login(self.viewer)
+            self.assertEqual(self.client.get(reverse(NS + 'payment-detail', args=(999999,))).status_code, 404)
+
+    def test_overview_and_list_are_not_logged(self):
+        self.client.force_login(self.viewer)
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            self.client.get(reverse(NS + 'overview'))
+            self.client.get(reverse(NS + 'payment-list'))
