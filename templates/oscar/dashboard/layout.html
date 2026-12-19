@@ -1,5 +1,7 @@
 {% extends "oscar/dashboard/layout.html" %}
 {% load i18n %}
+{% load dashboard_tags %}
+{% load subscription_tags %}
 {% load image_tags %}
 
 {% block navbar %}
@@ -38,3 +40,39 @@
         </div>
     </nav>
 {% endblock navbar %}
+
+{% block dashboard_nav %}
+    {% dashboard_navigation user as nav_items %}
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark navbar-primary">
+        <button class="navbar-toggler float-right" type="button" data-toggle="collapse" data-target="#bottom_nav_bar" aria-controls="bottom_nav_bar" aria-expanded="false" aria-label="Toggle navigation">
+            <i class="fas fa-bars"></i>
+        </button>
+        <div class="collapse navbar-collapse" id="bottom_nav_bar">
+            <ul class="navbar-nav">
+                {% for item in nav_items %}
+                    <li class="nav-item {% if item.has_children %}dropdown{% endif %}">
+                        <a class="nav-link {% if item.has_children %}dropdown-toggle{% endif %}"
+                           href="{% if item.is_heading %}#{% else %}{{ item.url }}{% endif %}"
+                           {% if item.has_children %}id="navbarDropdown" role="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"{% endif %}>
+                            {% if item.icon %}<i class="{{ item.icon }}"></i>{% endif %}
+                            {{ item.label }}
+                            {% if not item.is_heading and item.url|feature_locked:request %}<i class="fas fa-lock" data-locked-href="{{ item.url }}" title="{% trans 'Not in your plan' %}"></i>{% endif %}
+                        </a>
+                        {% if item.has_children %}
+                            <div class="dropdown-menu" aria-labelledby="navbarDropdown">
+                                {% for subitem in item.children %}
+                                    <a class="dropdown-item" href="{{ subitem.url }}">
+                                        {% if subitem.icon %}<i class="{{ subitem.icon }}"></i>{% endif %}
+                                        {{ subitem.label }}
+                                        {% if subitem.url|feature_locked:request %}<i class="fas fa-lock" data-locked-href="{{ subitem.url }}" title="{% trans 'Not in your plan' %}"></i>{% endif %}
+                                    </a>
+                                {% endfor %}
+                            </div>
+                        {% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        </div>
+    </nav>
+    {% plan_banner %}
+{% endblock %}

@@ -43,6 +43,7 @@ PRIMZEL_APPS = [
     'apps.checkout',
     'apps.shipping',
     'apps.dashboard.settings.apps.SettingsConfig',
+    'apps.dashboard.plan.apps.PlanConfig',
     'apps.payment',
     'apps.dashboard.dashboard_payment.apps.PaymentDashboardConfig',
     'apps.dashboard.partners',
@@ -58,6 +59,14 @@ TENANT_APPS += PRIMZEL_APPS
 SHARED_APPS = [
     'django_tenants',
     'multitenancy',
+    'apps.subscriptions',
+    # Platform admins sign in at the public domain's /admin/ with public-schema users. These apps are
+    # also in TENANT_APPS, so each store schema keeps its own users and sessions.
+    'django.contrib.contenttypes',
+    'django.contrib.auth',
+    'django.contrib.sessions',
+    'django.contrib.admin',
+    'django.contrib.messages',
     'django.contrib.sites',
 
     # everything below here is optional

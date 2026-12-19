@@ -1,0 +1,34 @@
+{% extends "admin/index.html" %}
+{% load subscription_tags %}
+{% block content %}
+  {% subscriptions_attention request as rows %}
+  {% if rows %}
+    <div class="module" style="margin-bottom: 20px;">
+      <h2>Stores that need attention</h2>
+      <table style="width: 100%;">
+        <thead><tr><th>Store</th><th>Tier</th><th>Status</th><th>Ends</th><th>Grace until</th><th></th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+          <tr>
+            <td>{{ row.tenant.name }}</td>
+            <td>{{ row.subscription.tier.name|default:"—" }}</td>
+            <td>{{ row.status }}</td>
+            <td>{{ row.subscription.current_period_end|default:"—" }}</td>
+            <td>{{ row.subscription.grace_until|default:"—" }}</td>
+            <td>
+              {% if row.subscription %}
+                <a href="{% url 'admin:subscriptions_tenantsubscription_extend_grace' row.subscription.pk %}">Extend grace</a> |
+                <a href="{% url 'admin:subscriptions_tenantsubscription_suspend' row.subscription.pk %}">Suspend</a> |
+                <a href="{% url 'admin:subscriptions_tenantsubscription_change' row.subscription.pk %}">Change tier / renew</a>
+              {% else %}
+                <a href="{% url 'admin:subscriptions_tenantsubscription_add' %}">Add subscription</a>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
