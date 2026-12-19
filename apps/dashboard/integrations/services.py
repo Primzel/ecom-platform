@@ -6,6 +6,7 @@ page last saw (409 on mismatch); validates; bumps the version; records an Integr
 import hashlib
 import logging
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -19,7 +20,7 @@ from apps.dashboard.integrations.constants import (CONSENT_CATEGORIES, FEATURE_C
                                                    KIND_SRC, KINDS, MAX_SCRIPTS, PERM_INTEGRATIONS, PERM_SCRIPTS,
                                                    PLACEMENTS)
 from apps.dashboard.integrations.models import ConsentSettings, CustomScript, Integration, IntegrationEvent
-from apps.subscriptions.guards import require_feature
+from apps.subscriptions.guards import FeatureDisabled, require_feature
 from apps.subscriptions.resolver import has_feature
 
 audit_logger = logging.getLogger('primzel.audit')
@@ -53,13 +54,23 @@ def require(user, perm):
         raise PermissionDenied
 
 
-def _parse_version(value):
-    if value in (None, ''):
-        return None
+def _require_feature(user, key):
+    """Entitlement check that audits the denial (IntegrationEvent plus primzel.audit line) before re-raising."""
     try:
+        require_feature(connection.tenant, key)
+    except FeatureDisabled:
+        _record('denied', user, 'feature', '', feature=key)
+        raise
+
+
+def _parse_version(value):
+    if value is None or value == '':
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
-    except (TypeError, ValueError):
-        raise StaleError()
+    raise StaleError()
 
 
 def _check_version(obj, version):
@@ -84,6 +95,12 @@ def _invalidate():
     cache.delete(cache_key())
 
 
+def _invalidate_after_commit():
+    """Clear now, and again on commit: covers an outer transaction and a reader that refilled in between."""
+    _invalidate()
+    transaction.on_commit(_invalidate)
+
+
 def _changed(obj, values):
     return sorted(name for name, value in values.items() if obj.pk is None or getattr(obj, name) != value)
 
@@ -92,7 +109,7 @@ def _changed(obj, values):
 
 def save_integration(provider_key, data, version, user):
     require(user, PERM_INTEGRATIONS)
-    require_feature(connection.tenant, FEATURE_CATALOG)
+    _require_feature(user, FEATURE_CATALOG)
     provider = catalog.get(provider_key)
     if provider is None:
         raise Integration.DoesNotExist
@@ -118,7 +135,7 @@ def save_integration(provider_key, data, version, user):
             _record('integration_saved', user, 'integration', provider.key, fields=fields)
     except IntegrityError:  # two first saves at once
         raise StaleError()
-    _invalidate()
+    _invalidate_after_commit()
     return obj
 
 
@@ -165,7 +182,7 @@ def _check_acknowledged(acknowledged):
 
 def _script_write_checks(user, data, acknowledged):
     require(user, PERM_SCRIPTS)
-    require_feature(connection.tenant, FEATURE_SCRIPTS)
+    _require_feature(user, FEATURE_SCRIPTS)
     cleaned = _clean_script(data)
     _check_acknowledged(acknowledged)
     return cleaned
@@ -174,14 +191,18 @@ def _script_write_checks(user, data, acknowledged):
 def create_script(data, user, acknowledged):
     cleaned = _script_write_checks(user, data, acknowledged)
     with transaction.atomic():
-        # Lock the existing rows so two creates can't both pass the limit.
-        if len(list(CustomScript.objects.select_for_update().values_list('pk', flat=True))) >= MAX_SCRIPTS:
+        # Per-tenant advisory lock held until commit: row locks can't serialize creates (with no rows nothing is
+        # locked, and Postgres won't re-count rows inserted after the snapshot), so concurrent creates queue here.
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',
+                           ['integrations-scripts:' + connection.schema_name])
+        if CustomScript.objects.count() >= MAX_SCRIPTS:
             raise ActionError(_('A store can have at most %(max)s custom scripts.') % {'max': MAX_SCRIPTS})
         script = CustomScript(updated_by=user, version=1, **cleaned)
         script.save()
         _record('script_created', user, 'script', script.pk, fields=sorted(cleaned),
                 content_sha256=_sha256(script.code or script.src_url))
-    _invalidate()
+    _invalidate_after_commit()
     return script
 
 
@@ -198,27 +219,27 @@ def update_script(script_id, version, data, user, acknowledged):
         script.save()
         _record('script_updated', user, 'script', script.pk, fields=fields,
                 content_sha256=_sha256(script.code or script.src_url))
-    _invalidate()
+    _invalidate_after_commit()
     return script
 
 
 def delete_script(script_id, version, user):
     require(user, PERM_SCRIPTS)
-    require_feature(connection.tenant, FEATURE_SCRIPTS)
+    _require_feature(user, FEATURE_SCRIPTS)
     with transaction.atomic():
         script = CustomScript.objects.select_for_update().get(pk=script_id)
         _check_version(script, version)
         digest = _sha256(script.code or script.src_url)
         script.delete()
         _record('script_deleted', user, 'script', script_id, content_sha256=digest)
-    _invalidate()
+    _invalidate_after_commit()
 
 
 # ---------- consent ----------
 
 def save_consent(data, version, user):
     require(user, PERM_INTEGRATIONS)
-    require_feature(connection.tenant, FEATURE_CATALOG)
+    _require_feature(user, FEATURE_CATALOG)
     errors, cleaned = {}, {'banner_enabled': bool(data.get('banner_enabled'))}
     for field, fn in (('banner_text', validators.validate_banner_text),
                       ('privacy_url', validators.validate_privacy_url)):
@@ -245,15 +266,23 @@ def save_consent(data, version, user):
             _record('consent_saved', user, 'consent', 1, fields=fields)
     except IntegrityError:
         raise StaleError()
-    _invalidate()
+    _invalidate_after_commit()
     return obj
 
 
 # ---------- storefront reads ----------
 
+def _safe_privacy_url(url):
+    try:
+        return validators.validate_privacy_url(url)
+    except ValidationError:
+        logger.warning('privacy_url_skipped schema=%s', connection.schema_name)
+        return ''
+
+
 def _consent_dict(consent):
     return {'banner_enabled': consent.banner_enabled, 'banner_text': str(consent.banner_text),
-            'privacy_url': consent.privacy_url, 'consent_version': consent.consent_version}
+            'privacy_url': _safe_privacy_url(consent.privacy_url), 'consent_version': consent.consent_version}
 
 
 def stored_config():
@@ -284,10 +313,12 @@ class ActiveTags:
         return bool(self.integrations or self.scripts)
 
 
-EMPTY_TAGS = ActiveTags((), (), _consent_dict(ConsentSettings()))
+EMPTY_TAGS = ActiveTags((), (), MappingProxyType(_consent_dict(ConsentSettings())))
 
 
 def _valid_script(row):
+    if row['placement'] not in dict(PLACEMENTS) or row['consent_category'] not in dict(CONSENT_CATEGORIES):
+        raise ValidationError('placement or consent category')
     hosts = validators.validate_hosts(row['allowed_hosts'], required=row['kind'] == KIND_SRC)
     if row['kind'] == KIND_INLINE:
         validators.validate_code(row['code'])
@@ -301,6 +332,10 @@ def _valid_script(row):
 def active_tags(tenant, zone):
     """What may render on a page of this zone: entitlement, zone and a fresh validation of every row."""
     if tenant is None or tenant.schema_name == get_public_schema_name() or zone not in (zones.GENERAL, zones.CHECKOUT):
+        return EMPTY_TAGS
+    if tenant.schema_name != connection.schema_name:
+        logger.warning('active_tags_schema_mismatch tenant=%s connection=%s', tenant.schema_name,
+                       connection.schema_name)
         return EMPTY_TAGS
     data = stored_config()
     integrations, scripts = [], []

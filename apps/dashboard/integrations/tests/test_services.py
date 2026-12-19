@@ -1,4 +1,5 @@
 import hashlib
+from types import SimpleNamespace
 
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
@@ -45,11 +46,15 @@ class PermissionTests(TenantTestCase):
 
     def test_entitlement_off_blocks_writes(self):
         set_feature(self.tenant, 'integrations.catalog', False)
-        with self.assertRaises(FeatureDisabled):
+        with self.assertLogs('primzel.audit', 'INFO'), self.assertRaises(FeatureDisabled):
             services.save_integration('ga4', GA4, None, manager())
+        denied = IntegrationEvent.objects.get(action='denied', object_type='feature')
+        self.assertEqual(denied.details['feature'], 'integrations.catalog')
         set_feature(self.tenant, 'integrations.custom_scripts', False)
         with self.assertRaises(FeatureDisabled):
             services.create_script(script_data(), scripter(), True)
+        self.assertTrue(IntegrationEvent.objects.filter(
+            action='denied', details__feature='integrations.custom_scripts').exists())
 
 
 class IntegrationWriteTests(TenantTestCase):
@@ -68,7 +73,7 @@ class IntegrationWriteTests(TenantTestCase):
 
     def test_stale_version(self):
         services.save_integration('ga4', GA4, None, self.user)
-        for version in (None, '', 0, 2, 'x'):
+        for version in (None, '', 0, 2, 'x', True, 1.0):
             with self.subTest(version=version), self.assertRaises(services.StaleError):
                 services.save_integration('ga4', GA4, version, self.user)
 
@@ -180,11 +185,35 @@ class ActiveTagsTests(TenantTestCase):
         with self.assertLogs('primzel.integrations', 'WARNING'):
             self.assertFalse(services.active_tags(self.tenant, zones.GENERAL).has_any)
 
+    def test_script_with_bad_category_or_placement_is_skipped(self):
+        for field, value in (('consent_category', 'acme-bad'), ('placement', 'footer')):
+            with self.subTest(field=field):
+                CustomScript.objects.filter(pk=self.script.pk).update(**{field: value})
+                cache.clear()
+                with self.assertLogs('primzel.integrations', 'WARNING'):
+                    self.assertEqual(services.active_tags(self.tenant, zones.GENERAL).scripts, ())
+                CustomScript.objects.filter(pk=self.script.pk).update(
+                    consent_category=self.script.consent_category, placement=self.script.placement)
+
+    def test_bad_privacy_url_is_blanked_at_render_time(self):
+        ConsentSettings.objects.update_or_create(pk=1, defaults={'privacy_url': 'javascript:alert(1)'})
+        cache.clear()
+        with self.assertLogs('primzel.integrations', 'WARNING') as logs:
+            consent = services.active_tags(self.tenant, zones.GENERAL).consent
+        self.assertEqual(consent['privacy_url'], '')
+        self.assertTrue(any('privacy_url_skipped' in line for line in logs.output))
+
+    def test_wrong_schema_tenant_fails_closed(self):
+        other = SimpleNamespace(schema_name='acme_test_other')
+        with self.assertLogs('primzel.integrations', 'WARNING'):
+            self.assertIs(services.active_tags(other, zones.GENERAL), services.EMPTY_TAGS)
+
     def test_cache_is_per_schema_and_cleared_on_write(self):
         self.assertEqual(services.cache_key(), 'integrations:v1:{}'.format(connection.schema_name))
         services.active_tags(self.tenant, zones.GENERAL)
         self.assertIsNotNone(cache.get(services.cache_key()))
-        services.save_integration('ga4', {'enabled': False, 'config': GA4['config']}, 1, manager('acme-test-m2'))
+        with self.captureOnCommitCallbacks(execute=True):
+            services.save_integration('ga4', {'enabled': False, 'config': GA4['config']}, 1, manager('acme-test-m2'))
         self.assertIsNone(cache.get(services.cache_key()))
         self.assertEqual(services.active_tags(self.tenant, zones.GENERAL).integrations, ())
 
