@@ -1,0 +1,1 @@
+{% load subscription_tags %}{% if not request|has_entitlement:"branding.remove_powered_by" %}Powered by <a class="text-light" href="#" target="_blank" rel="noopener">Primzel</a>{% endif %}

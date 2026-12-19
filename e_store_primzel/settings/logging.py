@@ -60,6 +60,13 @@ LOGGING = {
             'level': 'INFO',
             'propagate': False,
         },
+        # Security events from tiers (blocked features/limits, missing fallback tier, captured payments on a
+        # dropped gateway): same handlers as primzel.audit so they reach central logging.
+        'primzel.subscriptions': {
+            'handlers': ['console', 'logstash'],
+            'level': 'INFO',
+            'propagate': False,
+        },
         'template_loader': {
             'handlers': ['console','logstash'],
             'level': os.getenv('DJANGO_LOG_LEVEL', 'INFO'),

@@ -2,6 +2,7 @@ from decimal import Decimal as D
 
 from oscar.apps.checkout import applicator
 
+from apps.checkout.gateways import as_int
 from apps.checkout.surcharges import FlatCharge
 
 
@@ -13,13 +14,10 @@ class SurchargeApplicator(applicator.SurchargeApplicator):
         return self.request.POST.get('payment_method') or self.request.session.get('selected_payment_method')
 
     def get_surcharges(self, basket, **kwargs):
-        from apps.payment.models import PaymentMethod
+        from apps.checkout.gateways import allowed_payment_methods
 
-        try:
-            payment_method = PaymentMethod.objects.get(pk=self.get_payment_method())
-        except PaymentMethod.DoesNotExist:
-            return ()
-        if not payment_method or payment_method.charges <= 0:
+        payment_method = allowed_payment_methods().filter(pk=as_int(self.get_payment_method())).first()
+        if payment_method is None or payment_method.charges <= 0:
             return ()
         return (
             FlatCharge(

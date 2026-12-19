@@ -14,6 +14,16 @@ DATABASES = {
 }
 DEBUG = OSCAR_USE_LESS = USE_LESS = True
 AWS_QUERYSTRING_AUTH = False
+
+from e_store_primzel.settings.env_utils import env_bool, env_list  # noqa: E402
+
+# Local development only. 'public' is the public tenant's domain from the multitenancy seed; 'localhost'
+# is a store in that seed, so the platform admin is reached at http://127.0.0.1:8081/admin/ (or http://public:8081/
+# with a hosts entry). Production has no default: see settings/base.py.
+PLATFORM_ADMIN_HOSTS = env_list('PLATFORM_ADMIN_HOSTS', 'localhost,127.0.0.1,public')
+# Plain HTTP locally.
+SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', False)
+CSRF_COOKIE_SECURE = env_bool('CSRF_COOKIE_SECURE', False)
 # Storage is chosen by LOCAL_STORAGE in .local.env:
 #   filesystem (default) - per-tenant local files, no AWS/LocalStack needed
 #   s3                   - keep the per-tenant S3 backends from settings/aws.py (LocalStack)
