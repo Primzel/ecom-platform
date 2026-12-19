@@ -17,11 +17,13 @@ CHECKOUT_URL_NAMES = frozenset({
     'checkout:index', 'checkout:shipping-address', 'checkout:shipping-method', 'checkout:thank-you',
     'checkout:user-address-update', 'checkout:user-address-delete',
 })
-# Pages whose URLs carry secrets or capability tokens (or that handle credentials): no third-party scripts.
+# Pages whose URL carries a secret or capability token, plus password reset/change and account credential
+# pages: no third-party scripts (treated as PAYMENT).
 SENSITIVE_URL_NAMES = frozenset({
     'password-reset-confirm', 'password-reset', 'customer:anon-order', 'customer:alerts-confirm',
-    'customer:alerts-cancel-by-key', 'customer:change-password',
+    'customer:alerts-cancel-by-key', 'customer:change-password', 'customer:profile-delete', 'customer:register',
 })
+PAYMENT_PATH_PREFIXES = ('/ipn/',)
 # Strictest first. An unknown zone ranks as PAYMENT.
 _STRICTNESS = (DASHBOARD, PAYMENT, CHECKOUT, GENERAL)
 
@@ -39,7 +41,6 @@ def zone_for_name(name):
     if name and name.startswith('checkout:') and name not in CHECKOUT_URL_NAMES:
         return PAYMENT
     return CHECKOUT
-PAYMENT_PATH_PREFIXES = ('/ipn/',)
 
 
 def zone_for(request, flatpage=False):

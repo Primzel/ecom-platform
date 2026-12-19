@@ -19,7 +19,8 @@ class IntegrationsCspMiddleware:
         zone = zones.zone_for(request)
         claimed = getattr(request, 'integrations_zone', None)
         if claimed:
-            zone = zones.stricter(claimed, zone)
+            # Only the path decides DASHBOARD; a template-claimed DASHBOARD would drop the header, so it counts as PAYMENT.
+            zone = zones.stricter(zones.PAYMENT if claimed == zones.DASHBOARD else claimed, zone)
         if zone == zones.DASHBOARD:
             return response
         tags = getattr(request, 'integrations_tags', None) or services.EMPTY_TAGS

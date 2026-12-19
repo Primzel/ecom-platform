@@ -83,3 +83,7 @@ class ZoneTests(SimpleTestCase):
         self.assertEqual(zones.stricter(zones.PAYMENT, zones.GENERAL), zones.PAYMENT)
         self.assertEqual(zones.stricter(zones.CHECKOUT, zones.DASHBOARD), zones.DASHBOARD)
         self.assertEqual(zones.stricter(zones.GENERAL, 'acme-test-unknown'), zones.PAYMENT)
+
+    def test_account_credential_pages_are_sensitive(self):
+        self.assertLessEqual({'customer:profile-delete', 'customer:register'}, zones.SENSITIVE_URL_NAMES)
+        self.assertEqual(zones.zone_for_name('customer:login'), zones.CHECKOUT)

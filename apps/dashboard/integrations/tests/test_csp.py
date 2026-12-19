@@ -107,6 +107,18 @@ class MiddlewareTests(TenantTestCase):
         d = directives(run(reverse('catalogue:index'), zones.GENERAL))
         self.assertNotIn('https://js.stripe.com', d['script-src'])
 
+    def test_claimed_dashboard_zone_cannot_remove_the_header(self):
+        path = reverse('catalogue:index')
+        request = RequestFactory().get(path)
+
+        def view(req):
+            req.resolver_match = resolve(path)
+            req.integrations_zone = zones.DASHBOARD
+            return HttpResponse('<html></html>')
+        response = IntegrationsCspMiddleware(view)(request)
+        policy = response['Content-Security-Policy-Report-Only']
+        self.assertIn('https://js.stripe.com', policy)  # treated as payment
+
     def test_dashboard_and_non_html_get_no_header(self):
         _, response = self.run_middleware(reverse('dashboard:index'), HttpResponse('<html></html>'))
         self.assertNotIn('Content-Security-Policy-Report-Only', response)
@@ -198,6 +210,15 @@ class ReportTests(TenantTestCase):
             statuses = [self.post(report, REMOTE_ADDR='192.0.2.%d' % i).status_code for i in range(1, 8)]
         self.assertEqual(set(statuses), {204})
         self.assertEqual(len(logs.output), 3)
+
+    @override_settings(INTEGRATIONS_CSP_REPORT_TENANT_LIMIT=22)
+    def test_over_limit_client_does_not_spend_tenant_budget(self):
+        report = json.dumps({'csp-report': {'blocked-uri': 'inline'}})
+        for _ in range(25):
+            self.post(report, REMOTE_ADDR='192.0.2.1')
+        with self.assertLogs('primzel.integrations', 'INFO') as logs:
+            self.assertEqual(self.post(report, REMOTE_ADDR='192.0.2.2').status_code, 204)
+        self.assertEqual(len(logs.output), 1)
 
     def test_buckets_are_per_schema_and_hashed(self):
         from apps.dashboard.integrations import report as report_module

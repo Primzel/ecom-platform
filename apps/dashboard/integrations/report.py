@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.http import HttpResponse
-from django.urls import resolve
+from django.urls import Resolver404, resolve
 from django.utils.crypto import salted_hmac
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -46,7 +46,7 @@ def _clean_url(value, urlconf=None):
     try:
         match = resolve(urlsplit(value).path, urlconf=urlconf)
         return _printable(match.view_name or '-')
-    except Exception:  # Resolver404, ValueError, anything else: log "-"
+    except (Resolver404, ValueError):
         return '-'
 
 
@@ -78,10 +78,10 @@ def csp_report(request):
     schema = connection.schema_name
     # REMOTE_ADDR is the proxy's address behind nginx, so the per-client bucket is coarse there. Trusting
     # X-Forwarded-For is an open deployment decision; the per-tenant cap below bounds the damage either way.
-    over_client = _over_limit(client_key(schema, request.META.get('REMOTE_ADDR', '-')), LIMIT_PER_MINUTE)
-    over_tenant = _over_limit(tenant_key(schema), getattr(
-        settings, 'INTEGRATIONS_CSP_REPORT_TENANT_LIMIT', DEFAULT_TENANT_LIMIT_PER_MINUTE))
-    if over_client or over_tenant:
+    # Short-circuit: a client already over its own limit must not spend the tenant's budget.
+    over = _over_limit(client_key(schema, request.META.get('REMOTE_ADDR', '-')), LIMIT_PER_MINUTE) or _over_limit(
+        tenant_key(schema), getattr(settings, 'INTEGRATIONS_CSP_REPORT_TENANT_LIMIT', DEFAULT_TENANT_LIMIT_PER_MINUTE))
+    if over:
         return HttpResponse(status=204)  # dropped silently, not logged
     try:
         length = int(request.META.get('CONTENT_LENGTH') or 0)
