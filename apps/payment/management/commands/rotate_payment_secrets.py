@@ -27,7 +27,9 @@ FIELDS = ('secret_key', 'signing_secret_key')
 
 def rotate_current_schema(dry_run):
     crypto.get_fernet()
-    rows = (PaymentMethod.objects.select_for_update().order_by('pk')
+    # A dry run takes no locks.
+    queryset = PaymentMethod.objects.all() if dry_run else PaymentMethod.objects.select_for_update()
+    rows = (queryset.order_by('pk')
             .annotate(raw_secret=Cast('secret_key', TextField()), raw_signing=Cast('signing_secret_key', TextField()))
             .values_list('pk', 'raw_secret', 'raw_signing'))
     result = {'rows': 0, 'plain': 0, 'rewritten': 0}

@@ -2,7 +2,6 @@ import logging
 
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
-from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from django.http import Http404
 from django.shortcuts import redirect
@@ -16,7 +15,7 @@ from oscar.core.loading import get_model
 from apps.checkout.gateways import enabled_gateway_slugs
 from apps.dashboard.dashboard_payment import services, stats
 from apps.dashboard.dashboard_payment.forms import PERIODS, PaymentFilterForm, PaymentMethodForm, parse_period
-from apps.payment.crypto import SecretDecryptionError
+from apps.payment.crypto import PaymentKeysNotConfigured, SecretDecryptionError
 from apps.payment.models import PaypalTransaction
 
 PaymentMethod = get_model('payment', 'PaymentMethod')
@@ -72,6 +71,13 @@ class PaymentMethodCreateView(_PaymentMethodFormMixin, generic.CreateView):
     extra_context = {'title': _('Add a payment method')}
 
 
+def _config_unavailable(request, method_id, exc):
+    audit_logger.warning('payment_method_audit action=config_unavailable outcome=error method_id=%s user_id=%s schema=%s '
+                         'error=%s', method_id, request.user.pk, connection.schema_name, type(exc).__name__)
+    messages.error(request, _('Payment configuration is unavailable. Contact support.'))
+    return redirect(reverse('dashboard:dashboard_payment:payment-method-list'))
+
+
 @method_decorator(sensitive_post_parameters(*SECRET_POST_FIELDS), name='dispatch')
 class PaymentMethodUpdateView(_PaymentMethodFormMixin, generic.UpdateView):
     extra_context = {'title': _('Edit payment method')}
@@ -93,12 +99,8 @@ class PaymentMethodUpdateView(_PaymentMethodFormMixin, generic.UpdateView):
             if hasattr(response, 'render') and callable(response.render):
                 response.render()
             return response
-        except (ImproperlyConfigured, SecretDecryptionError) as exc:
-            audit_logger.warning('payment_method_audit action=config_unavailable outcome=error method_id=%s user_id=%s schema=%s '
-                                 'error=%s', kwargs.get('pk'), request.user.pk, connection.schema_name,
-                                 type(exc).__name__)
-            messages.error(request, _('Payment configuration is unavailable. Contact support.'))
-            return redirect(reverse('dashboard:dashboard_payment:payment-method-list'))
+        except (PaymentKeysNotConfigured, SecretDecryptionError) as exc:
+            return _config_unavailable(request, kwargs.get('pk'), exc)
 
 
 class PaymentMethodToggleView(PaymentsPermissionMixin, View):
@@ -113,6 +115,8 @@ class PaymentMethodToggleView(PaymentsPermissionMixin, View):
             raise Http404
         except services.GatewayNotAllowed:
             messages.error(request, _("This payment method's gateway is not included in your plan."))
+        except (PaymentKeysNotConfigured, SecretDecryptionError) as exc:
+            return _config_unavailable(request, pk, exc)
         else:
             if active:
                 messages.success(request, _("Payment method '%s' is now active.") % method.title)
@@ -161,7 +165,7 @@ class PaymentDetailView(PaymentsPermissionMixin, generic.DetailView):
 
     def get(self, request, *args, **kwargs):
         response = super().get(request, *args, **kwargs)  # 404 for unknown ids; permission is checked in dispatch
-        audit_logger.info('payment_audit action=payment_view schema=%s user=%s source=%s', connection.schema_name,
+        audit_logger.info('payment_audit action=payment_view schema=%s user_id=%s source_id=%s', connection.schema_name,
                           request.user.pk, self.object.pk)
         return response
 

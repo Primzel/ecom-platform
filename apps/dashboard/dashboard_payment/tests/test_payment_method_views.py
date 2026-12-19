@@ -145,6 +145,23 @@ class UnavailableConfigurationTests(TenantTestCase):
                     self.assertIn('schema={}'.format(self.tenant.schema_name), line)
                     self.assertNotIn('sk_test_FAKE_plain_value', line)
 
+    def test_deactivate_works_when_secret_cannot_be_decrypted(self):
+        for stored in ('enc:v1:not-a-real-token', 'sk_test_FAKE_plain_value'):
+            self.corrupt(stored)
+            PaymentMethod.objects.filter(pk=self.method.pk).update(is_active=True)
+            with self.subTest(stored=stored):
+                response = self.client.post(reverse(NS + 'payment-method-toggle', args=(self.method.pk,)),
+                                            {'active': '0'})
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.url, reverse(NS + 'payment-method-list'))
+                self.assertFalse(PaymentMethod.objects.only('is_active').get(pk=self.method.pk).is_active)
+
+    def test_toggle_handles_unavailable_keys(self):
+        with override_settings(PAYMENT_SECRET_KEYS=[]):
+            response = self.client.post(reverse(NS + 'payment-method-toggle', args=(self.method.pk,)),
+                                        {'active': '0'})
+        self.assertEqual(response.status_code, 302)
+
     def test_missing_keys_are_handled_too(self):
         with override_settings(PAYMENT_SECRET_KEYS=[]):
             response = self.client.get(reverse(NS + 'payment-method-update', args=(self.method.pk,)))

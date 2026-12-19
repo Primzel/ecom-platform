@@ -14,6 +14,10 @@ from django.views.decorators.debug import sensitive_variables
 PREFIX = 'enc:v1:'
 
 
+class PaymentKeysNotConfigured(ImproperlyConfigured):
+    """PAYMENT_SECRET_KEYS is missing or invalid. Subclasses ImproperlyConfigured, so existing handlers still match."""
+
+
 class SecretDecryptionError(Exception):
     """A stored payment secret could not be read. The message never contains the value."""
 
@@ -21,11 +25,11 @@ class SecretDecryptionError(Exception):
 def get_fernet():
     keys = getattr(settings, 'PAYMENT_SECRET_KEYS', None) or []
     if not keys:
-        raise ImproperlyConfigured('PAYMENT_SECRET_KEYS is not set.')
+        raise PaymentKeysNotConfigured('PAYMENT_SECRET_KEYS is not set.')
     try:
         return MultiFernet([Fernet(key.encode('ascii') if isinstance(key, str) else key) for key in keys])
     except (ValueError, TypeError, UnicodeEncodeError):
-        raise ImproperlyConfigured('PAYMENT_SECRET_KEYS contains an invalid key.') from None
+        raise PaymentKeysNotConfigured('PAYMENT_SECRET_KEYS contains an invalid key.') from None
 
 
 def is_encrypted(value):
@@ -74,7 +78,8 @@ class EncryptedTextField(models.TextField):
         return encrypt(super().get_prep_value(value))
 
     def value_to_string(self, obj):
-        """Serialization (dumpdata) writes the stored ciphertext, never the cleartext."""
+        """Serialization (dumpdata) never writes cleartext. It writes a fresh token under the current first key,
+        so a dump loads only where that key is configured."""
         return encrypt(self.value_from_object(obj))
 
 

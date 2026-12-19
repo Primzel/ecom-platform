@@ -114,8 +114,8 @@ class PaymentViewAuditTests(TenantTestCase):
         line = logs.output[0]
         self.assertIn('action=payment_view', line)
         self.assertIn('schema={}'.format(self.tenant.schema_name), line)
-        self.assertIn('user={}'.format(self.viewer.pk), line)
-        self.assertIn('source={}'.format(self.source.pk), line)
+        self.assertIn('user_id={}'.format(self.viewer.pk), line)
+        self.assertIn('source_id={}'.format(self.source.pk), line)
         for forbidden in ('ACME-TEST-AUDIT-001', '10.00'):
             self.assertNotIn(forbidden, line)
 

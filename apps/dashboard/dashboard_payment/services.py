@@ -68,8 +68,9 @@ def set_active(user, method_id, active):
     action = 'activated' if active else 'deactivated'
     _require(user, action, method_id)
     # Lock only this store's row, not the shared gateway row it joins.
+    # Secrets are deferred so a toggle never decrypts (deactivate must work when a secret cannot be read).
     method = (PaymentMethod.objects.select_for_update(of=('self',)).select_related('payment_gateway')
-              .get(pk=method_id))
+              .defer('secret_key', 'signing_secret_key').get(pk=method_id))
     if active and not gateway_allowed(method):
         _denied(action, user, 'gateway_not_allowed', method.pk)
         raise GatewayNotAllowed

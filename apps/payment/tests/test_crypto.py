@@ -1,6 +1,5 @@
 from cryptography.fernet import Fernet
 from django.core.checks.registry import registry
-from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, override_settings
 
 from apps.payment import crypto
@@ -57,14 +56,14 @@ class CryptoTests(SimpleTestCase):
 class KeyConfigTests(SimpleTestCase):
     def test_missing_keys_fail_closed(self):
         with override_settings(PAYMENT_SECRET_KEYS=[]):
-            with self.assertRaises(ImproperlyConfigured):
+            with self.assertRaises(crypto.PaymentKeysNotConfigured):
                 crypto.encrypt(SECRET)
-            with self.assertRaises(ImproperlyConfigured):
+            with self.assertRaises(crypto.PaymentKeysNotConfigured):
                 crypto.decrypt(crypto.PREFIX + 'x')
 
     def test_invalid_key_fails_closed(self):
         with override_settings(PAYMENT_SECRET_KEYS=['not-a-fernet-key']):
-            with self.assertRaises(ImproperlyConfigured) as ctx:
+            with self.assertRaises(crypto.PaymentKeysNotConfigured) as ctx:
                 crypto.encrypt(SECRET)
         self.assertNotIn('not-a-fernet-key', str(ctx.exception))
 
