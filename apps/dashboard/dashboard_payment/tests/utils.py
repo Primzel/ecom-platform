@@ -2,16 +2,31 @@
 from decimal import Decimal as D
 
 from django.contrib.auth.models import Permission
+from django.test import override_settings
 from django.utils import timezone
 from oscar.core.loading import get_model
 
-from apps.dashboard.configurable_menu.tests.utils import TenantTestCase, make_user  # noqa: F401
+from apps.dashboard.configurable_menu.tests.utils import TenantTestCase as BaseTenantTestCase, make_user  # noqa: F401
 from apps.payment.models import PaymentMethod
 from primzel.payment_gateways.models import AvailablePaymentGateway
 
 Order = get_model('order', 'Order')
 Source = get_model('payment', 'Source')
 SourceType = get_model('payment', 'SourceType')
+
+
+
+class TenantTestCase(BaseTenantTestCase):
+    def setUp(self):
+        super().setUp()
+        # Pages use {% static %}; the S3 manifest storage has no manifest in tests.
+        static = override_settings(STORAGES={
+            'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+            'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+        })
+        static.enable()
+        self.addCleanup(static.disable)
+
 
 VIEW_PERM = 'payment.view_payments_dashboard'
 CHANGE_PERM = 'payment.change_paymentmethod'

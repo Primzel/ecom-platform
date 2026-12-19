@@ -121,6 +121,16 @@ OSCAR_DASHBOARD_NAVIGATION += [
         'url_name': 'dashboard:configurable_menu:menu-list',
     },
     {
+        'label': _('Payment'),
+        'icon': 'fas fa-credit-card',
+        'children': [
+            {
+                'label': _('Payment methods'),
+                'url_name': 'dashboard:dashboard_payment:payment-method-list',
+            },
+        ]
+    },
+    {
         'label': _('Settings'),
         'icon': 'fas fa-cog',
         'children': [
