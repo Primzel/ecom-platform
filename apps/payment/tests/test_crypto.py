@@ -1,4 +1,5 @@
 from cryptography.fernet import Fernet
+from django.core.checks.registry import registry
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, override_settings
 
@@ -37,6 +38,7 @@ class CryptoTests(SimpleTestCase):
             with self.assertRaises(crypto.SecretDecryptionError) as ctx:
                 crypto.decrypt(token)
         self.assertNotIn(token, str(ctx.exception))
+        self.assertNotIn(SECRET, str(ctx.exception))
 
     def test_rotation_old_key_still_decrypts(self):
         old_token = crypto.encrypt(SECRET)
@@ -72,3 +74,27 @@ class KeyConfigTests(SimpleTestCase):
         self.assertEqual([e.id for e in errors], ['payment.E001'])
         with override_settings(PAYMENT_SECRET_KEYS=[KEY_A]):
             self.assertEqual(crypto.check_payment_secret_keys(None), [])
+
+
+@override_settings(PAYMENT_SECRET_KEYS=[KEY_A])
+class EncryptedTextFieldTests(SimpleTestCase):
+    def test_write_encrypts_and_read_decrypts(self):
+        field = crypto.EncryptedTextField()
+        token = field.get_prep_value(SECRET)
+        self.assertTrue(token.startswith(crypto.PREFIX))
+        self.assertNotIn(SECRET, token)
+        self.assertEqual(field.from_db_value(token, None, None), SECRET)
+
+    def test_legacy_plain_value_is_refused_on_read(self):
+        with self.assertRaises(crypto.SecretDecryptionError):
+            crypto.EncryptedTextField().from_db_value(SECRET, None, None)
+
+    def test_none_passes_through(self):
+        field = crypto.EncryptedTextField()
+        self.assertIsNone(field.get_prep_value(None))
+        self.assertIsNone(field.from_db_value(None, None, None))
+
+
+class SystemCheckRegistrationTests(SimpleTestCase):
+    def test_check_is_registered(self):
+        self.assertIn(crypto.check_payment_secret_keys, registry.get_checks())
