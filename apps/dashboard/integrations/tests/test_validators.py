@@ -84,6 +84,10 @@ class SrcUrlTests(SimpleTestCase):
         url = 'https://cdn.example.test/w.js?v=1&x=%20'
         self.assertEqual(v.validate_src_url(url, self.HOSTS), url)
 
+    def test_wildcard_host_in_url_rejected(self):
+        with self.assertRaises(ValidationError):
+            v.validate_src_url('https://*.example.test/w.js', ['*.example.test'])
+
     def test_ip_literal_rejected_even_if_listed(self):
         with self.assertRaises(ValidationError):
             v.validate_src_url('https://0x7f.1/w.js', ['0x7f.1'])
@@ -99,7 +103,7 @@ class SrcUrlTests(SimpleTestCase):
                     'https://cdn\u200b.example.test/w.js', 'https://cdn。example。test/w.js',
                     'https://cdn.example.test\xa0/w.js',
                     'https://cdn.example.test/w.js?"><script>alert(1)</script>',
-                    'https://cdn.example.test/w.js?a=\'b'):
+                    'https://cdn.example.test/w.js?a=\'b', 'https://[cdn.example.test]/w.js'):
             with self.subTest(url=url), self.assertRaises(ValidationError):
                 v.validate_src_url(url, self.HOSTS)
 
@@ -124,7 +128,7 @@ class CodeTests(SimpleTestCase):
 class TextTests(SimpleTestCase):
     def test_name(self):
         self.assertEqual(v.validate_name('  ACME-TEST  '), 'ACME-TEST')
-        for value in ('', ' ', 'a' * 101, 'a\nb', None, 'ACME\u202eTEST', 'a\ud800', 'a\u200bb'):
+        for value in ('', ' ', 'a' * 101, 'a\nb', None, 'ACME\u202eTEST', 'a\ud800', 'a\u200bb', 'a\u2028b', 'a\ufeffb'):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 v.validate_name(value)
 
@@ -141,6 +145,6 @@ class TextTests(SimpleTestCase):
                 self.assertEqual(v.validate_privacy_url(value), value)
         for value in ('javascript:alert(1)', '//evil.test', 'http://example.test', '/a\\b', 'https://u@example.test',
                       'privacy', '/a b', None, '/privacy"onmouseover=alert(1)', '/p<svg/onload=alert(1)>',
-                      'https://example.test/p"x'):
+                      'https://example.test/p"x', 'https://[x]/'):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 v.validate_privacy_url(value)

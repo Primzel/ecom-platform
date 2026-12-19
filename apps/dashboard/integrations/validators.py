@@ -13,7 +13,7 @@ _HOST = re.compile(_LABEL + r'(?:\.' + _LABEL + r')+')
 _NUMBER_LABEL = re.compile(r'[0-9]+|0x[0-9a-f]*')
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 _BANNER_CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
-_BIDI_ZERO_WIDTH = re.compile('[\u200b-\u200f\u202a-\u202e\u2066-\u2069]')
+_BIDI_ZERO_WIDTH = re.compile('[\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]')
 _SURROGATE = re.compile('[\ud800-\udfff]')
 # RFC 3986 characters minus the apostrophe: nothing that can leave an attribute or HTML context.
 _URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+")
@@ -86,12 +86,12 @@ def validate_src_url(url, hosts):
     if not isinstance(url, str) or not url or len(url) > MAX_URL_LENGTH or url != url.strip() \
             or not url.isascii() or not _URL_CHARS.fullmatch(url):
         raise ValidationError(message)
-    parts = urlsplit(url)
     try:
+        parts = urlsplit(url)
         port = parts.port
     except ValueError:
         raise ValidationError(message)
-    if parts.scheme != 'https' or '@' in parts.netloc or port not in (None, 443) or not parts.hostname:
+    if parts.scheme != 'https' or '@' in parts.netloc or '*' in (parts.hostname or '') or port not in (None, 443) or not parts.hostname:
         raise ValidationError(message)
     try:
         host = normalise_host(parts.hostname)
@@ -146,7 +146,10 @@ def validate_privacy_url(value):
         if value.startswith('//'):
             raise ValidationError(message)
         return value
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        raise ValidationError(message)
     if parts.scheme != 'https' or not parts.hostname or '@' in parts.netloc:
         raise ValidationError(message)
     return value
