@@ -1,0 +1,46 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n currency_filters %}
+
+{% block title %}{% trans "Payment" %} {{ payment.order.number }} | {{ block.super }}{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:dashboard_payment:payment-list' %}">{% trans "Payments" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{{ payment.order.number }}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Payment for order" %} {{ payment.order.number }}{% endblock %}
+
+{% block dashboard_content %}
+    <dl class="row">
+        <dt class="col-sm-3">{% trans "Order" %}</dt>
+        <dd class="col-sm-9"><a href="{% url 'dashboard:order-detail' number=payment.order.number %}">{{ payment.order.number }}</a></dd>
+        <dt class="col-sm-3">{% trans "Placed" %}</dt><dd class="col-sm-9">{{ payment.order.date_placed }}</dd>
+        <dt class="col-sm-3">{% trans "Payment method" %}</dt><dd class="col-sm-9">{{ payment.source_type.name }}</dd>
+        <dt class="col-sm-3">{% trans "Allocated" %}</dt><dd class="col-sm-9">{{ payment.amount_allocated|currency:payment.currency }}</dd>
+        <dt class="col-sm-3">{% trans "Debited" %}</dt><dd class="col-sm-9">{{ payment.amount_debited|currency:payment.currency }}</dd>
+        <dt class="col-sm-3">{% trans "Refunded" %}</dt><dd class="col-sm-9">{{ payment.amount_refunded|currency:payment.currency }}</dd>
+        <dt class="col-sm-3">{% trans "Reference" %}</dt><dd class="col-sm-9">{{ payment.reference|default:"-" }}</dd>
+        <dt class="col-sm-3">{% trans "Label" %}</dt><dd class="col-sm-9">{{ payment.label|default:"-" }}</dd>
+        {% if paypal %}
+            <dt class="col-sm-3">{% trans "PayPal capture" %}</dt>
+            <dd class="col-sm-9">{{ paypal.reference }} ({{ paypal.status }})</dd>
+        {% endif %}
+    </dl>
+
+    {% if transactions %}
+        <h2 class="h5">{% trans "Transactions" %}</h2>
+        <table class="table table-striped table-bordered">
+            <thead><tr><th>{% trans "Date" %}</th><th>{% trans "Type" %}</th><th>{% trans "Amount" %}</th><th>{% trans "Status" %}</th><th>{% trans "Reference" %}</th></tr></thead>
+            <tbody>
+            {% for txn in transactions %}
+                <tr><td>{{ txn.date_created }}</td><td>{{ txn.txn_type }}</td><td>{{ txn.amount|currency:payment.currency }}</td><td>{{ txn.status }}</td><td>{{ txn.reference }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+{% endblock %}

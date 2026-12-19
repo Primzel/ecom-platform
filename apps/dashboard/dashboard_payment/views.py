@@ -1,444 +1,176 @@
-  
+import logging
+
 from django.contrib import messages
+from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.db import connection
+from django.http import Http404
+from django.shortcuts import redirect
 from django.urls import reverse, reverse_lazy
+from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
-from django.views import generic
+from django.views import View, generic
+from django.views.decorators.debug import sensitive_post_parameters
+from oscar.core.loading import get_model
 
-from oscar.core.compat import get_user_model
-from oscar.core.loading import get_model, get_class
+from apps.checkout.gateways import enabled_gateway_slugs
+from apps.dashboard.dashboard_payment import services, stats
+from apps.dashboard.dashboard_payment.forms import PERIODS, PaymentFilterForm, PaymentMethodForm, parse_period
+from apps.payment.crypto import PaymentKeysNotConfigured, SecretDecryptionError
+from apps.payment.models import PaypalTransaction
 
-User = get_user_model()
-Bankcard = get_model('payment', 'Bankcard')
-Source = get_model('payment', 'Source')
-SourceType = get_model('payment', 'SourceType')
-Transaction = get_model('payment', 'Transaction')
 PaymentMethod = get_model('payment', 'PaymentMethod')
-AvailablePaymentGateway = get_model('payment_gateways', 'AvailablePaymentGateway')
 
+audit_logger = logging.getLogger('primzel.audit')
 
-BankCardForm = get_class('dashboard.dashboard_payment.forms', 'BankCardForm')
-SourceForm = get_class('dashboard.dashboard_payment.forms', 'SourceForm')
-SourceTypeForm = get_class('dashboard.dashboard_payment.forms', 'SourceTypeForm')
-TransactionForm = get_class('dashboard.dashboard_payment.forms', 'TransactionForm')
-PaymentMethodForm = get_class('dashboard.dashboard_payment.forms', 'PaymentMethodForm')
-AvailablePaymentGatewayForm = get_class('dashboard.dashboard_payment.forms', 'AvailablePaymentGatewayForm')
+SECRET_POST_FIELDS = ('secret_key', 'signing_secret_key')
 
 
-class BankCardCreateView(generic.CreateView):
-    model = Bankcard
-    template_name = 'oscar/dashboard/payment/payment_form.html'
-    form_class = BankCardForm
+class PaymentsPermissionMixin(PermissionRequiredMixin):
+    """Active staff with the given permission; everyone else is denied (anonymous users go to login)."""
+    permission_required = services.VIEW_PERM
 
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _('Add a new bank card')
-        return ctx
+    def has_permission(self):
+        return services.user_can(self.request.user, self.permission_required)
 
-    def get_success_url(self):
-        messages.success(self.request, _("Bank card '%s' was added successfully.") % self.object.name)
-        return reverse('dashboard:dashboard_payment:bankcards-list')
 
-
-class BankCardListView(generic.ListView):
-    model = Bankcard
-    context_object_name = 'bankcards'
-    template_name = 'oscar/dashboard/payment/bankcard/bankcards_list.html'
-    queryset = Bankcard.objects.all()
-
-    def get_queryset(self, **kwargs):
-        qs = super(BankCardListView, self).get_queryset()
-        return qs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(BankCardListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Bank Cards")
-        ctx['create_new_object_url'] = reverse('dashboard:dashboard_payment:bankcard-create')
-        return ctx
-
-
-class BankCardDeleteView(generic.DeleteView):
-    model = Bankcard
-    context_object_name = 'object'
-    template_name = 'oscar/dashboard/payment/payment_delete.html'
-
-    def get_success_url(self):
-        messages.success(self.request, _("Bank card '%s' was deleted successfully.") % self.object.name)
-        return reverse('dashboard:dashboard_payment:bankcards-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(BankCardDeleteView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Bank Card")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:bankcards-list')
-        ctx['object_manage_url'] = reverse('dashboard:dashboard_payment:bankcard-manage',  kwargs={'pk': self.object.pk})
-        ctx['object_name'] = _(self.object.name)
-        return ctx
-
-
-class BankCardManageView(generic.UpdateView):
-    model = Bankcard
-    context_object_name = 'bankcard'
-    template_name = 'oscar/dashboard/payment/payment_manage.html'
-    form_class = BankCardForm
-    success_url = reverse_lazy('dashboard:dashboard_payment:bankcards-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(BankCardManageView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Bank Card")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:bankcards-list')
-        ctx['object_name'] = _(self.object.name)
-        return ctx
-
-    def form_valid(self, form):
-        messages.success(self.request, _("Bank card '%s' was updated successfully.") % self.object.name)
-        self.object.save()
-        return super().form_valid(form)
-
-
-class SourceCreateView(generic.CreateView):
-    model = Source
-    template_name = 'oscar/dashboard/payment/payment_form.html'
-    form_class = SourceForm
-
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _('Add a new source')
-        return ctx
-
-    def get_success_url(self):
-        messages.success(self.request, _("Source '%s' was added successfully.") % self.object.order.number)
-        return reverse('dashboard:dashboard_payment:sources-list')
-
-
-class SourceListView(generic.ListView):
-    model = Source
-    context_object_name = 'sources'
-    template_name = 'oscar/dashboard/payment/source/sources_list.html'
-    queryset = Source.objects.all()
-
-    def get_queryset(self, **kwargs):
-        qs = super(SourceListView, self).get_queryset()
-        return qs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(SourceListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Sources")
-        ctx['create_new_object_url'] = reverse('dashboard:dashboard_payment:source-create')
-        return ctx
-
-
-class SourceDeleteView(generic.DeleteView):
-    model = Source
-    context_object_name = 'object'
-    template_name = 'oscar/dashboard/payment/payment_delete.html'
-
-    def get_success_url(self):
-        messages.success(self.request, _("Source '%s' was deleted successfully.") % self.object.order.number)
-        return reverse('dashboard:dashboard_payment:sources-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(SourceDeleteView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Source")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:sources-list')
-        ctx['object_manage_url'] = reverse('dashboard:dashboard_payment:source-manage', kwargs={'pk': self.object.pk})
-        ctx['object_name'] = _(self.object.order.number)
-        return ctx
-
-
-class SourceManageView(generic.UpdateView):
-    model = Source
-    context_object_name = 'source'
-    template_name = 'oscar/dashboard/payment/payment_manage.html'
-    form_class = SourceForm
-    success_url = reverse_lazy('dashboard:dashboard_payment:sources-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(SourceManageView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Source")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:sources-list')
-        ctx['object_name'] = _(self.object.order.number)
-        return ctx
-
-    def form_valid(self, form):
-        messages.success(self.request, _("Sources '%s' was updated successfully.") % self.object.order.number)
-        self.object.save()
-        return super().form_valid(form)
-
-
-class SourceTypeCreateView(generic.CreateView):
-    model = SourceType
-    template_name = 'oscar/dashboard/payment/payment_form.html'
-    form_class = SourceTypeForm
-
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _('Add a new source type')
-        return ctx
-
-    def get_success_url(self):
-        messages.success(self.request, _("Source type '%s' was added successfully.") % self.object.name)
-        return reverse('dashboard:dashboard_payment:source_types-list')
-
-
-class SourceTypeListView(generic.ListView):
-    model = SourceType
-    context_object_name = 'source_types'
-    template_name = 'oscar/dashboard/payment/source_types/source_types_list.html'
-    queryset = SourceType.objects.all()
-
-    def get_queryset(self, **kwargs):
-        qs = super(SourceTypeListView, self).get_queryset()
-        return qs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(SourceTypeListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Source Types")
-        ctx['create_new_object_url'] = reverse('dashboard:dashboard_payment:source_type-create')
-        return ctx
-
-
-class SourceTypeDeleteView(generic.DeleteView):
-    model = SourceType
-    context_object_name = 'object'
-    template_name = 'oscar/dashboard/payment/payment_delete.html'
-
-    def get_success_url(self):
-        messages.success(self.request, _("Source type '%s' was deleted successfully.") % self.object.name)
-        return reverse('dashboard:dashboard_payment:source_types-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(SourceTypeDeleteView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Source Type")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:source_types-list')
-        ctx['object_manage_url'] = reverse('dashboard:dashboard_payment:source_type-manage', kwargs={'pk': self.object.pk})
-        ctx['object_name'] = _(self.object.name)
-        return ctx
-
-
-class SourceTypeManageView(generic.UpdateView):
-    model = SourceType
-    context_object_name = 'source_type'
-    template_name = 'oscar/dashboard/payment/payment_manage.html'
-    form_class = SourceTypeForm
-    success_url = reverse_lazy('dashboard:dashboard_payment:source_types-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(SourceTypeManageView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Source Type")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:source_types-list')
-        ctx['object_name'] = _(self.object.name)
-        return ctx
-
-    def form_valid(self, form):
-        messages.success(self.request, _("Source Type '%s' was updated successfully.") % self.object.name)
-        self.object.save()
-        return super().form_valid(form)
-
-
-class TransactionCreateView(generic.CreateView):
-    model = Transaction
-    template_name = 'oscar/dashboard/payment/payment_form.html'
-    form_class = TransactionForm
-
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _('Add a transaction')
-        return ctx
-
-    def get_success_url(self):
-        messages.success(self.request, _("Transaction was added successfully."))
-        return reverse('dashboard:dashboard_payment:transactions-list')
-
-
-class TransactionsListView(generic.ListView):
-    model = Transaction
-    context_object_name = 'transactions'
-    template_name = 'oscar/dashboard/payment/transactions/transactions_list.html'
-    queryset = Transaction.objects.all()
-
-    def get_queryset(self, **kwargs):
-        qs = super(TransactionsListView, self).get_queryset()
-        return qs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(TransactionsListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Transactions")
-        ctx['create_new_object_url'] = reverse('dashboard:dashboard_payment:transaction-create')
-        return ctx
-
-
-class TransactionDeleteView(generic.DeleteView):
-    model = Transaction
-    context_object_name = 'object'
-    template_name = 'oscar/dashboard/payment/payment_delete.html'
-
-    def get_success_url(self):
-        messages.success(self.request, _("Transaction was deleted successfully."))
-        return reverse('dashboard:dashboard_payment:transactions-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(TransactionDeleteView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Transaction")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:transactions-list')
-        ctx['object_manage_url'] = reverse('dashboard:dashboard_payment:transaction-manage', kwargs={'pk': self.object.pk})
-        ctx['object_name'] = _(self.object.amount)
-        return ctx
-
-
-class TransactionManageView(generic.UpdateView):
-    model = Transaction
-    context_object_name = 'transaction'
-    template_name = 'oscar/dashboard/payment/payment_manage.html'
-    form_class = TransactionForm
-    success_url = reverse_lazy('dashboard:dashboard_payment:transactions-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(TransactionManageView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Transaction")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:transactions-list')
-        ctx['object_name'] = _(self.object.amount)
-        return ctx
-
-    def form_valid(self, form):
-        messages.success(self.request, _("Transaction '%s' was updated successfully.") % self.object.amount)
-        self.object.save()
-        return super().form_valid(form)
-
-
-class PaymentMethodCreateView(generic.CreateView):
-    model = PaymentMethod
-    template_name = 'oscar/dashboard/payment/payment_form.html'
-    form_class = PaymentMethodForm
-
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _('Add a payment method')
-        return ctx
-
-    def get_success_url(self):
-        messages.success(self.request, _("Payment method '%s' was added successfully.") % self.object.title)
-        return reverse('dashboard:dashboard_payment:payment_methods-list')
-
-
-class PaymentMethodListView(generic.ListView):
-    model = PaymentMethod
+class PaymentMethodListView(PaymentsPermissionMixin, generic.ListView):
+    permission_required = services.CHANGE_PERM
+    template_name = 'oscar/dashboard/payment/payment_methods/payment_method_list.html'
     context_object_name = 'payment_methods'
-    template_name = 'oscar/dashboard/payment/payment_methods/payment_methods_list.html'
-    queryset = PaymentMethod.objects.all()
 
-    def get_queryset(self, **kwargs):
-        qs = super(PaymentMethodListView, self).get_queryset()
-        return qs
+    def get_queryset(self):
+        # Secrets are deferred: the list never needs (or decrypts) them.
+        return (PaymentMethod.objects.defer('secret_key', 'signing_secret_key')
+                .select_related('payment_gateway').order_by('title', 'pk'))
 
     def get_context_data(self, **kwargs):
-        ctx = super(PaymentMethodListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Payment Methods")
-        ctx['create_new_object_url'] = reverse('dashboard:dashboard_payment:payment_method-create')
+        ctx = super().get_context_data(**kwargs)
+        ctx['allowed_slugs'] = enabled_gateway_slugs(connection.tenant)
         return ctx
 
 
-class PaymentMethodDeleteView(generic.DeleteView):
-    model = PaymentMethod
-    context_object_name = 'object'
-    template_name = 'oscar/dashboard/payment/payment_delete.html'
-
-    def get_success_url(self):
-        messages.success(self.request, _("Transaction %s was deleted successfully.") % self.object.title)
-        return reverse('dashboard:dashboard_payment:payment_methods-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(PaymentMethodDeleteView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Payment Method")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:payment_methods-list')
-        ctx['object_manage_url'] = reverse('dashboard:dashboard_payment:payment_method-manage', kwargs={'pk': self.object.pk})
-        ctx['object_name'] = _(self.object.title)
-        return ctx
-
-
-class PaymentMethodManageView(generic.UpdateView):
-    model = PaymentMethod
-    context_object_name = 'payment_method'
-    template_name = 'oscar/dashboard/payment/payment_manage.html'
+class _PaymentMethodFormMixin(PaymentsPermissionMixin):
+    permission_required = services.CHANGE_PERM
+    template_name = 'oscar/dashboard/payment/payment_methods/payment_method_form.html'
     form_class = PaymentMethodForm
-    success_url = reverse_lazy('dashboard:dashboard_payment:payment_methods-list')
+    success_url = reverse_lazy('dashboard:dashboard_payment:payment-method-list')
 
-    def get_context_data(self, **kwargs):
-        ctx = super(PaymentMethodManageView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Payment Method")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:payment_methods-list')
-        ctx['object_name'] = _(self.object.title)
-        return ctx
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['tenant'] = connection.tenant
+        return kwargs
 
     def form_valid(self, form):
-        messages.success(self.request, _("Payment Method '%s' was updated successfully.") % self.object.title)
-        self.object.save()
-        return super().form_valid(form)
+        self.object = services.save_payment_method(self.request.user, form)
+        messages.success(self.request, _("Payment method '%s' was saved.") % self.object.title)
+        return redirect(self.get_success_url())
 
 
-class AvailablePaymentGatewayCreateView(generic.CreateView):
-    model = AvailablePaymentGateway
-    template_name = 'oscar/dashboard/payment/payment_form.html'
-    form_class = AvailablePaymentGatewayForm
+@method_decorator(sensitive_post_parameters(*SECRET_POST_FIELDS), name='dispatch')
+class PaymentMethodCreateView(_PaymentMethodFormMixin, generic.CreateView):
+    extra_context = {'title': _('Add a payment method')}
+
+
+def _config_unavailable(request, method_id, exc):
+    audit_logger.warning('payment_method_audit action=config_unavailable outcome=error method_id=%s user_id=%s schema=%s '
+                         'error=%s', method_id, request.user.pk, connection.schema_name, type(exc).__name__)
+    messages.error(request, _('Payment configuration is unavailable. Contact support.'))
+    return redirect(reverse('dashboard:dashboard_payment:payment-method-list'))
+
+
+@method_decorator(sensitive_post_parameters(*SECRET_POST_FIELDS), name='dispatch')
+class PaymentMethodUpdateView(_PaymentMethodFormMixin, generic.UpdateView):
+    extra_context = {'title': _('Edit payment method')}
+
+    def get_queryset(self):
+        return PaymentMethod.objects.select_related('payment_gateway')
+
+    def get(self, request, *args, **kwargs):
+        return self._guard(super().get, request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return self._guard(super().post, request, *args, **kwargs)
+
+    def _guard(self, handler, request, *args, **kwargs):
+        """Secrets that cannot be decrypted (missing or wrong keys) must not break the page with a 500."""
+        try:
+            response = handler(request, *args, **kwargs)
+            # Template responses render lazily; render here so a decryption failure is caught too.
+            if hasattr(response, 'render') and callable(response.render):
+                response.render()
+            return response
+        except (PaymentKeysNotConfigured, SecretDecryptionError) as exc:
+            return _config_unavailable(request, kwargs.get('pk'), exc)
+
+
+class PaymentMethodToggleView(PaymentsPermissionMixin, View):
+    permission_required = services.CHANGE_PERM
+    http_method_names = ['post']
+
+    def post(self, request, pk):
+        active = request.POST.get('active') == '1'
+        try:
+            method = services.set_active(request.user, pk, active)
+        except PaymentMethod.DoesNotExist:
+            raise Http404
+        except services.GatewayNotAllowed:
+            messages.error(request, _("This payment method's gateway is not included in your plan."))
+        except (PaymentKeysNotConfigured, SecretDecryptionError) as exc:
+            return _config_unavailable(request, pk, exc)
+        else:
+            if active:
+                messages.success(request, _("Payment method '%s' is now active.") % method.title)
+            else:
+                messages.success(request, _("Payment method '%s' is now inactive.") % method.title)
+        return redirect(reverse('dashboard:dashboard_payment:payment-method-list'))
+
+
+class PaymentsOverviewView(PaymentsPermissionMixin, generic.TemplateView):
+    template_name = 'oscar/dashboard/payment/overview.html'
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _('Add a payment gateway')
-        return ctx
-
-    def get_success_url(self):
-        messages.success(self.request, _("Payment gateway '%s' was added successfully.") % self.object.name)
-        return reverse('dashboard:dashboard_payment:payment_gateways-list')
-
-
-class AvailablePaymentGatewayListView(generic.ListView):
-    model = AvailablePaymentGateway
-    context_object_name = 'payment_gateways'
-    template_name = 'oscar/dashboard/payment/payment_gateways/payment_gateways_list.html'
-    queryset = AvailablePaymentGateway.objects.all()
-
-    def get_queryset(self, **kwargs):
-        qs = super(AvailablePaymentGatewayListView, self).get_queryset()
-        return qs
-
-    def get_context_data(self, **kwargs):
-        ctx = super(AvailablePaymentGatewayListView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Payment Gateways")
-        ctx['create_new_object_url'] = reverse('dashboard:dashboard_payment:payment_gateway-create')
+        period = parse_period(self.request.GET.get('period'))
+        start = stats.period_start(period)
+        ctx.update(period=period, periods=PERIODS, totals=stats.totals_by_currency(start),
+                   by_method=stats.totals_by_method(start), recent=stats.recent_payments())
         return ctx
 
 
-class AvailablePaymentGatewayDeleteView(generic.DeleteView):
-    model = AvailablePaymentGateway
-    context_object_name = 'object'
-    template_name = 'oscar/dashboard/payment/payment_delete.html'
+class PaymentListView(PaymentsPermissionMixin, generic.ListView):
+    template_name = 'oscar/dashboard/payment/payments/payment_list.html'
+    context_object_name = 'payments'
+    paginate_by = 25
 
-    def get_success_url(self):
-        messages.success(self.request, _("Payment gateway %s was deleted successfully.") % self.object.name)
-        return reverse('dashboard:dashboard_payment:payment_gateways-list')
-
-    def get_context_data(self, **kwargs):
-        ctx = super(AvailablePaymentGatewayDeleteView, self).get_context_data(**kwargs)
-        ctx['title'] = _("Payment Gateway")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:payment_gateways-list')
-        ctx['object_manage_url'] = reverse('dashboard:dashboard_payment:payment_gateway-manage', kwargs={'pk': self.object.pk})
-        ctx['object_name'] = _(self.object.name)
-        return ctx
-
-
-class AvailablePaymentGatewayManageView(generic.UpdateView):
-    model = AvailablePaymentGateway
-    context_object_name = 'payment_gateway'
-    template_name = 'oscar/dashboard/payment/payment_manage.html'
-    form_class = AvailablePaymentGatewayForm
-    success_url = reverse_lazy('dashboard:dashboard_payment:payment_gateways-list')
+    def get_queryset(self):
+        self.filter_form = PaymentFilterForm(self.request.GET or None)
+        queryset = stats.payments_queryset()
+        return self.filter_form.filter(queryset) if self.request.GET else queryset
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['title'] = _("Payment Gateway")
-        ctx['object_listing_url'] = reverse('dashboard:dashboard_payment:payment_gateways-list')
-        ctx['object_name'] = _(self.object.name)
+        ctx['filter_form'] = self.filter_form
+        query = self.request.GET.copy()
+        query.pop('page', None)
+        ctx['query_string'] = query.urlencode()
         return ctx
 
-    def form_valid(self, form):
-        messages.success(self.request, _("Payment gateway '%s' was updated successfully.") % self.object.name)
-        self.object.save()
-        return super().form_valid(form)
+
+class PaymentDetailView(PaymentsPermissionMixin, generic.DetailView):
+    template_name = 'oscar/dashboard/payment/payments/payment_detail.html'
+    context_object_name = 'payment'
+
+    def get_queryset(self):
+        return stats.payments_queryset()
+
+    def get(self, request, *args, **kwargs):
+        response = super().get(request, *args, **kwargs)  # 404 for unknown ids; permission is checked in dispatch
+        audit_logger.info('payment_audit action=payment_view schema=%s user_id=%s source_id=%s', connection.schema_name,
+                          request.user.pk, self.object.pk)
+        return response
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx['transactions'] = self.object.transactions.order_by('date_created')
+        ctx['paypal'] = PaypalTransaction.objects.filter(number=self.object.order.number).order_by('-pk').first()
+        return ctx

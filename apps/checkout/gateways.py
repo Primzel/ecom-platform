@@ -22,5 +22,7 @@ def enabled_gateway_slugs(tenant):
 def allowed_payment_methods():
     """Active payment methods whose gateway the store's tier allows. Unregistered gateways are never allowed."""
     from apps.payment.models import PaymentMethod
-    return PaymentMethod.objects.filter(is_active=True,
-                                        payment_gateway__slug__in=enabled_gateway_slugs(connection.tenant))
+    # Secrets are deferred: listing methods never decrypts them. They load (and decrypt) only on access.
+    return (PaymentMethod.objects.filter(is_active=True,
+                                         payment_gateway__slug__in=enabled_gateway_slugs(connection.tenant))
+            .defer('secret_key', 'signing_secret_key'))

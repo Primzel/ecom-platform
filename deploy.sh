@@ -198,6 +198,18 @@ deploy_task_defs() {
     exit 1
   fi
 
+  # PAYMENT_SECRET_KEYS: the Secrets Manager secret primzel/<env>/payment-secret-keys
+  # must be created first (it must sit under primzel/<env>/ so the task role can read it).
+  # Its ARN goes in parameters/<env>/task-definitions.json as PaymentSecretKeysArn.
+  local payment_keys_arn
+  payment_keys_arn="$(jq -r '.PaymentSecretKeysArn // ""' "$CFN_DIR/parameters/${ENV}/task-definitions.json")"
+  if [[ -z "$payment_keys_arn" ]]; then
+    echo "ERROR: PaymentSecretKeysArn is empty."
+    echo "       Create the secret primzel/${ENV}/payment-secret-keys in Secrets Manager, then set its ARN"
+    echo "       as PaymentSecretKeysArn in parameters/${ENV}/task-definitions.json."
+    exit 1
+  fi
+
   deploy_stack \
     "$TASKDEFS_STACK" \
     "$CFN_DIR/task-definitions.yml" \
@@ -205,7 +217,8 @@ deploy_task_defs() {
     "ImageUri=${ECR_URI}:${IMAGE_TAG}" \
     "InfraStackName=${INFRA_STACK}" \
     "DBEndpoint=${db_endpoint}" \
-    "DBSecretArn=${db_secret_arn}"
+    "DBSecretArn=${db_secret_arn}" \
+    "PaymentSecretKeysArn=${payment_keys_arn}"
 }
 
 deploy_services() {
