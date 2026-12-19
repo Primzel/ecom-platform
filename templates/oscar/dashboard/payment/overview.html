@@ -1,0 +1,69 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n currency_filters %}
+
+{% block title %}{% trans "Payments overview" %} | {{ block.super }}{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Payments overview" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Payments overview" %}{% endblock %}
+
+{% block dashboard_content %}
+    <form method="get" class="form-inline mb-3">
+        <label class="mr-2" for="id_period">{% trans "Period" %}</label>
+        <select id="id_period" name="period" class="form-control mr-2" onchange="this.form.submit()">
+            {% for days in periods %}
+                <option value="{{ days }}" {% if days == period %}selected{% endif %}>
+                    {% blocktrans %}Last {{ days }} days{% endblocktrans %}
+                </option>
+            {% endfor %}
+        </select>
+        <noscript><button type="submit" class="btn btn-secondary">{% trans "Show" %}</button></noscript>
+    </form>
+
+    {% if totals %}
+        <div class="row">
+            {% for row in totals %}
+                <div class="col-md-6 col-lg-3 mb-3">
+                    <div class="card"><div class="card-body">
+                        <h2 class="h6 text-muted">{{ row.currency }}</h2>
+                        <dl class="mb-0">
+                            <dt>{% trans "Collected" %}</dt><dd>{{ row.collected|currency:row.currency }}</dd>
+                            <dt>{% trans "Refunded" %}</dt><dd>{{ row.refunded|currency:row.currency }}</dd>
+                            <dt>{% trans "Net" %}</dt><dd>{{ row.net|currency:row.currency }}</dd>
+                            <dt>{% trans "Paid orders" %}</dt><dd>{{ row.orders }}</dd>
+                        </dl>
+                    </div></div>
+                </div>
+            {% endfor %}
+        </div>
+
+        <h2 class="h5">{% trans "By payment method" %}</h2>
+        <table class="table table-striped table-bordered">
+            <thead><tr>
+                <th>{% trans "Payment method" %}</th><th>{% trans "Currency" %}</th><th>{% trans "Orders" %}</th>
+                <th>{% trans "Collected" %}</th><th>{% trans "Refunded" %}</th>
+            </tr></thead>
+            <tbody>
+            {% for row in by_method %}
+                <tr>
+                    <td>{{ row.method }}</td><td>{{ row.currency }}</td><td>{{ row.orders }}</td>
+                    <td>{{ row.collected|currency:row.currency }}</td><td>{{ row.refunded|currency:row.currency }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p>{% trans "No payments in this period." %}</p>
+    {% endif %}
+
+    <h2 class="h5">{% trans "Latest payments" %}</h2>
+    {% include 'oscar/dashboard/payment/payments/payment_rows.html' with payments=recent %}
+    <a href="{% url 'dashboard:dashboard_payment:payment-list' %}">{% trans "All payments" %}</a>
+{% endblock %}

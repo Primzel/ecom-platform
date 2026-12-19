@@ -125,6 +125,14 @@ OSCAR_DASHBOARD_NAVIGATION += [
         'icon': 'fas fa-credit-card',
         'children': [
             {
+                'label': _('Overview'),
+                'url_name': 'dashboard:dashboard_payment:overview',
+            },
+            {
+                'label': _('Payments'),
+                'url_name': 'dashboard:dashboard_payment:payment-list',
+            },
+            {
                 'label': _('Payment methods'),
                 'url_name': 'dashboard:dashboard_payment:payment-method-list',
             },

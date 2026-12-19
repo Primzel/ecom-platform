@@ -8,6 +8,7 @@ from apps.checkout.gateways import enabled_gateway_slugs
 
 PaymentMethod = get_model('payment', 'PaymentMethod')
 AvailablePaymentGateway = get_model('payment_gateways', 'AvailablePaymentGateway')
+SourceType = get_model('payment', 'SourceType')
 
 SECRET_FIELDS = ('secret_key', 'signing_secret_key')
 CURRENCY_CODE = re.compile(r'^[A-Z]{3}$')
@@ -107,3 +108,26 @@ class PaymentMethodForm(forms.ModelForm):
         names = [name for name in self.changed_data if name not in SECRET_FIELDS]
         names += [name for name in SECRET_FIELDS if self.data.get(self.add_prefix(name))]
         return sorted(set(names))
+
+
+class PaymentFilterForm(forms.Form):
+    date_from = forms.DateField(label=_('From'), required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+    date_to = forms.DateField(label=_('To'), required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+    method = forms.ModelChoiceField(label=_('Payment method'), required=False,
+                                    queryset=SourceType.objects.order_by('name'))
+    order_number = forms.CharField(label=_('Order number'), required=False, max_length=128)
+
+    def filter(self, queryset):
+        """Invalid filters show their errors and match nothing, rather than silently showing everything."""
+        if not self.is_valid():
+            return queryset.none()
+        data = self.cleaned_data
+        if data['date_from']:
+            queryset = queryset.filter(order__date_placed__date__gte=data['date_from'])
+        if data['date_to']:
+            queryset = queryset.filter(order__date_placed__date__lte=data['date_to'])
+        if data['method']:
+            queryset = queryset.filter(source_type=data['method'])
+        if data['order_number']:
+            queryset = queryset.filter(order__number=data['order_number'].strip())
+        return queryset
