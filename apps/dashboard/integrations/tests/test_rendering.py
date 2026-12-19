@@ -2,14 +2,19 @@ import json
 import re
 
 from django.core.cache import cache
-from django.template import Context, Template
+from pathlib import Path
+
+from django.conf import settings
+from django.template import Context, Engine, Template, engines
 from django.test import override_settings
 from django.test import RequestFactory
 from django.urls import resolve, reverse
+from oscar.core.loading import get_model
 
 from apps.dashboard.integrations import services
 from apps.dashboard.integrations.tests.utils import TenantTestCase, manager, script_data, scripter, set_feature
 
+Basket = get_model('basket', 'Basket')
 PAGE = Template('{% load integrations_tags %}<head>{% integrations_head %}</head><body>{% integrations_body %}</body>')
 NONCE = 'acme-test-nonce'
 
@@ -95,8 +100,24 @@ class RenderingTests(TenantTestCase):
                 _, html = self.render(reverse(name))
                 self.assert_nothing_rendered(html)
 
-    def test_theme_templates_compile(self):
-        from django.template.loader import get_template
-        for name in ('oscar/base.html', 'eggs/templates/oscar/egg-base.html'):
-            with self.subTest(name=name):
-                get_template(name)
+    def test_each_theme_chain_renders_head_and_body_once(self):
+        # Mirror the loader order: the theme directory first, then the shared templates, then the apps (Oscar).
+        root = Path(settings.BASE_DIR) / 'templates' if hasattr(settings, 'BASE_DIR') else Path('templates')
+        themes = {'default': ([root], 'oscar/base.html'),
+                  'localhost_db': ([root / 'localhost_db' / 'templates', root], 'oscar/base.html'),
+                  'eggs': ([root / 'eggs' / 'templates', root], 'oscar/egg-base.html')}
+        for theme, (dirs, name) in themes.items():
+            with self.subTest(theme=theme):
+                default = engines['django'].engine
+                engine = Engine(dirs=[str(d) for d in dirs], app_dirs=True, libraries=default.libraries,
+                                builtins=default.builtins)
+                request = RequestFactory().get(reverse('catalogue:index'))
+                request.resolver_match = resolve(request.path)
+                request.tenant = self.tenant
+                request.csp_nonce = NONCE
+                request.session = {}
+                request.basket = Basket()
+                html = engine.get_template(name).render(Context({'request': request}))
+                self.assertEqual(html.count('id="integrations-config"'), 1)
+                self.assertEqual(html.count('wait_for_update'), 1)
+                self.assertEqual(html.count('integrations/integrations.js'), 1)

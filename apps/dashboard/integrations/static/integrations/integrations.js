@@ -34,6 +34,12 @@
   }
 
   function activate(c) {
+    if (typeof window.gtag === 'function') {
+      window.gtag('consent', 'update', {
+        analytics_storage: c.a ? 'granted' : 'denied', ad_storage: c.m ? 'granted' : 'denied',
+        ad_user_data: c.m ? 'granted' : 'denied', ad_personalization: c.m ? 'granted' : 'denied'
+      });
+    }
     var nodes = document.querySelectorAll('script[type="text/plain"][data-consent]');
     Array.prototype.forEach.call(nodes, function (old) {
       if (!granted(c, old.getAttribute('data-consent'))) { return; }
@@ -43,16 +49,11 @@
           s.setAttribute(attr.name, attr.value);
         }
       });
+      if (!old.hasAttribute('async')) { s.async = false; } // keep execution order for dependent scripts
       s.nonce = old.nonce; // browsers hide the nonce attribute; the property still holds it
       if (!old.src) { s.text = old.text; }
       old.parentNode.replaceChild(s, old);
     });
-    if (typeof window.gtag === 'function') {
-      window.gtag('consent', 'update', {
-        analytics_storage: c.a ? 'granted' : 'denied', ad_storage: c.m ? 'granted' : 'denied',
-        ad_user_data: c.m ? 'granted' : 'denied', ad_personalization: c.m ? 'granted' : 'denied'
-      });
-    }
   }
 
   function ids(e) { return e.ecommerce.items.map(function (i) { return i.item_id; }); }
