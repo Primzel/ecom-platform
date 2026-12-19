@@ -129,5 +129,5 @@ class PaymentDetailView(PaymentsPermissionMixin, generic.DetailView):
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         ctx['transactions'] = self.object.transactions.order_by('date_created')
-        ctx['paypal'] = PaypalTransaction.objects.filter(number=self.object.order.number).first()
+        ctx['paypal'] = PaypalTransaction.objects.filter(number=self.object.order.number).order_by('-pk').first()
         return ctx

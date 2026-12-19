@@ -70,6 +70,12 @@ class PaymentPageTests(TenantTestCase):
         response = self.client.get(url, {'date_from': 'not-a-date'})
         self.assertEqual(len(response.context['payments']), 0)
 
+    def test_list_shows_currency_column(self):
+        make_payment('ACME-TEST-003', '7.00', currency='USD')
+        self.client.force_login(self.viewer)
+        response = self.client.get(reverse(NS + 'payment-list'))
+        self.assertContains(response, '<td>USD</td>', html=False)
+
     def test_detail_shows_paypal_capture(self):
         PaypalTransaction.objects.create(reference='ACME-TEST-CAPTURE-1', status='COMPLETED', number='ACME-TEST-001')
         self.client.force_login(self.viewer)
