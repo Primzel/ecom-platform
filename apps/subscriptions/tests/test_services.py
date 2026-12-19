@@ -4,7 +4,9 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from apps.subscriptions import services, status
-from apps.subscriptions.models import Entitlement, SubscriptionEvent, SubscriptionSettings, TenantSubscription
+from apps.subscriptions import resolver
+from apps.subscriptions.models import (Entitlement, SubscriptionEvent, SubscriptionSettings, TenantSubscription,
+                                       Tier)
 from apps.subscriptions.tests.utils import TODAY, SubscriptionTestCase, make_tier, make_user, subscribe
 
 DAY = datetime.timedelta(days=1)
@@ -172,3 +174,71 @@ class ServiceTests(SubscriptionTestCase):
         self.assertEqual(len(self._attention_rows()), 1)
         subscribe(self.tenant, self.tier, period_end=TODAY + (days + 1) * DAY)
         self.assertEqual(self._attention_rows(), [])
+
+
+class MakeFallbackTests(SubscriptionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = make_user('acme-test-admin', staff=True)
+        self.tier = make_tier('acme-test-new-fallback')
+        self.old = Tier.fallback()
+        TenantSubscription.objects.filter(tenant=self.tenant).delete()
+
+    def _fallbacks(self):
+        return list(Tier.objects.filter(is_fallback=True).values_list('pk', flat=True))
+
+    def test_moves_the_fallback_role_leaving_exactly_one(self):
+        services.make_fallback(self.tier, self.admin, 'ACME-TEST move')
+        self.assertEqual(self._fallbacks(), [self.tier.pk])
+        self.assertFalse(Tier.objects.get(pk=self.old.pk).is_fallback)
+
+    def test_is_a_no_op_when_already_the_fallback(self):
+        with self.assertNoLogs('primzel.audit', 'INFO'), self.captureOnCommitCallbacks(execute=True):
+            services.make_fallback(self.old, self.admin, 'ACME-TEST nothing')
+        self.assertEqual(self._fallbacks(), [self.old.pk])
+        self.assertFalse(SubscriptionEvent.objects.filter(action='fallback_changed').exists())
+
+    def test_note_is_required(self):
+        with self.assertRaises(ValidationError):
+            services.make_fallback(self.tier, self.admin, ' ')
+        self.assertEqual(self._fallbacks(), [self.old.pk])
+
+    def test_writes_an_event_and_one_audit_line_without_the_note(self):
+        with self.assertLogs('primzel.audit', 'INFO') as logs, self.captureOnCommitCallbacks(execute=True):
+            services.make_fallback(self.tier, self.admin, 'ACME-TEST secret reason')
+        event = SubscriptionEvent.objects.get(tenant_id=self.tenant.pk, action='fallback_changed')
+        self.assertEqual((event.details['old_tier'], event.details['new_tier'], event.note),
+                         (self.old.slug, self.tier.slug, 'ACME-TEST secret reason'))
+        self.assertEqual(event.actor_id, self.admin.pk)
+        lines = [line for line in logs.output if 'action=fallback_changed' in line]
+        self.assertEqual(len(lines), 1)
+        text = ''.join(logs.output)
+        self.assertIn(self.tier.slug, lines[0])
+        self.assertNotIn('secret', text)
+        self.assertNotIn('acme-test-admin', text)
+
+    def test_stores_on_a_live_subscription_get_no_event(self):
+        subscribe(self.tenant, make_tier('acme-test-paid'))
+        services.make_fallback(self.tier, self.admin, 'ACME-TEST move')
+        self.assertFalse(SubscriptionEvent.objects.filter(tenant_id=self.tenant.pk, action='fallback_changed').exists())
+
+    def test_expired_store_gets_an_event(self):
+        subscribe(self.tenant, make_tier('acme-test-paid'), period_end=TODAY - 10 * DAY, grace_until=TODAY - DAY)
+        services.make_fallback(self.tier, self.admin, 'ACME-TEST move')
+        self.assertTrue(SubscriptionEvent.objects.filter(tenant_id=self.tenant.pk, action='fallback_changed').exists())
+
+    def test_store_without_a_subscription_resolves_to_the_new_fallback(self):
+        self.assertEqual(resolver.get_entitlements(self.tenant).tier_slug, self.old.slug)
+        with self.captureOnCommitCallbacks(execute=True):
+            services.make_fallback(self.tier, self.admin, 'ACME-TEST move')
+        self.assertEqual(resolver.get_entitlements(self.tenant).tier_slug, self.tier.slug)
+
+    def test_rollback_leaves_the_old_fallback_and_no_event(self):
+        try:
+            with transaction.atomic():
+                services.make_fallback(self.tier, self.admin, 'ACME-TEST move')
+                raise RuntimeError
+        except RuntimeError:
+            pass
+        self.assertEqual(self._fallbacks(), [self.old.pk])
+        self.assertFalse(SubscriptionEvent.objects.filter(action='fallback_changed').exists())

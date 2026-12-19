@@ -38,12 +38,18 @@ class TierForm(forms.ModelForm):
         fields = ['name', 'slug', 'description', 'is_public', 'is_fallback', 'is_trial', 'grace_days',
                   'display_order']
 
+    def _get_validation_exclusions(self):
+        # Ticking is_fallback on another tier moves the role (services.make_fallback unticks the old one on save),
+        # so the form must not reject it for clashing with the current fallback. The database constraint stays.
+        return super()._get_validation_exclusions() | {'is_fallback'}
+
     def clean(self):
         data = super().clean()
         # Exactly one fallback tier must remain: expired stores need somewhere to go.
         was_fallback = bool(self.instance.pk) and Tier.objects.filter(pk=self.instance.pk, is_fallback=True).exists()
         if was_fallback and not data.get('is_fallback'):
-            self.add_error('is_fallback', 'This is the fallback tier for expired stores; it cannot be unticked.')
+            self.add_error('is_fallback', 'This is the fallback tier and cannot be unticked: tick another tier as the fallback '
+                                      'instead, which moves the role.')
         return data
 
 

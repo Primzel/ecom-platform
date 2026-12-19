@@ -120,7 +120,7 @@ class TenantEntitlementOverride(EntitlementValue):
 
 class SubscriptionEvent(models.Model):
     ACTIONS = ['migrated', 'created', 'tier_changed', 'renewed', 'grace_extended', 'suspended', 'unsuspended',
-               'override_set', 'override_removed', 'tier_edited']
+               'override_set', 'override_removed', 'tier_edited', 'fallback_changed']
     # Kept when a tenant is deleted: no database constraint, no cascade.
     tenant = models.ForeignKey('multitenancy.Tenant', on_delete=models.DO_NOTHING, db_constraint=False,
                                related_name='subscription_events')

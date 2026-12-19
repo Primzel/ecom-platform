@@ -107,8 +107,21 @@ class TierAdmin(PublicSchemaOnlyMixin, admin.ModelAdmin):
     fieldsets = [
         (None, {'fields': ('name', 'slug', 'description', 'is_public', 'is_fallback', 'is_trial', 'grace_days',
                            'display_order', 'note'),
-                'description': CACHE_DELAY_NOTE + ' Saving writes an event for every store on this tier.'}),
+                'description': CACHE_DELAY_NOTE + ' Saving writes an event for every store on this tier. '
+                                                  'Ticking "fallback" here moves the fallback role from the '
+                                                  'current fallback tier, which is unticked automatically; '
+                                                  'stores with no or an expired subscription then use this tier.'}),
     ]
+
+    def save_model(self, request, obj, form, change):
+        # Never save is_fallback directly: one_fallback_tier would be violated. Save without it, then let the
+        # service untick the old fallback and tick this one (same atomic changeform_view transaction).
+        wants_fallback = obj.is_fallback
+        if wants_fallback and not (change and Tier.objects.filter(pk=obj.pk, is_fallback=True).exists()):
+            obj.is_fallback = False
+        super().save_model(request, obj, form, change)
+        if wants_fallback and not Tier.objects.filter(pk=obj.pk, is_fallback=True).exists():
+            services.make_fallback(obj, request.user, form.cleaned_data['note'])
 
     def has_delete_permission(self, request, obj=None):
         if obj is not None and (obj.is_fallback or obj.subscriptions.exists()):

@@ -9,7 +9,7 @@ from django_tenants.utils import get_public_schema_name, get_tenant_model
 
 from apps.subscriptions import registry, resolver, status
 from apps.subscriptions.models import (SubscriptionEvent, SubscriptionSettings, TenantEntitlementOverride,
-                                       TenantSubscription)
+                                       TenantSubscription, Tier)
 
 audit_log = logging.getLogger('primzel.audit')
 
@@ -98,6 +98,50 @@ def record_tier_edit(tier, actor, note, changes=None, fields=None):
         resolver.bump_generation()
 
     transaction.on_commit(after_commit)
+
+
+@transaction.atomic
+def make_fallback(tier, actor, note):
+    """Move the fallback role to `tier` (the old fallback is unticked first: one_fallback_tier stays satisfied).
+
+    Stores with no subscription or an expired one resolve to the fallback, so each gets an event (they have no
+    subscription row to hang it on, so the stores are found from the tenant table). One tier-level audit line,
+    never carrying the note or the actor's name. A no-op if `tier` is already the fallback.
+    """
+    note = _require_text(note, 'note')
+    locked = {t.pk: t for t in Tier.objects.select_for_update().order_by('pk')}
+    current = next((t for t in locked.values() if t.is_fallback), None)
+    if current is not None and current.pk == tier.pk:
+        tier.is_fallback = True
+        return tier
+    old_slug = current.slug if current else ''
+    if current is not None:
+        current.is_fallback = False
+        current.save(update_fields=['is_fallback', 'updated_at'])
+    tier.is_fallback = True
+    tier.save(update_fields=['is_fallback', 'updated_at'])
+
+    day = status.today()
+    subs = {s.tenant_id: s for s in TenantSubscription.objects.select_related('tier')}
+    actor_id, actor_label = _actor(actor)
+    events = []
+    stores = get_tenant_model().objects.exclude(schema_name=get_public_schema_name())
+    for tenant in stores:
+        state = status.status_of(subs.get(tenant.pk), day)
+        if state in (status.NONE, status.EXPIRED):
+            events.append(SubscriptionEvent(
+                tenant_id=tenant.pk, action='fallback_changed', actor_id=actor_id, actor_label=actor_label,
+                note=note, details={'old_tier': old_slug, 'new_tier': tier.slug, 'status': state}))
+    SubscriptionEvent.objects.bulk_create(events)
+    new_slug = tier.slug
+
+    def after_commit():
+        audit_log.info('subscription_audit action=fallback_changed old_tier=%s new_tier=%s stores=%s actor_id=%s',
+                       old_slug or '-', new_slug, len(events), actor_id or '-')
+        resolver.bump_generation()
+
+    transaction.on_commit(after_commit)
+    return tier
 
 
 @transaction.atomic

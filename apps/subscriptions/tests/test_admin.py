@@ -333,6 +333,50 @@ class AdminTests(SubscriptionTestCase):
         self.assertTrue(Tier.objects.get(pk=fallback.pk).is_fallback)
         self.assertEqual(Tier.objects.filter(is_fallback=True).count(), 1)
 
+    def test_unticking_the_fallback_says_to_tick_another_tier(self):
+        self._public()
+        fallback = Tier.fallback()
+        data = self._tier_post(fallback)
+        data.pop('is_fallback')
+        response = self._change_tier(fallback, data)
+        errors = response.context_data['adminform'].form.errors['is_fallback']
+        self.assertIn('tick another tier', ' '.join(errors))
+
+    def test_ticking_fallback_on_another_tier_moves_the_role(self):
+        self._public()
+        old = Tier.fallback()
+        tier = self.sub.tier
+        data = self._tier_post(tier, note='ACME-TEST move it')
+        data['is_fallback'] = 'on'
+        with self.assertLogs('primzel.audit', 'INFO') as logs, self.captureOnCommitCallbacks(execute=True):
+            response = self._change_tier(tier, data)
+        self.assertEqual(response.status_code, 302, getattr(response, 'context_data', {}).get('errors'))
+        self.assertEqual(list(Tier.objects.filter(is_fallback=True)), [tier])
+        self.assertFalse(Tier.objects.get(pk=old.pk).is_fallback)
+        self.assertTrue(any('action=fallback_changed' in line for line in logs.output))
+        self.assertNotIn('ACME-TEST move it', ''.join(logs.output))
+
+    def test_ticking_fallback_on_a_new_tier_moves_the_role(self):
+        self._public()
+        tier_admin = site._registry[Tier]
+        data = {'name': 'ACME-TEST new', 'slug': 'acme-test-new', 'description': '', 'is_fallback': 'on',
+                'grace_days': 7, 'display_order': 0, 'note': 'ACME-TEST add',
+                'values-TOTAL_FORMS': 0, 'values-INITIAL_FORMS': 0, 'values-MIN_NUM_FORMS': 0,
+                'values-MAX_NUM_FORMS': 1000}
+        request = self._request('post', data)
+        with mock.patch.object(tier_admin, 'log_addition'):
+            response = tier_admin.changeform_view(request)
+        self.assertEqual(response.status_code, 302, getattr(response, 'context_data', {}).get('errors'))
+        self.assertEqual([t.slug for t in Tier.objects.filter(is_fallback=True)], ['acme-test-new'])
+
+    def test_the_fallback_help_text_explains_the_move(self):
+        self._public()
+        model_admin = site._registry[Tier]
+        text = ' '.join(str(options.get('description', '')) for _, options in
+                        model_admin.get_fieldsets(self._request(), None))
+        self.assertIn('moves the fallback role', text)
+        self.assertIn('5 minutes', text)
+
     def test_fallback_tier_can_still_be_edited(self):
         self._public()
         fallback = Tier.fallback()
