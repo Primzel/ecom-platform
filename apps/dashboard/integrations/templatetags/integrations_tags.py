@@ -1,9 +1,12 @@
+import logging
+
 from django import template
 from django.db import connection
 
 from apps.dashboard.integrations import events, services, zones
 
 register = template.Library()
+logger = logging.getLogger('primzel.integrations')
 
 
 def prepare(context):
@@ -22,6 +25,14 @@ def prepare(context):
 def _base(request):
     tags = request.integrations_tags
     return {'show': tags.has_any, 'nonce': getattr(request, 'csp_nonce', ''), 'gated': tags.consent['banner_enabled']}
+
+
+def _events(request, context):
+    try:
+        return events.page_events(request, context, request.integrations_zone)
+    except Exception as exc:  # analytics must never break a page
+        logger.warning('integrations_events_failed schema=%s error=%s', connection.schema_name, type(exc).__name__)
+        return []
 
 
 @register.inclusion_tag('integrations/storefront/head.html', takes_context=True)
@@ -51,7 +62,7 @@ def integrations_body(context):
         scripts=[s for s in tags.scripts if s['placement'] == 'body_end'],
         config={'gated': data['gated'], 'consentVersion': consent['consent_version'],
                 'providers': {provider.key: provider.consent_category for provider, _ in tags.integrations}},
-        events=events.page_events(request, context, request.integrations_zone) if tags.integrations else [],
+        events=_events(request, context) if tags.integrations else [],
         banner_text=consent['banner_text'], privacy_url=consent['privacy_url'],
     )
     return data

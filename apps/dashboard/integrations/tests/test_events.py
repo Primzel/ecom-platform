@@ -76,10 +76,51 @@ class EventTests(TenantTestCase):
                                 total_excl_tax=Decimal('20.00'), shipping_incl_tax=Decimal('5.00'),
                                 email='acme-test-shopper@example.test',
                                 lines=SimpleNamespace(all=lambda: [line]))
+        order.pk = 7
         request = self.request(reverse('checkout:thank-you'))
+        request.session['checkout_order_id'] = 7
         first = events.page_events(request, {'order': order}, zones.CHECKOUT)
         self.assertEqual([e['event'] for e in first], ['purchase'])
         self.assertEqual(first[0]['ecommerce']['transaction_id'], 'ACME-TEST-100001')
         self.assertEqual(first[0]['ecommerce']['tax'], '4.98')
         self.assert_allowed_keys(first[0])
         self.assertEqual(events.page_events(request, {'order': order}, zones.CHECKOUT), [])
+
+    def make_order(self, pk=7):
+        line = SimpleNamespace(upc='ACME-TEST-001', product_id=self.product.pk, title='ACME-TEST Product',
+                               quantity=1, unit_price_incl_tax=Decimal('9.99'), category='')
+        return SimpleNamespace(pk=pk, number='ACME-TEST-100002', currency='USD', total_incl_tax=Decimal('9.99'),
+                               total_excl_tax=Decimal('9.99'), shipping_incl_tax=Decimal('0.00'),
+                               lines=SimpleNamespace(all=lambda: [line]))
+
+    def test_no_purchase_for_an_order_this_session_did_not_place(self):
+        order = self.make_order(pk=7)
+        for session in ({}, {'checkout_order_id': 8}):
+            request = self.request(reverse('checkout:thank-you'))
+            request.GET = {'order_number': 'ACME-TEST-100002'}
+            request.user.is_superuser = True  # a superuser may load any order on the thank-you page
+            request.session = dict(session)
+            self.assertEqual(events.page_events(request, {'order': order}, zones.CHECKOUT), [])
+            self.assertNotIn(events.SESSION_PURCHASES, request.session)
+
+    def test_begin_checkout_fires_once_per_basket(self):
+        line = SimpleNamespace(product=self.product, unit_price_incl_tax=Decimal('9.99'), is_tax_known=True,
+                               unit_price_excl_tax=Decimal('9.99'), quantity=2)
+        basket = SimpleNamespace(id=5, is_empty=False, all_lines=lambda: [line], currency='USD',
+                                 is_tax_known=True, total_incl_tax=Decimal('19.98'), total_excl_tax=Decimal('19.98'))
+        request = self.request(reverse('checkout:shipping-address'))
+        request.basket = basket
+        first = events.page_events(request, {}, zones.CHECKOUT)
+        self.assertEqual([e['event'] for e in first], ['begin_checkout'])
+        self.assert_allowed_keys(first[0])
+        self.assertEqual(events.page_events(request, {}, zones.CHECKOUT), [])
+        basket.id = 6
+        self.assertEqual(len(events.page_events(request, {}, zones.CHECKOUT)), 1)
+
+    def test_builder_failure_is_logged_without_data_and_skipped(self):
+        request = self.request(reverse('catalogue:detail', kwargs={'product_slug': 'acme-test', 'pk': self.product.pk}))
+        request.strategy.fetch_for_product.side_effect = RuntimeError('ACME-TEST secret detail')
+        with self.assertLogs('primzel.integrations', 'WARNING') as logs:
+            self.assertEqual(events.page_events(request, {'product': self.product}, zones.GENERAL), [])
+        self.assertIn('error=RuntimeError', logs.output[0])
+        self.assertNotIn('secret detail', logs.output[0])

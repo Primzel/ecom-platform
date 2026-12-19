@@ -1,5 +1,8 @@
 import json
 import re
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest import mock
 
 from django.core.cache import cache
 from pathlib import Path
@@ -121,3 +124,34 @@ class RenderingTests(TenantTestCase):
                 self.assertEqual(html.count('id="integrations-config"'), 1)
                 self.assertEqual(html.count('wait_for_update'), 1)
                 self.assertEqual(html.count('integrations/integrations.js'), 1)
+
+    def product_page(self, product):
+        from django.db import connection  # noqa: F401
+        path = reverse('catalogue:detail', kwargs={'product_slug': 'acme-test', 'pk': product.pk})
+        request = RequestFactory().get(path)
+        request.resolver_match = resolve(path)
+        request.tenant = self.tenant
+        request.csp_nonce = NONCE
+        request.session = {}
+        request.strategy = mock.Mock()
+        request.strategy.fetch_for_product.return_value = SimpleNamespace(price=SimpleNamespace(
+            exists=True, is_tax_known=True, incl_tax=Decimal('9.99'), excl_tax=Decimal('9.99'), currency='USD'))
+        return request
+
+    def test_product_title_cannot_break_out_of_the_events_script(self):
+        from apps.dashboard.configurable_menu.tests.utils import make_product
+        product = make_product('</script><script>ACME-TEST')
+        request = self.product_page(product)
+        html = PAGE.render(Context({'request': request, 'product': product}))
+        self.assertIn('view_item', html)
+        self.assertNotIn('</script><script>ACME-TEST', html)
+        self.assertIn('\\u003C/script\\u003E', html)
+
+    def test_event_failure_renders_the_page_without_the_event(self):
+        from apps.dashboard.configurable_menu.tests.utils import make_product
+        product = make_product('ACME-TEST Product')
+        request = self.product_page(product)
+        request.strategy.fetch_for_product.side_effect = RuntimeError('ACME-TEST')
+        html = PAGE.render(Context({'request': request, 'product': product}))
+        self.assertIn('googletagmanager.com/gtag/js', html)
+        self.assertNotIn('view_item', html)

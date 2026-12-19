@@ -1,10 +1,16 @@
 """Standard e-commerce events for catalog integrations.
 
 Only product and order facts: never the shopper's name, email, address, phone, customer id or IP.
+The basket id is kept in the server-side session only (to fire begin_checkout once per basket); it is never rendered.
 """
+import logging
 from decimal import Decimal, InvalidOperation
 
+from django.db import connection
+
 from apps.dashboard.integrations import zones
+
+logger = logging.getLogger('primzel.integrations')
 
 ALLOWED_EVENT_KEYS = frozenset({'event', 'ecommerce'})
 ALLOWED_ECOMMERCE_KEYS = frozenset({'currency', 'value', 'items', 'transaction_id', 'tax', 'shipping'})
@@ -84,6 +90,10 @@ def begin_checkout(request):
 
 
 def purchase(request, order):
+    # Only the session that placed the order may report it (Oscar sets checkout_order_id when it is placed);
+    # a superuser or fallback lookup on the thank-you page must not leak another shopper's order.
+    if request.session.get('checkout_order_id') != order.pk:
+        return None
     done = list(request.session.get(SESSION_PURCHASES, []))
     if order.number in done:
         return None
@@ -95,6 +105,14 @@ def purchase(request, order):
                   tax=_money(order.total_incl_tax - order.total_excl_tax), shipping=_money(order.shipping_incl_tax))
 
 
+def _safe(builder, *args):
+    try:
+        return builder(*args)
+    except Exception as exc:  # analytics must never break a page
+        logger.warning('integrations_events_failed schema=%s error=%s', connection.schema_name, type(exc).__name__)
+        return None
+
+
 def page_events(request, context, zone):
     if zone not in (zones.GENERAL, zones.CHECKOUT):
         return []  # leave queued events for the next page where tags run
@@ -102,9 +120,9 @@ def page_events(request, context, zone):
     match = getattr(request, 'resolver_match', None)
     name = match.view_name if match else None
     if name == 'catalogue:detail' and context.get('product') is not None:
-        found.append(view_item(request, context['product']))
+        found.append(_safe(view_item, request, context['product']))
     elif name == 'checkout:shipping-address':
-        found.append(begin_checkout(request))
+        found.append(_safe(begin_checkout, request))
     elif name == 'checkout:thank-you' and context.get('order') is not None:
-        found.append(purchase(request, context['order']))
+        found.append(_safe(purchase, request, context['order']))
     return [event for event in found if event]
