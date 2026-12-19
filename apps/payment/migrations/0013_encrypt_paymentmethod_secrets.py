@@ -2,6 +2,10 @@
 
 Rewrites live secrets. Run against a shared or production database only with explicit approval, after a backup and
 `manage.py rotate_payment_secrets --dry-run`. Safe to run twice: values that are already encrypted are skipped.
+
+Note: this imports the live `apps.payment.crypto`, not a frozen copy. A future `enc:v2` format must keep `encrypt`,
+`decrypt` and `is_encrypted` compatible with `enc:v1` (so this migration still works on an old database), or freeze
+copies of them here.
 """
 from django.db import migrations
 

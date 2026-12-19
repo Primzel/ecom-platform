@@ -44,6 +44,12 @@ class GatewayTests(SubscriptionTestCase):
         self.assertIn('cod', enabled_gateway_slugs(self.tenant))
         self.assertEqual(set(allowed_payment_methods()), {self.cod})
 
+    def test_listing_defers_secrets_and_loads_them_on_access(self):
+        method = allowed_payment_methods().get(pk=self.cod.pk)
+        self.assertIn('secret_key', method.get_deferred_fields())
+        self.assertIn('signing_secret_key', method.get_deferred_fields())
+        self.assertEqual(method.secret_key, 'ACME-TEST-sec')
+
     def test_context_processor_lists_only_allowed(self):
         from apps.dashboard.settings.context_processors import store
         self.assertEqual(set(store(RequestFactory().get('/'))['payment_methods']), {self.cod})

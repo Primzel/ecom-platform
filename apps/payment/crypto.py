@@ -7,8 +7,9 @@ value that is not encrypted. Error messages never include a key, a token or a se
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from django.conf import settings
 from django.core import checks
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models
+from django.views.decorators.debug import sensitive_variables
 
 PREFIX = 'enc:v1:'
 
@@ -31,12 +32,14 @@ def is_encrypted(value):
     return isinstance(value, str) and value.startswith(PREFIX)
 
 
+@sensitive_variables('value')
 def encrypt(value):
     if value is None or value == '':
         return value
     return PREFIX + get_fernet().encrypt(str(value).encode('utf-8')).decode('ascii')
 
 
+@sensitive_variables('value', 'fernet')
 def decrypt(value):
     if value is None or value == '':
         return value
@@ -52,11 +55,27 @@ def decrypt(value):
 class EncryptedTextField(models.TextField):
     """Encrypts on write, decrypts on read. Lookups on it never match (encryption is not deterministic)."""
 
+    @sensitive_variables('value')
     def from_db_value(self, value, expression, connection):
         return decrypt(value)
 
+    @sensitive_variables('value')
+    def to_python(self, value):
+        # Deserialization (loaddata, forms) hands us either a stored 'enc:v1:' value or the plain text.
+        if is_encrypted(value):
+            try:
+                return decrypt(value)
+            except SecretDecryptionError:
+                raise ValidationError('This value cannot be decrypted with the configured keys.') from None
+        return super().to_python(value)
+
+    @sensitive_variables('value')
     def get_prep_value(self, value):
         return encrypt(super().get_prep_value(value))
+
+    def value_to_string(self, obj):
+        """Serialization (dumpdata) writes the stored ciphertext, never the cleartext."""
+        return encrypt(self.value_from_object(obj))
 
 
 def check_payment_secret_keys(app_configs, **kwargs):

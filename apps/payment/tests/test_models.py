@@ -47,3 +47,26 @@ class EncryptedSecretTests(TenantTestCase):
     def test_view_permission_exists(self):
         self.assertTrue(Permission.objects.filter(
             content_type__app_label='payment', codename='view_payments_dashboard').exists())
+
+
+class DumpLoadRoundTripTests(TenantTestCase):
+    def setUp(self):
+        gateway, _ = AvailablePaymentGateway.objects.get_or_create(
+            slug='stripe', defaults={'name': 'Stripe', 'is_active': True})
+        self.method = PaymentMethod.objects.create(
+            title='ACME-TEST Dump', payment_gateway=gateway, publishable_key='pk_test_FAKE_0000',
+            secret_key=SECRET, signing_secret_key=SIGNING)
+
+    def test_serialized_output_has_no_cleartext_and_round_trips(self):
+        from django.core import serializers
+        data = serializers.serialize('json', PaymentMethod.objects.filter(pk=self.method.pk))
+        self.assertNotIn(SECRET, data)
+        self.assertNotIn(SIGNING, data)
+        self.assertIn(crypto.PREFIX, data)
+        PaymentMethod.objects.filter(pk=self.method.pk).delete()
+        for obj in serializers.deserialize('json', data):
+            obj.save()
+        restored = PaymentMethod.objects.get(pk=self.method.pk)
+        self.assertEqual((restored.secret_key, restored.signing_secret_key), (SECRET, SIGNING))
+        self.assertEqual(raw(self.method.pk, 'secret_key')[:len(crypto.PREFIX)], crypto.PREFIX)
+        self.assertNotIn(crypto.PREFIX + crypto.PREFIX, raw(self.method.pk, 'secret_key'))

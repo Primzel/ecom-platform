@@ -1,19 +1,29 @@
+import logging
+
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from django.http import Http404
 from django.shortcuts import redirect
 from django.urls import reverse, reverse_lazy
+from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
 from django.views import View, generic
+from django.views.decorators.debug import sensitive_post_parameters
 from oscar.core.loading import get_model
 
 from apps.checkout.gateways import enabled_gateway_slugs
 from apps.dashboard.dashboard_payment import services, stats
 from apps.dashboard.dashboard_payment.forms import PERIODS, PaymentFilterForm, PaymentMethodForm, parse_period
+from apps.payment.crypto import SecretDecryptionError
 from apps.payment.models import PaypalTransaction
 
 PaymentMethod = get_model('payment', 'PaymentMethod')
+
+audit_logger = logging.getLogger('primzel.audit')
+
+SECRET_POST_FIELDS = ('secret_key', 'signing_secret_key')
 
 
 class PaymentsPermissionMixin(PermissionRequiredMixin):
@@ -57,15 +67,38 @@ class _PaymentMethodFormMixin(PaymentsPermissionMixin):
         return redirect(self.get_success_url())
 
 
+@method_decorator(sensitive_post_parameters(*SECRET_POST_FIELDS), name='dispatch')
 class PaymentMethodCreateView(_PaymentMethodFormMixin, generic.CreateView):
     extra_context = {'title': _('Add a payment method')}
 
 
+@method_decorator(sensitive_post_parameters(*SECRET_POST_FIELDS), name='dispatch')
 class PaymentMethodUpdateView(_PaymentMethodFormMixin, generic.UpdateView):
     extra_context = {'title': _('Edit payment method')}
 
     def get_queryset(self):
         return PaymentMethod.objects.select_related('payment_gateway')
+
+    def get(self, request, *args, **kwargs):
+        return self._guard(super().get, request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return self._guard(super().post, request, *args, **kwargs)
+
+    def _guard(self, handler, request, *args, **kwargs):
+        """Secrets that cannot be decrypted (missing or wrong keys) must not break the page with a 500."""
+        try:
+            response = handler(request, *args, **kwargs)
+            # Template responses render lazily; render here so a decryption failure is caught too.
+            if hasattr(response, 'render') and callable(response.render):
+                response.render()
+            return response
+        except (ImproperlyConfigured, SecretDecryptionError) as exc:
+            audit_logger.warning('payment_method_audit action=config_unavailable outcome=error method_id=%s user_id=%s schema=%s '
+                                 'error=%s', kwargs.get('pk'), request.user.pk, connection.schema_name,
+                                 type(exc).__name__)
+            messages.error(request, _('Payment configuration is unavailable. Contact support.'))
+            return redirect(reverse('dashboard:dashboard_payment:payment-method-list'))
 
 
 class PaymentMethodToggleView(PaymentsPermissionMixin, View):
@@ -125,6 +158,12 @@ class PaymentDetailView(PaymentsPermissionMixin, generic.DetailView):
 
     def get_queryset(self):
         return stats.payments_queryset()
+
+    def get(self, request, *args, **kwargs):
+        response = super().get(request, *args, **kwargs)  # 404 for unknown ids; permission is checked in dispatch
+        audit_logger.info('payment_audit action=payment_view schema=%s user=%s source=%s', connection.schema_name,
+                          request.user.pk, self.object.pk)
+        return response
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)

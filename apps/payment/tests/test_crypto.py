@@ -98,3 +98,25 @@ class EncryptedTextFieldTests(SimpleTestCase):
 class SystemCheckRegistrationTests(SimpleTestCase):
     def test_check_is_registered(self):
         self.assertIn(crypto.check_payment_secret_keys, registry.get_checks())
+
+
+@override_settings(PAYMENT_SECRET_KEYS=[KEY_A])
+class SerializationTests(SimpleTestCase):
+    def test_value_to_string_never_returns_cleartext(self):
+        from apps.payment.models import PaymentMethod
+        field = PaymentMethod._meta.get_field('secret_key')
+        dumped = field.value_to_string(PaymentMethod(secret_key=SECRET))
+        self.assertTrue(dumped.startswith(crypto.PREFIX))
+        self.assertNotIn(SECRET, dumped)
+        self.assertEqual(crypto.decrypt(dumped), SECRET)
+
+    def test_to_python_accepts_stored_and_plain_values(self):
+        field = crypto.EncryptedTextField()
+        self.assertEqual(field.to_python(crypto.encrypt(SECRET)), SECRET)
+        self.assertEqual(field.to_python(SECRET), SECRET)
+
+    def test_to_python_rejects_undecryptable_token_without_echo(self):
+        from django.core.exceptions import ValidationError
+        with self.assertRaises(ValidationError) as ctx:
+            crypto.EncryptedTextField().to_python('enc:v1:not-a-real-token')
+        self.assertNotIn('not-a-real-token', str(ctx.exception))

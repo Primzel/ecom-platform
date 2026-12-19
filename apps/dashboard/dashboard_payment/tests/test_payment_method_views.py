@@ -1,3 +1,5 @@
+from django.db.models import Value
+from django.test import override_settings
 from django.urls import reverse
 from django_tenants.test.client import TenantClient
 
@@ -100,3 +102,56 @@ class PaymentMethodViewTests(TenantTestCase):
         for path in ('bankcards/', 'sources/', 'source-types/', 'transactions/', 'payment-gateways/'):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get('/dashboard/payment/' + path).status_code, 404)
+
+
+class SensitivePostParametersTests(TenantTestCase):
+    def test_create_and_update_mark_secret_fields_sensitive(self):
+        client = TenantClient(self.tenant)
+        client.force_login(grant(make_user('acme-test-editor', staff=True), CHANGE_PERM))
+        method = make_method('cod')
+        for url in (reverse(NS + 'payment-method-create'), reverse(NS + 'payment-method-update', args=(method.pk,))):
+            with self.subTest(url=url):
+                response = client.post(url, {'title': '', 'secret_key': 'sk_test_FAKE_sens',
+                                             'signing_secret_key': 'whsec_test_FAKE_sens'})
+                self.assertEqual(set(response.wsgi_request.sensitive_post_parameters),
+                                 {'secret_key', 'signing_secret_key'})
+
+
+class UnavailableConfigurationTests(TenantTestCase):
+    """A stored secret that cannot be decrypted must not 500 the pages; it shows a generic message."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TenantClient(self.tenant)
+        self.client.force_login(grant(make_user('acme-test-editor', staff=True), CHANGE_PERM))
+        self.method = make_method('cod')
+
+    def corrupt(self, stored):
+        PaymentMethod.objects.filter(pk=self.method.pk).update(secret_key=Value(stored))
+
+    def test_update_redirects_to_list_with_message_and_audit_warning(self):
+        for stored in ('enc:v1:not-a-real-token', 'sk_test_FAKE_plain_value'):
+            self.corrupt(stored)
+            for method in ('get', 'post'):
+                with self.subTest(stored=stored, method=method), self.assertLogs('primzel.audit', 'WARNING') as logs:
+                    response = getattr(self.client, method)(
+                        reverse(NS + 'payment-method-update', args=(self.method.pk,)),
+                        {'title': 'x'} if method == 'post' else None, follow=True)
+                    self.assertEqual(response.redirect_chain[-1][0], reverse(NS + 'payment-method-list'))
+                    self.assertContains(response, 'Payment configuration is unavailable. Contact support.')
+                    line = logs.output[0]
+                    self.assertIn('error=SecretDecryptionError', line)
+                    self.assertIn('method_id={}'.format(self.method.pk), line)
+                    self.assertIn('schema={}'.format(self.tenant.schema_name), line)
+                    self.assertNotIn('sk_test_FAKE_plain_value', line)
+
+    def test_missing_keys_are_handled_too(self):
+        with override_settings(PAYMENT_SECRET_KEYS=[]):
+            response = self.client.get(reverse(NS + 'payment-method-update', args=(self.method.pk,)))
+        self.assertEqual(response.status_code, 302)
+
+    def test_list_still_renders_without_decrypting(self):
+        self.corrupt('enc:v1:not-a-real-token')
+        response = self.client.get(reverse(NS + 'payment-method-list'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'ACME-TEST cod')
