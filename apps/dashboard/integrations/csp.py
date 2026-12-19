@@ -29,7 +29,7 @@ def build_policy(nonce, zone, tags):
     base = list(settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES)
     script = ["'self'", "'nonce-{}'".format(nonce)] + base
     connect, frame = ["'self'"], ["'self'"]
-    if zone == zones.PAYMENT:
+    if zone not in (zones.GENERAL, zones.CHECKOUT):  # PAYMENT, and any unknown zone: the strictest policy
         payment = list(settings.INTEGRATIONS_CSP_PAYMENT_SOURCES)
         script, connect, frame = script + payment, connect + payment, frame + payment
     else:
@@ -37,9 +37,10 @@ def build_policy(nonce, zone, tags):
             script += provider.script_sources
             connect += provider.connect_sources
             frame += provider.frame_sources
-        for row in tags.scripts:
-            hosts = ['https://' + host for host in row['allowed_hosts']]
-            script, connect, frame = script + hosts, connect + hosts, frame + hosts
+        if zone == zones.GENERAL:  # custom scripts run on general pages only
+            for row in tags.scripts:
+                hosts = ['https://' + host for host in row['allowed_hosts']]
+                script, connect, frame = script + hosts, connect + hosts, frame + hosts
     directives = [('script-src', script), ('connect-src', connect), ('frame-src', frame),
                   ('object-src', ["'none'"]), ('base-uri', ["'self'"]), ('report-uri', [reverse('csp-report')])]
     return '; '.join('{} {}'.format(name, ' '.join(_unique(values))) for name, values in directives)

@@ -16,7 +16,10 @@ class IntegrationsCspMiddleware:
         response = self.get_response(request)
         if 'text/html' not in response.get('Content-Type', ''):
             return response
-        zone = getattr(request, 'integrations_zone', None) or zones.zone_for(request)
+        zone = zones.zone_for(request)
+        claimed = getattr(request, 'integrations_zone', None)
+        if claimed:
+            zone = zones.stricter(claimed, zone)
         if zone == zones.DASHBOARD:
             return response
         tags = getattr(request, 'integrations_tags', None) or services.EMPTY_TAGS

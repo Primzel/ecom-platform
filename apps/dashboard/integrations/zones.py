@@ -12,6 +12,33 @@ GENERAL_URL_NAMES = frozenset({
     'search:search', 'offer:list', 'offer:detail',
 })
 PAYMENT_URL_NAMES = frozenset({'checkout:payment-method', 'checkout:payment-details', 'checkout:preview'})
+# Explicit checkout steps. Any other name in the checkout namespace fails closed to PAYMENT.
+CHECKOUT_URL_NAMES = frozenset({
+    'checkout:index', 'checkout:shipping-address', 'checkout:shipping-method', 'checkout:thank-you',
+    'checkout:user-address-update', 'checkout:user-address-delete',
+})
+# Pages whose URLs carry secrets or capability tokens (or that handle credentials): no third-party scripts.
+SENSITIVE_URL_NAMES = frozenset({
+    'password-reset-confirm', 'password-reset', 'customer:anon-order', 'customer:alerts-confirm',
+    'customer:alerts-cancel-by-key', 'customer:change-password',
+})
+# Strictest first. An unknown zone ranks as PAYMENT.
+_STRICTNESS = (DASHBOARD, PAYMENT, CHECKOUT, GENERAL)
+
+
+def stricter(first, second):
+    first, second = (zone if zone in _STRICTNESS else PAYMENT for zone in (first, second))
+    return first if _STRICTNESS.index(first) <= _STRICTNESS.index(second) else second
+
+
+def zone_for_name(name):
+    if name in SENSITIVE_URL_NAMES or name in PAYMENT_URL_NAMES:
+        return PAYMENT
+    if name in GENERAL_URL_NAMES:
+        return GENERAL
+    if name and name.startswith('checkout:') and name not in CHECKOUT_URL_NAMES:
+        return PAYMENT
+    return CHECKOUT
 PAYMENT_PATH_PREFIXES = ('/ipn/',)
 
 
@@ -24,8 +51,6 @@ def zone_for(request, flatpage=False):
         return PAYMENT
     match = getattr(request, 'resolver_match', None)
     name = match.view_name if match else None
-    if name in PAYMENT_URL_NAMES:
-        return PAYMENT
-    if name in GENERAL_URL_NAMES or (match is None and flatpage):
+    if match is None and flatpage:
         return GENERAL
-    return CHECKOUT
+    return zone_for_name(name)
