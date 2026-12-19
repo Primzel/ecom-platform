@@ -5,6 +5,9 @@ from django.urls import NoReverseMatch, reverse
 # Path prefixes under the dashboard root, as mounted in apps/dashboard/apps.py → entitlement key.
 # Anything not listed here is not gated by tiers (staff-only rules still apply).
 DASHBOARD_PREFIX_FEATURES = {
+    # Longer prefix first: feature_for_path returns the first match.
+    'integrations/scripts/': 'integrations.custom_scripts',
+    'integrations/': 'integrations.catalog',
     'banners/': 'dashboard.banners',
     'menus/': 'dashboard.navigation_menus',
     'partner-configurable-menu/': 'dashboard.navigation_menus',
