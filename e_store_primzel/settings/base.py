@@ -121,36 +121,6 @@ OSCAR_DASHBOARD_NAVIGATION += [
         'url_name': 'dashboard:configurable_menu:menu-list',
     },
     {
-        'label': _('Payment'),
-        'icon': 'glyphicon-usd',
-        'children': [
-            {
-                'label': _('Bankcards'),
-                'url_name': 'dashboard:dashboard_payment:bankcards-list',
-            },
-            {
-                'label': _('Payment methods'),
-                'url_name': 'dashboard:dashboard_payment:payment_methods-list',
-            },
-            {
-                'label': _('Source Types'),
-                'url_name': 'dashboard:dashboard_payment:source_types-list',
-            },
-            {
-                'label': _('Sources'),
-                'url_name': 'dashboard:dashboard_payment:sources-list',
-            },
-            {
-                'label': _('Transactions'),
-                'url_name': 'dashboard:dashboard_payment:transactions-list',
-            },
-            {
-                'label': _('Available payment gateways'),
-                'url_name': 'dashboard:dashboard_payment:payment_gateways-list',
-            },
-        ]
-    },
-    {
         'label': _('Settings'),
         'icon': 'fas fa-cog',
         'children': [
