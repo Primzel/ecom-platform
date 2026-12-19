@@ -8,5 +8,6 @@
   "CeleryWorkerConcurrency":   "4",
   "CeleryBeatCpu":             "256",
   "CeleryBeatMemory":          "512",
-  "S3BucketName":              "primzel-production-media"
+  "S3BucketName":              "primzel-production-media",
+  "PaymentSecretKeysArn":      ""
 }
