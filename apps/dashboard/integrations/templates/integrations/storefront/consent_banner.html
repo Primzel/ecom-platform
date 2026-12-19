@@ -1,0 +1,12 @@
+{% load i18n %}<div class="integrations-consent" id="integrations-consent" role="dialog" aria-live="polite" aria-label="{% trans 'Cookie choices' %}" hidden>
+  <p>{{ banner_text }}{% if privacy_url %} <a href="{{ privacy_url }}">{% trans "Privacy policy" %}</a>{% endif %}</p>
+  <div id="integrations-consent-choices" hidden>
+    <label><input type="checkbox" name="analytics"> {% trans "Analytics" %}</label>
+    <label><input type="checkbox" name="marketing"> {% trans "Marketing" %}</label>
+  </div>
+  <button type="button" data-consent-action="reject">{% trans "Reject all" %}</button>
+  <button type="button" data-consent-action="customise">{% trans "Choose" %}</button>
+  <button type="button" data-consent-action="save" hidden>{% trans "Save choices" %}</button>
+  <button type="button" data-consent-action="accept">{% trans "Accept all" %}</button>
+</div>
+<button type="button" class="integrations-consent-reopen" data-consent-open hidden>{% trans "Cookie settings" %}</button>

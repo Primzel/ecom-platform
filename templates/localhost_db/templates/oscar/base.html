@@ -1,5 +1,6 @@
 {% extends 'oscar/base.html'%}
 {% load image_tags %}
+{% load integrations_tags %}
 
 {% block favicon %}
 {% if setting.logo %}
@@ -9,3 +10,7 @@
 {% endwith %}
 {% endif %}
 {% endblock %}
+
+{% block tracking %}{% integrations_head %}{% endblock %}
+
+{% block cdn_scripts %}{{ block.super }}{% integrations_body %}{% endblock %}

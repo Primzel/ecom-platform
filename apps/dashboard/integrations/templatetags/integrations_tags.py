@@ -1,0 +1,57 @@
+from django import template
+from django.db import connection
+
+from apps.dashboard.integrations import events, services, zones
+
+register = template.Library()
+
+
+def prepare(context):
+    """Work out this page's zone and allowed tags once per request, and keep them for the CSP middleware."""
+    request = context.get('request')
+    if request is None:
+        return None
+    if not hasattr(request, 'integrations_tags'):
+        zone = zones.zone_for(request, flatpage='flatpage' in context)
+        tenant = getattr(request, 'tenant', None) or getattr(connection, 'tenant', None)
+        request.integrations_zone = zone
+        request.integrations_tags = services.active_tags(tenant, zone)
+    return request
+
+
+def _base(request):
+    tags = request.integrations_tags
+    return {'show': tags.has_any, 'nonce': getattr(request, 'csp_nonce', ''), 'gated': tags.consent['banner_enabled']}
+
+
+@register.inclusion_tag('integrations/storefront/head.html', takes_context=True)
+def integrations_head(context):
+    request = prepare(context)
+    if request is None:
+        return {'show': False}
+    data = _base(request)
+    tags = request.integrations_tags
+    data['providers'] = [{'template': provider.template, 'category': provider.consent_category, 'config': config}
+                         for provider, config in tags.integrations]
+    data['scripts'] = [s for s in tags.scripts if s['placement'] == 'head']
+    return data
+
+
+@register.inclusion_tag('integrations/storefront/body.html', takes_context=True)
+def integrations_body(context):
+    request = prepare(context)
+    if request is None:
+        return {'show': False}
+    data = _base(request)
+    if not data['show']:
+        return data
+    tags = request.integrations_tags
+    consent = tags.consent
+    data.update(
+        scripts=[s for s in tags.scripts if s['placement'] == 'body_end'],
+        config={'gated': data['gated'], 'consentVersion': consent['consent_version'],
+                'providers': {provider.key: provider.consent_category for provider, _ in tags.integrations}},
+        events=events.page_events(request, context, request.integrations_zone) if tags.integrations else [],
+        banner_text=consent['banner_text'], privacy_url=consent['privacy_url'],
+    )
+    return data
