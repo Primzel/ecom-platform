@@ -9,14 +9,21 @@ from apps.dashboard.integrations.constants import MAX_CODE_BYTES, MAX_HOSTS, MAX
 
 _LABEL = r'(?!-)[a-z0-9-]{1,63}(?<!-)'
 _HOST = re.compile(_LABEL + r'(?:\.' + _LABEL + r')+')
-_NUMERIC_HOST = re.compile(r'[0-9.]+')
+# WHATWG "ends in a number": browsers parse such hosts as IPv4 (0x7f.1, 127.0.0.0x1, ...).
+_NUMBER_LABEL = re.compile(r'[0-9]+|0x[0-9a-f]*')
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+_BANNER_CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+_BIDI_ZERO_WIDTH = re.compile('[\u200b-\u200f\u202a-\u202e\u2066-\u2069]')
+_SURROGATE = re.compile('[\ud800-\udfff]')
+# RFC 3986 characters minus the apostrophe: nothing that can leave an attribute or HTML context.
+_URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+")
 FORBIDDEN_IN_CODE = ('<script', '</script', '<!--')
 
 
 def validate_provider_config(provider, config):
     names = [field.name for field in provider.fields]
-    if not isinstance(config, dict) or sorted(config) != sorted(names):
+    if not isinstance(config, dict) or not all(isinstance(key, str) for key in config) \
+            or set(config) != set(names):
         raise ValidationError({names[0]: [_('Enter the %(label)s.') % {'label': provider.fields[0].label}]})
     errors, cleaned = {}, {}
     for field in provider.fields:
@@ -34,14 +41,14 @@ def validate_provider_config(provider, config):
 def normalise_host(value):
     if not isinstance(value, str):
         raise ValidationError(_('Enter a host name.'))
+    # Check the raw value: str.strip() also removes non-ASCII whitespace such as \xa0, which would hide it.
+    if not value.isascii():
+        raise ValidationError(_('"%(host)s" is not a valid host name. Enter internationalised names in their '
+                                'xn-- (punycode) form.') % {'host': value})
     host = value.strip().lower()
     wildcard = host.startswith('*.')
     bare = host[2:] if wildcard else host
-    try:
-        bare = bare.encode('idna').decode('ascii')
-    except UnicodeError:
-        raise ValidationError(_('"%(host)s" is not a valid host name.') % {'host': value})
-    if not _HOST.fullmatch(bare) or _NUMERIC_HOST.fullmatch(bare) or (wildcard and bare.count('.') < 1):
+    if not _HOST.fullmatch(bare) or _NUMBER_LABEL.fullmatch(bare.rsplit('.', 1)[-1]):
         raise ValidationError(_('"%(host)s" is not a valid host name. Use a name such as cdn.example.com '
                                 'or *.example.com, without https:// or a path.') % {'host': value})
     return ('*.' if wildcard else '') + bare
@@ -50,6 +57,8 @@ def normalise_host(value):
 def validate_hosts(values, required):
     if not isinstance(values, list):
         raise ValidationError(_('Enter one host per line.'))
+    if len(values) > MAX_HOSTS * 5:
+        raise ValidationError(_('List at most %(max)s hosts.') % {'max': MAX_HOSTS})
     hosts = []
     for value in values:
         host = normalise_host(value)
@@ -75,7 +84,7 @@ def host_allowed(host, patterns):
 def validate_src_url(url, hosts):
     message = _('Enter an https:// address on one of the allowed hosts.')
     if not isinstance(url, str) or not url or len(url) > MAX_URL_LENGTH or url != url.strip() \
-            or _CONTROL.search(url) or '\\' in url or ' ' in url:
+            or not url.isascii() or not _URL_CHARS.fullmatch(url):
         raise ValidationError(message)
     parts = urlsplit(url)
     try:
@@ -88,7 +97,7 @@ def validate_src_url(url, hosts):
         host = normalise_host(parts.hostname)
     except ValidationError:
         raise ValidationError(message)
-    if not host_allowed(host, hosts):
+    if host != parts.hostname or not host_allowed(host, hosts):
         raise ValidationError(message)
     return url
 
@@ -96,7 +105,11 @@ def validate_src_url(url, hosts):
 def validate_code(code):
     if not isinstance(code, str) or not code.strip():
         raise ValidationError(_('Enter the JavaScript to run.'))
-    if len(code.encode('utf-8')) > MAX_CODE_BYTES:
+    try:
+        encoded = code.encode('utf-8')
+    except UnicodeEncodeError:
+        raise ValidationError(_('The script contains characters that are not allowed.'))
+    if len(encoded) > MAX_CODE_BYTES:
         raise ValidationError(_('Scripts can be at most 20 KB.'))
     if '\x00' in code:
         raise ValidationError(_('The script contains characters that are not allowed.'))
@@ -107,13 +120,15 @@ def validate_code(code):
 
 
 def validate_name(value):
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 100 or _CONTROL.search(value):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 100 \
+            or _CONTROL.search(value) or _SURROGATE.search(value) or _BIDI_ZERO_WIDTH.search(value):
         raise ValidationError(_('Enter a name of up to 100 characters.'))
     return value.strip()
 
 
 def validate_banner_text(value):
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 500:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 500 \
+            or _BANNER_CONTROL.search(value) or _SURROGATE.search(value):
         raise ValidationError(_('Enter up to 500 characters.'))
     return value.strip()
 
@@ -124,7 +139,7 @@ def validate_privacy_url(value):
         raise ValidationError(message)
     if value == '':
         return value
-    if value != value.strip() or _CONTROL.search(value) or '\\' in value or ' ' in value \
+    if value != value.strip() or not value.isascii() or not _URL_CHARS.fullmatch(value) \
             or len(value) > MAX_URL_LENGTH:
         raise ValidationError(message)
     if value.startswith('/'):
