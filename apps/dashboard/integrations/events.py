@@ -7,6 +7,7 @@ import logging
 from decimal import Decimal, InvalidOperation
 
 from django.db import connection
+from django.utils.crypto import salted_hmac
 
 from apps.dashboard.integrations import zones
 
@@ -89,6 +90,11 @@ def begin_checkout(request):
     return _event('begin_checkout', basket.currency, value, items)
 
 
+def _transaction_id(order):
+    """Opaque per-store id: stable for the same order (so GA4 dedupe works), never exposes the order number."""
+    return salted_hmac('integrations-transaction-id', f'{connection.schema_name}:{order.number}').hexdigest()[:20]
+
+
 def purchase(request, order):
     # Only the session that placed the order may report it (Oscar sets checkout_order_id when it is placed);
     # a superuser or fallback lookup on the thank-you page must not leak another shopper's order.
@@ -101,7 +107,7 @@ def purchase(request, order):
     items = [{'item_id': line.upc or (str(line.product_id) if line.product_id else ''), 'item_name': line.title,
               'item_category': '', 'price': _money(line.unit_price_incl_tax), 'quantity': _quantity(line.quantity)}
              for line in order.lines.all()]
-    return _event('purchase', order.currency, order.total_incl_tax, items, transaction_id=order.number,
+    return _event('purchase', order.currency, order.total_incl_tax, items, transaction_id=_transaction_id(order),
                   tax=_money(order.total_incl_tax - order.total_excl_tax), shipping=_money(order.shipping_incl_tax))
 
 

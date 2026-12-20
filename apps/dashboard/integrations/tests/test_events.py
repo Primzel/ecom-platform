@@ -81,7 +81,8 @@ class EventTests(TenantTestCase):
         request.session['checkout_order_id'] = 7
         first = events.page_events(request, {'order': order}, zones.CHECKOUT)
         self.assertEqual([e['event'] for e in first], ['purchase'])
-        self.assertEqual(first[0]['ecommerce']['transaction_id'], 'ACME-TEST-100001')
+        self.assertEqual(first[0]['ecommerce']['transaction_id'], events._transaction_id(order))
+        self.assertNotIn('ACME-TEST-100001', json.dumps(first[0]))
         self.assertEqual(first[0]['ecommerce']['tax'], '4.98')
         self.assert_allowed_keys(first[0])
         self.assertEqual(events.page_events(request, {'order': order}, zones.CHECKOUT), [])
@@ -124,3 +125,18 @@ class EventTests(TenantTestCase):
             self.assertEqual(events.page_events(request, {'product': self.product}, zones.GENERAL), [])
         self.assertIn('error=RuntimeError', logs.output[0])
         self.assertNotIn('secret detail', logs.output[0])
+
+    def test_transaction_id_is_opaque_stable_and_per_store(self):
+        order = self.make_order()
+        order.number = '100042'  # shaped like a real number: 100000 + basket id 42
+        first = events._transaction_id(order)
+        self.assertEqual(first, events._transaction_id(order))
+        self.assertEqual(len(first), 20)
+        self.assertNotIn('100042', first)
+        request = self.request(reverse('checkout:thank-you'))
+        request.session['checkout_order_id'] = order.pk
+        event = events.purchase(request, order)
+        self.assertNotIn('100042', json.dumps(event))
+        self.assertEqual(event['ecommerce']['transaction_id'], first)
+        with mock.patch.object(events.connection, 'schema_name', 'acme-test-other'):
+            self.assertNotEqual(events._transaction_id(order), first)
