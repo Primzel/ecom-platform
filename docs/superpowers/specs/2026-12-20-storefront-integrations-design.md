@@ -33,15 +33,19 @@ It is added to `TENANT_APPS`, so its tables live in each store's schema. It foll
 
 | File | Responsibility |
 |---|---|
-| `catalog.py` | Registry of providers declared in code. Each provider declares: `key`, `label`, ID field(s) with a full-match regex, `consent_category`, CSP `script_hosts` / `connect_hosts` / `frame_hosts`, head and body templates, and an event adapter template. Staff cannot add providers. |
+| `catalog.py` | Registry of providers declared in code. Each provider declares: `key`, `label`, ID field(s) with a full-match regex, `consent_category`, CSP `script_sources` / `connect_sources` / `frame_sources`, and one `template` (an include rendered in the page head). Staff cannot add providers. |
 | `models.py` | Tables below. |
-| `services.py` | Writes: permission re-check, version lock, validation, audit line. Reads for rendering: `active_tags(zone)`. |
-| `forms.py`, `views.py`, `urls.py` | Dashboard pages. |
-| `zones.py` | `zone_for(request)` returns `general`, `checkout` or `payment` from an allow-list of URL names. |
+| `services.py` | Writes: permission re-check, version lock, validation, audit line. Reads for rendering: `active_tags(tenant, zone)`, which returns nothing for the public schema or an unknown zone and fails closed (returns nothing, logs a warning) when `tenant` is not the tenant of the current connection schema. |
+| `forms.py`, `views.py`, `apps.py` | Dashboard pages. URLs are declared in `IntegrationsConfig.get_urls`; `get_url_decorator` wraps each permission check so denials are audited. |
+| `validators.py`, `constants.py` | Validation rules and limits. |
+| `events.py` | Builds e-commerce events from the request, session and context. |
+| `report.py` | The `/csp-report/` endpoint. |
+| `signals.py` | Receivers (for example the add-to-cart queue). |
+| `zones.py` | `zone_for(request)` returns `general`, `checkout`, `payment` or `dashboard` from URL-name allow-lists and path prefixes. |
 | `csp.py`, `middleware.py` | Per-request nonce on `request.csp_nonce`; builds and sets the CSP header. |
-| `templatetags/integrations.py` | `{% integrations_head %}`, `{% integrations_body %}`, `{% consent_banner %}`, `{% ecommerce_event %}`. |
-| `static/integrations/consent.js` | First-party loader: reads consent cookie, activates gated scripts, updates Consent Mode. |
-| `templates/integrations/providers/*.html` | One head/body/events template per provider. |
+| `templatetags/integrations_tags.py` | `{% integrations_head %}` (Consent Mode defaults, catalog tags, head scripts) and `{% integrations_body %}` (body scripts, config and events as `json_script`, the consent banner, the loader script). |
+| `static/integrations/integrations.js` | First-party loader: consent banner, reads the consent cookie, activates gated scripts, updates Consent Mode, pushes e-commerce events. |
+| `templates/integrations/providers/*.html` | One template per provider. |
 
 The template tags are added to each theme's base template (`templates/oscar/base.html`, `templates/eggs/templates/oscar/egg-base.html`, `templates/localhost_db/templates/oscar/layout.html`) in the `extrahead` and end-of-body positions.
 
@@ -51,8 +55,8 @@ The template tags are added to each theme's base template (`templates/oscar/base
 |---|---|---|
 | `Integration` | `provider` (catalog key, unique), `config` (JSON; validated IDs only), `enabled`, `version`, `updated_at`, `updated_by` FK | One row per provider. `config` keys must be exactly the provider's declared fields. |
 | `CustomScript` | `name`, `placement` (`head` / `body_end`), `kind` (`inline` / `src`), `code` (text, inline only), `src_url` (src only), `allowed_hosts` (JSON list), `consent_category` (`necessary` / `analytics` / `marketing`), `enabled`, `display_order`, `version`, `updated_at`, `updated_by` FK | At most 20 per store. |
-| `ConsentSettings` | single row: `banner_enabled` (default true), `banner_text`, `privacy_url`, `consent_version` (int) | Bumping `consent_version` re-asks every shopper. |
-| `IntegrationEvent` | `action`, `object_type`, `object_id`, `actor` FK, `created_at`, `details` (JSON: changed field names, provider key, SHA-256 of code; **never the code itself**) | **Append-only.** `save()` refuses updates; no delete in services or admin. |
+| `ConsentSettings` | single row: `banner_enabled` (default true), `banner_text`, `privacy_url`, `consent_version` (int), `version`, `updated_at`, `updated_by` FK | Bumping `consent_version` re-asks every shopper. |
+| `IntegrationEvent` | `action`, `object_type`, `object_id`, `actor_user_id` (plain integer, so the record survives user deletion), `created_at`, `details` (JSON: changed field names, provider key, SHA-256 of code; **never the code itself**) | **Append-only.** `save()` refuses updates; no delete in services or admin. |
 
 Permissions are declared on `Integration.Meta.permissions`: `manage_integrations`, `manage_custom_scripts`.
 
@@ -67,35 +71,41 @@ The `Legacy` tier gets both on. A disabled dashboard page shows the existing upg
 
 ## Storefront
 
+### Catalog
+
+- GTM waits for **marketing** consent, because it can load advertising tags.
+- `noscript` fallbacks are not rendered.
+- In enforce mode, tags that GTM itself loads need their hosts in the CSP; that is a follow-up.
+
 ### Zones
 
 | Zone | Pages | Catalog tags | Custom scripts |
 |---|---|---|---|
 | `general` | Catalogue, search, basket, CMS pages, home | yes | yes |
-| `checkout` | Checkout shipping/preview/thank-you, customer account, login, registration, password reset | yes | **no** |
-| `payment` | Payment method, payment details, order preview, and `/ipn/` gateway callbacks | **no** | **no** |
+| `checkout` | Checkout index, shipping address, shipping method, thank-you and saved-address pages; customer account, login and any other page not listed | yes | **no** |
+| `payment` | Payment method, payment details, order preview, `/ipn/` gateway callbacks, and the sensitive pages below | **no** | **no** |
 | `dashboard` | Dashboard and admin pages | nothing renders | nothing renders; no CSP header |
 
 Zones are assigned by an allow-list of URL names. A URL name not in the list is treated as `checkout` (restrictive default), with these exceptions:
 
-- **Sensitive pages render no third-party scripts** (they use the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, and profile delete.
+- **Sensitive pages render no third-party scripts** (they are in the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, and profile delete.
 - Any `checkout:*` page that is not explicitly listed is treated as a payment page.
 - An unknown zone gets the payment CSP. A template cannot claim the `dashboard` zone; a claim is treated as `payment`.
 
- Supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-page scripts) and 11.6.1 (change detection) by keeping payment pages free of third-party code.
+This supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-page scripts) and 11.6.1 (change detection) by keeping payment pages free of third-party code.
 
 ### Rendering
 
-1. `active_tags(zone)` loads enabled rows for the current tenant (`connection.tenant`), filters by entitlement and zone, and re-validates each row, including placement, consent category and privacy URL. A row that fails validation (or whose provider is no longer in the catalog) is skipped and logged with its ID only; the page never fails.
+1. `active_tags(tenant, zone)` loads enabled rows for the current tenant (`connection.tenant`), filters by entitlement and zone, and re-validates each row, including placement, consent category and privacy URL. A row that fails validation (or whose provider is no longer in the catalog) is skipped and logged with its ID only; the page never fails.
 2. Catalog tags render from provider templates; the only store-controlled value is the validated ID, passed through Django auto-escaping and `json_script` where it goes into JS.
 3. Custom scripts render as `<script nonce="…">` (inline, code as stored) or `<script nonce="…" src="…">`.
-4. Tags whose consent category is not `necessary` and not yet consented render as `type="text/plain" data-consent="<category>"`; `consent.js` swaps them in after consent.
-5. Results are cached per tenant under `integrations:v1:<schema_name>` for 5 minutes and cleared on any write in services, and again on commit. The key comes only from `connection.tenant`.
+4. Tags whose consent category is not `necessary` and not yet consented render as `type="text/plain" data-consent="<category>"`; `integrations.js` swaps them in after consent.
+5. Results are cached per tenant under `integrations:v1:<schema_name>` for 5 minutes and cleared on any write in services, and again on commit. The key comes only from the connection's schema name.
 
 ### Content-Security-Policy
 
 - Middleware sets a 128-bit nonce per request (Python `secrets`).
-- Directives: `script-src 'self' 'nonce-…' <hosts>`, `connect-src`, `frame-src`, `object-src 'none'`, `base-uri 'self'` and `report-uri`. The hosts come from enabled providers and from custom scripts' `allowed_hosts` (in the `general` zone only). There is **no `img-src`**, because store media and CDN hosts vary. Payment pages allow only the sources in `INTEGRATIONS_CSP_PAYMENT_SOURCES`.
+- Directives: `script-src 'self' 'nonce-…' <hosts>`, `connect-src`, `frame-src`, `object-src 'none'`, `base-uri 'self'` and `report-uri`. The hosts come from enabled providers and from custom scripts' `allowed_hosts` (in the `general` zone only). There is **no `img-src`**, because store media and CDN hosts vary. Payment pages allow `'self'`, the nonce, `INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES` and `INTEGRATIONS_CSP_PAYMENT_SOURCES`, and nothing from integrations.
 - Rollout: setting `INTEGRATIONS_CSP_MODE` = `report-only` (default) or `enforce`. Enforce is turned on after existing theme inline scripts get nonces.
 - Report endpoint `/csp-report/`:
   - Logs only the URL name and the blocked `scheme://host`; never query strings, cookies or bodies.
@@ -104,8 +114,8 @@ Zones are assigned by an allow-list of URL names. A URL name not in the list is 
 
 ### Consent
 
-- `{% consent_banner %}` renders when `banner_enabled` and the shopper has no valid consent cookie. Choices: Accept all, Reject all, Customise (`analytics`, `marketing`).
-- Cookie `store_consent`: JSON `{v: consent_version, a: bool, m: bool}`, `SameSite=Lax`, `Secure`, 180 days, first-party.
+- The consent banner (rendered by `{% integrations_body %}`) shows when `banner_enabled` and the shopper has no valid consent cookie. Choices: Accept all, Reject all, Customise (`analytics`, `marketing`).
+- Cookie `store_consent`: JSON `{v: consent_version, a: bool, m: bool}`, `SameSite=Lax`, `Secure` on HTTPS, 180 days, first-party.
 - A "Cookie settings" button lets a shopper change their choice. Changing an earlier choice reloads the page.
 - GA4/GTM get Consent Mode v2 defaults (`ad_storage`, `analytics_storage`, `ad_user_data`, `ad_personalization` all `denied`), then `gtag('consent','update', …)` after a choice.
 - If `banner_enabled` is false, the store states it handles consent elsewhere; tags load as `necessary`. The dashboard shows a warning when it is turned off.
@@ -116,17 +126,17 @@ Zones are assigned by an allow-list of URL names. A URL name not in the list is 
 |---|---|---|
 | `view_item` | Product detail context | item id (UPC or product id), name, category, price, currency |
 | `add_to_cart` | Oscar `basket_addition` signal → one-time session queue → next page | item fields + quantity |
-| `begin_checkout` | First checkout page | items, value, currency |
+| `begin_checkout` | Shipping-address page, once per basket; baskets that need no shipping skip it | items, value, currency |
 | `purchase` | Thank-you page, once per order, and only when `session['checkout_order_id']` matches the order | `transaction_id`, value, tax, shipping, currency, items |
 
 - `transaction_id` is an opaque per-store keyed hash (`salted_hmac`), never the order number, so third parties learn neither order volume nor internal IDs.
 - Failures while building an event never break a page.
 - No email, name, address, phone, customer ID or IP in any payload. A test enforces an allow-list of keys.
-- `{% ecommerce_event %}` emits a `json_script` block and a nonced `dataLayer.push`. Each enabled provider's adapter maps events (GA4 `gtag('event')`, Meta `fbq('track')`, TikTok `ttq.track`); GTM reads `dataLayer` directly; Hotjar and Clarity get page views only.
+- `{% integrations_body %}` emits the events as a `json_script` block, and the nonced `integrations.js` pushes them to `dataLayer`. Each enabled provider's adapter maps events (GA4 `gtag('event')`, Meta `fbq('track')`, TikTok `ttq.track`); GTM reads `dataLayer` directly; Hotjar and Clarity get page views only.
 
 ## Dashboard
 
-Form help text is plain text. Every denial is audited: permission, entitlement, URL-layer and middleware-layer denials, through the URL-decorator wrapper and the `subscriptions.signals.feature_blocked` signal.
+Form help text is plain text. Every denial for an authenticated user is audited (permission, entitlement, URL-layer and middleware-layer denials); anonymous users are redirected to sign in. Audit goes through the URL-decorator wrapper and the `subscriptions.signals.feature_blocked` signal.
 
 Under **Settings → Integrations** (new menu entries, locked by entitlement as in the tiers feature):
 
@@ -155,7 +165,7 @@ Views check permissions (allow-list; default deny) and services check again with
 | Case | Result |
 |---|---|
 | Version mismatch on save | Conflict message: "Changed by someone else. Reload to see their version." |
-| Missing permission | 403; audited as `denied`. Every denial is audited (permission, entitlement, URL-layer and middleware-layer). |
+| Missing permission | 403 for an authenticated user, audited as `denied`; anonymous users are redirected to sign in. Every denial for an authenticated user is audited (permission, entitlement, URL-layer and middleware-layer); anonymous users are redirected to sign in. |
 | Entitlement off | Upgrade page in the dashboard; nothing rendered on the storefront. |
 | Validation failure | Field errors on the form; nothing saved. |
 | Invalid row at render time | Row skipped; warning logged with row ID and tenant schema, no content. |
@@ -180,17 +190,12 @@ Third-party tags send shopper browsing data to the providers the store chose. Fo
 - Server-side tracking (GA4 Measurement Protocol, Meta Conversions API).
 - Platform-admin approval of custom scripts.
 - Subresource Integrity on `src` scripts (vendor scripts change without notice).
-- `noscript` fallbacks for catalog tags (not rendered).
-- CSP hosts for tags that GTM itself loads: in enforce mode these need their hosts in the CSP; a follow-up.
 - Third-party consent platforms (CMPs) as catalog entries; a store can add one as a custom script.
-
-## Catalog notes
-
-GTM waits for **marketing** consent, because it can load advertising tags.
 
 ## Open questions
 
 - Whether to trust `X-Forwarded-For` behind nginx for the per-client CSP report rate limit (today it is effectively per proxy), and the cache is LocMem, so rate buckets are per process.
 - Whether session-replay (Hotjar, Clarity) and advanced-matching providers (Meta, TikTok automatic matching) should be limited to the `general` zone, because they run on checkout-zone pages that have form input.
-- There is no SRI on custom `src` scripts.
+- The entitlement cache in `apps/subscriptions/signals.py` is cleared inside the transaction rather than on commit, so turning a feature off can fail open for up to 300 s, and a rolled-back change can stay cached. This is pre-existing and will be a separate follow-up.
+- The pre-existing `HeadersLoggingMiddleware` logs request headers, including `HTTP_COOKIE`, when `DEBUG` is on.
 - The CSP has no `default-src`, `img-src` or `form-action`.
