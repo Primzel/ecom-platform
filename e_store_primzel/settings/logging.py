@@ -67,6 +67,12 @@ LOGGING = {
             'level': 'INFO',
             'propagate': False,
         },
+        # CSP violation reports and skipped integration rows (ids only, no content).
+        'primzel.integrations': {
+            'handlers': ['console', 'logstash'],
+            'level': 'INFO',
+            'propagate': False,
+        },
         'template_loader': {
             'handlers': ['console','logstash'],
             'level': os.getenv('DJANGO_LOG_LEVEL', 'INFO'),

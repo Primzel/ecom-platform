@@ -3,6 +3,7 @@ from django.conf import settings
 MIDDLEWARE = [
     'middlewares.multitenancy.TenantTemplatesMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'apps.dashboard.integrations.middleware.IntegrationsCspMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',

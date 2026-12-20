@@ -1,9 +1,14 @@
 from django.db.models.signals import post_delete, post_save
-from django.dispatch import receiver
+from django.dispatch import Signal, receiver
 
 from apps.subscriptions import resolver
 from apps.subscriptions.models import (Entitlement, TenantEntitlementOverride, TenantSubscription, Tier,
                                        TierEntitlement)
+
+
+# Sent by TierMiddleware when it blocks a gated dashboard or admin path: kwargs `request` and `feature` (entitlement
+# key). Other apps may listen to audit it; receivers must not raise.
+feature_blocked = Signal()
 
 
 @receiver([post_save, post_delete], sender=Tier, dispatch_uid='subs_tier_changed')

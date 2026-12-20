@@ -1,0 +1,10 @@
+{% if show %}
+<script nonce="{{ nonce }}">
+window.dataLayer = window.dataLayer || [];
+window.gtag = window.gtag || function () { window.dataLayer.push(arguments); };
+{% if gated %}gtag('consent', 'default', {ad_storage: 'denied', analytics_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', wait_for_update: 500});
+{% else %}gtag('consent', 'default', {ad_storage: 'granted', analytics_storage: 'granted', ad_user_data: 'granted', ad_personalization: 'granted'});
+{% endif %}</script>
+{% for provider in providers %}{% include provider.template with config=provider.config category=provider.category %}{% endfor %}
+{% for script in scripts %}{% include "integrations/storefront/custom_script.html" %}{% endfor %}
+{% endif %}

@@ -1,0 +1,3 @@
+{% if script.kind == 'src' %}<script nonce="{{ nonce }}" src="{{ script.src_url }}" data-custom-script="{{ script.id }}"{% if gated and script.consent_category != 'necessary' %} type="text/plain" data-consent="{{ script.consent_category }}"{% endif %}></script>
+{% else %}<script nonce="{{ nonce }}" data-custom-script="{{ script.id }}"{% if gated and script.consent_category != 'necessary' %} type="text/plain" data-consent="{{ script.consent_category }}"{% endif %}>{{ script.code|safe }}</script>
+{% endif %}
