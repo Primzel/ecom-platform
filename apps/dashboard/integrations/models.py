@@ -60,6 +60,18 @@ class ConsentSettings(models.Model):
         return cls.objects.filter(pk=1).first() or cls()
 
 
+class IntegrationsState(models.Model):
+    """At most one row (pk=1). `generation` goes up on every services write, in the write's own transaction.
+
+    Each server process caches the storefront config with the generation it was built from and reuses it only
+    while the generation is unchanged, so a write handled by one worker makes every other worker's copy stale.
+    """
+    generation = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(pk=1), name='integrations_state_singleton')]
+
+
 class AppendOnlyError(Exception):
     pass
 

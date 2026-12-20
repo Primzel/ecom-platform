@@ -100,7 +100,7 @@ This supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-pag
 2. Catalog tags render from provider templates; the only store-controlled value is the validated ID, passed through Django auto-escaping and `json_script` where it goes into JS.
 3. Custom scripts render as `<script nonce="…">` (inline, code as stored) or `<script nonce="…" src="…">`.
 4. Tags whose consent category is not `necessary` and not yet consented render as `type="text/plain" data-consent="<category>"`; `integrations.js` swaps them in after consent.
-5. Results are cached per tenant under `integrations:v1:<schema_name>` for 5 minutes and cleared on any write in services, and again on commit. The key comes only from the connection's schema name.
+5. Results are cached per tenant under `integrations:v1:<schema_name>` for 5 minutes. The cache is per process (LocMem, several gunicorn workers), so each entry stores the store's **generation**: a counter in the singleton `IntegrationsState` row (pk=1) that every services write raises by one (`F('generation') + 1`) inside its own transaction. Every read costs one primary-key query for the generation, and a cached entry is used only while its generation is still current, so a write handled by one worker makes every worker's copy stale at once. A rolled-back write leaves the generation unchanged. The writing worker also drops its own entry immediately and again on commit; that frees the entry early but is not needed for correctness. The key comes only from the connection's schema name.
 
 ### Content-Security-Policy
 

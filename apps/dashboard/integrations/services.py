@@ -11,6 +11,7 @@ from types import MappingProxyType
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.db.models import F
 from django.utils.translation import gettext as _, gettext_lazy
 from django_tenants.utils import get_public_schema_name
 
@@ -19,7 +20,8 @@ from apps.dashboard.integrations import catalog, validators, zones
 from apps.dashboard.integrations.constants import (CONSENT_CATEGORIES, FEATURE_CATALOG, FEATURE_SCRIPTS, KIND_INLINE,
                                                    KIND_SRC, KINDS, MAX_SCRIPTS, PERM_INTEGRATIONS, PERM_SCRIPTS,
                                                    PLACEMENTS)
-from apps.dashboard.integrations.models import ConsentSettings, CustomScript, Integration, IntegrationEvent
+from apps.dashboard.integrations.models import (ConsentSettings, CustomScript, Integration, IntegrationEvent,
+                                                IntegrationsState)
 from apps.subscriptions.guards import FeatureDisabled, require_feature
 from apps.subscriptions.resolver import has_feature
 
@@ -96,12 +98,24 @@ def cache_key():
     return 'integrations:v1:{}'.format(connection.schema_name)
 
 
+def _bump_generation():
+    """Mark every worker's cached config stale. Call inside the write's transaction, so a rolled-back write
+    leaves the generation (and so every cache entry) as it was."""
+    IntegrationsState.objects.update_or_create(pk=1, defaults={'generation': F('generation') + 1},
+                                               create_defaults={'generation': 1})
+
+
+def _generation():
+    return IntegrationsState.objects.filter(pk=1).values_list('generation', flat=True).first() or 0
+
+
 def _invalidate():
     cache.delete(cache_key())
 
 
 def _invalidate_after_commit():
-    """Clear now, and again on commit: covers an outer transaction and a reader that refilled in between."""
+    """Drop this worker's own entry now and again on commit. Not needed for correctness (the generation is), but
+    it frees the entry at once and covers a read in this process between the write and the commit."""
     _invalidate()
     transaction.on_commit(_invalidate)
 
@@ -137,6 +151,7 @@ def save_integration(provider_key, data, version, user):
             obj.enabled, obj.config, obj.updated_by = enabled, config, user
             obj.version += 1
             obj.save()
+            _bump_generation()
             _record('integration_saved', user, 'integration', provider.key, fields=fields)
     except IntegrityError:  # two first saves at once
         raise StaleError()
@@ -205,6 +220,7 @@ def create_script(data, user, acknowledged):
             raise ActionError(_('A store can have at most %(max)s custom scripts.') % {'max': MAX_SCRIPTS})
         script = CustomScript(updated_by=user, version=1, **cleaned)
         script.save()
+        _bump_generation()
         _record('script_created', user, 'script', script.pk, fields=sorted(cleaned),
                 content_sha256=_sha256(script.code or script.src_url))
     _invalidate_after_commit()
@@ -222,6 +238,7 @@ def update_script(script_id, version, data, user, acknowledged):
         script.updated_by = user
         script.version += 1
         script.save()
+        _bump_generation()
         _record('script_updated', user, 'script', script.pk, fields=fields,
                 content_sha256=_sha256(script.code or script.src_url))
     _invalidate_after_commit()
@@ -236,6 +253,7 @@ def delete_script(script_id, version, user):
         _check_version(script, version)
         digest = _sha256(script.code or script.src_url)
         script.delete()
+        _bump_generation()
         _record('script_deleted', user, 'script', script_id, content_sha256=digest)
     _invalidate_after_commit()
 
@@ -268,6 +286,7 @@ def save_consent(data, version, user):
             obj.updated_by = user
             obj.version += 1
             obj.save()
+            _bump_generation()
             _record('consent_saved', user, 'consent', 1, fields=fields)
     except IntegrityError:
         raise StaleError()
@@ -291,19 +310,26 @@ def _consent_dict(consent):
 
 
 def stored_config():
-    """Enabled rows for this store, cached per schema. Not yet filtered by entitlement or zone."""
+    """Enabled rows for this store, cached per schema. Not yet filtered by entitlement or zone.
+
+    The cache is per process, so an entry is used only while the store's generation (one primary-key read per
+    call) still equals the one it was built from. The generation is read before the rows, so an entry is never
+    older than its generation.
+    """
     key = cache_key()
-    value = cache.get(key)
-    if value is None:
-        value = {
-            'integrations': [{'id': row.pk, 'provider': row.provider, 'config': row.config}
-                             for row in Integration.objects.filter(enabled=True).order_by('provider')],
-            'scripts': [{'id': s.pk, 'placement': s.placement, 'kind': s.kind, 'code': s.code, 'src_url': s.src_url,
-                         'allowed_hosts': s.allowed_hosts, 'consent_category': s.consent_category}
-                        for s in CustomScript.objects.filter(enabled=True).order_by('display_order', 'pk')],
-            'consent': _consent_dict(ConsentSettings.current()),
-        }
-        cache.set(key, value, CACHE_SECONDS)
+    generation = _generation()
+    cached = cache.get(key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == generation:
+        return cached[1]
+    value = {
+        'integrations': [{'id': row.pk, 'provider': row.provider, 'config': row.config}
+                         for row in Integration.objects.filter(enabled=True).order_by('provider')],
+        'scripts': [{'id': s.pk, 'placement': s.placement, 'kind': s.kind, 'code': s.code, 'src_url': s.src_url,
+                     'allowed_hosts': s.allowed_hosts, 'consent_category': s.consent_category}
+                    for s in CustomScript.objects.filter(enabled=True).order_by('display_order', 'pk')],
+        'consent': _consent_dict(ConsentSettings.current()),
+    }
+    cache.set(key, (generation, value), CACHE_SECONDS)
     return value
 
 
