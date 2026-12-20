@@ -1,0 +1,8 @@
+.integrations-consent { position: fixed; left: 1rem; right: 1rem; bottom: 1rem; z-index: 1080; max-width: 40rem;
+  margin: 0 auto; padding: 1rem; background: #fff; color: #222; border: 1px solid #ccc; border-radius: .5rem;
+  box-shadow: 0 .5rem 1.5rem rgba(0, 0, 0, .15); font-size: .9rem; }
+.integrations-consent[hidden], .integrations-consent [hidden], .integrations-consent-reopen[hidden] { display: none; }
+.integrations-consent label { margin-right: 1rem; }
+.integrations-consent button { margin: .5rem .5rem 0 0; }
+.integrations-consent-reopen { position: fixed; left: .5rem; bottom: .5rem; z-index: 1070; font-size: .75rem;
+  background: #fff; color: #222; border: 1px solid #ccc; border-radius: .25rem; padding: .25rem .5rem; }

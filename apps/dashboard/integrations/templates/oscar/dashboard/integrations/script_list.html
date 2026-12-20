@@ -1,0 +1,24 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Custom scripts" %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% trans "Custom scripts" %}{% endblock %}
+{% block dashboard_content %}
+  <div class="alert alert-warning">{% trans "Custom scripts run in every shopper's browser on catalogue, basket and content pages. They never run on checkout, account or payment pages." %}</div>
+  <p><a class="btn btn-primary" href="{% url 'dashboard:integrations:script-create' %}">{% trans "Add script" %}</a></p>
+  <table class="table table-striped table-bordered">
+    <thead><tr><th>{% trans "Name" %}</th><th>{% trans "Type" %}</th><th>{% trans "Where" %}</th><th>{% trans "Cookie category" %}</th><th>{% trans "Enabled" %}</th><th>{% trans "Last saved" %}</th><th></th></tr></thead>
+    <tbody>
+      {% for script in scripts %}
+        <tr>
+          <td>{{ script.name }}</td><td>{{ script.get_kind_display }}</td><td>{{ script.get_placement_display }}</td>
+          <td>{{ script.get_consent_category_display }}</td><td>{{ script.enabled|yesno }}</td>
+          <td>{{ script.updated_at }}{% if script.updated_by %} · {{ script.updated_by.get_username }}{% endif %}</td>
+          <td><a href="{% url 'dashboard:integrations:script-update' script.pk %}">{% trans "Edit" %}</a> ·
+              <a href="{% url 'dashboard:integrations:script-delete' script.pk %}">{% trans "Delete" %}</a></td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="7">{% trans "No custom scripts yet." %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}

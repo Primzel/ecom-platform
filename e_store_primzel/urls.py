@@ -20,6 +20,7 @@ from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.urls import include, path  # > Django-2.0
 from django.views.decorators.csrf import csrf_exempt
 
+from apps.dashboard.integrations.report import csp_report
 from primzel.payment_gateways.views import IPNActionView
 
 urlpatterns = [
@@ -31,6 +32,8 @@ urlpatterns = [
 
     # url(r'^admin/', admin.site.urls),
     path('admin/', admin.site.urls),  # > Django-2.0
+
+    path('csp-report/', csp_report, name='csp-report'),
 
     # url(r'^', include(apps.get_app_config('oscar').urls[0])),
     path('', include(apps.get_app_config('oscar').urls[0])),  # > Django-2.0

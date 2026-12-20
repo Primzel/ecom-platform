@@ -2,6 +2,7 @@
 {% load currency_filters %}
 {% load static %}
 {% load image_tags %}
+{% load integrations_tags %}
 <html lang="{{ LANGUAGE_CODE|default:"en-gb" }}" class="{% block html_class %}no-js{% endblock %}">
 
 <!-- Mirrored from demo.createx.studio/cartzilla/home-fashion-store-v1.html by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 25 May 2020 09:13:27 GMT -->
@@ -48,10 +49,7 @@
 
     {% block extrahead %}{% endblock %}
 
-    {% block tracking %}
-    {# Default to using Google analytics #}
-    {% include "oscar/partials/google_analytics.html" %}
-    {% endblock %}
+    {% block tracking %}{% integrations_head %}{% endblock %}
 
 </head>
 <!-- Body-->
@@ -224,6 +222,7 @@
 <script src='{% static "oscar/js/vendor.min.js" %}'></script>
 <script src='{% static "oscar/js/theme.min.js" %}'></script>
 <script src='{% static "oscar/js/src/basket.js" %}'></script>
+{% integrations_body %}
 </body>
 
 <!-- Mirrored from demo.createx.studio/cartzilla/home-fashion-store-v1.html by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 25 May 2020 09:16:03 GMT -->
