@@ -28,3 +28,4 @@ django_compressor  # Latest version, no specific version required.
 django-ses==3.5.2  # Updated to a newer version.
 django-colorfield  # Latest version, no specific version required.
 gunicorn
+cryptography>=44,<47  # Encryption at rest for payment gateway secrets (MultiFernet).

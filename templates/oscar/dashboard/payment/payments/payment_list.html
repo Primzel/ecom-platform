@@ -1,0 +1,46 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n %}
+
+{% block title %}{% trans "Payments" %} | {{ block.super }}{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Payments" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Payments" %}{% endblock %}
+
+{% block dashboard_content %}
+    <form method="get" class="card card-body mb-3">
+        <div class="form-row">
+            {% for field in filter_form %}
+                <div class="col-md-3">
+                    {{ field.label_tag }} {{ field }}
+                    {% for error in field.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                </div>
+            {% endfor %}
+        </div>
+        <div class="mt-2">
+            <button type="submit" class="btn btn-primary">{% trans "Filter" %}</button>
+            <a href="{% url 'dashboard:dashboard_payment:payment-list' %}" class="btn btn-secondary">{% trans "Reset" %}</a>
+        </div>
+    </form>
+
+    {% include 'oscar/dashboard/payment/payments/payment_rows.html' with payments=payments %}
+
+    {% if is_paginated %}
+        <nav aria-label="{% trans 'Pages' %}"><ul class="pagination">
+            {% if page_obj.has_previous %}
+                <li class="page-item"><a class="page-link" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}page={{ page_obj.previous_page_number }}">{% trans "Previous" %}</a></li>
+            {% endif %}
+            <li class="page-item disabled"><span class="page-link">{{ page_obj.number }} / {{ paginator.num_pages }}</span></li>
+            {% if page_obj.has_next %}
+                <li class="page-item"><a class="page-link" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}page={{ page_obj.next_page_number }}">{% trans "Next" %}</a></li>
+            {% endif %}
+        </ul></nav>
+    {% endif %}
+{% endblock %}

@@ -60,6 +60,12 @@ Parameters:
     Default: ''
     Description: 'Secrets Manager ARN with username/password keys. Leave empty to use DBUser/DBPassword instead.'
 
+  PaymentSecretKeysArn:
+    Type: String
+    Description: 'Secrets Manager ARN (primzel/<env>/payment-secret-keys) holding PAYMENT_SECRET_KEYS as a plain-string secret. Required: the app cannot start without it.'
+    AllowedPattern: 'arn:aws[a-z-]*:secretsmanager:.+:secret:primzel/.+'
+    ConstraintDescription: 'Must be a Secrets Manager ARN under primzel/<env>/'
+
   DBUser:
     Type: String
     Default: ''
@@ -163,6 +169,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: PAYMENT_SECRET_KEYS
+              ValueFrom: !Ref PaymentSecretKeysArn
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -261,6 +269,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: PAYMENT_SECRET_KEYS
+              ValueFrom: !Ref PaymentSecretKeysArn
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -346,6 +356,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: PAYMENT_SECRET_KEYS
+              ValueFrom: !Ref PaymentSecretKeysArn
           LogConfiguration:
             LogDriver: awslogs
             Options:

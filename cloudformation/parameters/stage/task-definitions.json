@@ -10,5 +10,6 @@
   "CeleryBeatMemory":          "512",
   "S3BucketName":              "primzel-stage-media",
   "DBUser":                    "primzel_stage",
-  "DBPassword":                ""
+  "DBPassword":                "",
+  "PaymentSecretKeysArn":      ""
 }

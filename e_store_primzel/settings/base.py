@@ -122,31 +122,19 @@ OSCAR_DASHBOARD_NAVIGATION += [
     },
     {
         'label': _('Payment'),
-        'icon': 'glyphicon-usd',
+        'icon': 'fas fa-credit-card',
         'children': [
             {
-                'label': _('Bankcards'),
-                'url_name': 'dashboard:dashboard_payment:bankcards-list',
+                'label': _('Overview'),
+                'url_name': 'dashboard:dashboard_payment:overview',
+            },
+            {
+                'label': _('Payments'),
+                'url_name': 'dashboard:dashboard_payment:payment-list',
             },
             {
                 'label': _('Payment methods'),
-                'url_name': 'dashboard:dashboard_payment:payment_methods-list',
-            },
-            {
-                'label': _('Source Types'),
-                'url_name': 'dashboard:dashboard_payment:source_types-list',
-            },
-            {
-                'label': _('Sources'),
-                'url_name': 'dashboard:dashboard_payment:sources-list',
-            },
-            {
-                'label': _('Transactions'),
-                'url_name': 'dashboard:dashboard_payment:transactions-list',
-            },
-            {
-                'label': _('Available payment gateways'),
-                'url_name': 'dashboard:dashboard_payment:payment_gateways-list',
+                'url_name': 'dashboard:dashboard_payment:payment-method-list',
             },
         ]
     },
