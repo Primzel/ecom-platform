@@ -132,6 +132,9 @@ def save_integration(provider_key, data, version, user):
     provider = catalog.get(provider_key)
     if provider is None:
         raise Integration.DoesNotExist
+    if provider.custom_code:  # e.g. GTM: its container runs arbitrary JavaScript, so it is treated as custom code
+        require(user, PERM_SCRIPTS)
+        _require_feature(user, FEATURE_SCRIPTS)
     enabled = bool(data.get('enabled'))
     submitted = data.get('config') if isinstance(data.get('config'), dict) else {}
     raw = {field.name: submitted.get(field.name, '') for field in provider.fields}
@@ -371,8 +374,11 @@ def active_tags(tenant, zone):
     data = stored_config()
     integrations, scripts = [], []
     if has_feature(tenant, FEATURE_CATALOG):
+        scripts_on = has_feature(tenant, FEATURE_SCRIPTS)
         for row in data['integrations']:
             provider = catalog.get(row['provider'])
+            if provider is not None and (not provider.allowed_in(zone) or (provider.custom_code and not scripts_on)):
+                continue
             try:
                 if provider is None:
                     raise ValidationError('unknown provider')

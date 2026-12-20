@@ -5,6 +5,11 @@ from dataclasses import dataclass
 from django.utils.translation import gettext_lazy as _
 
 from apps.dashboard.integrations.constants import ANALYTICS, MARKETING
+from apps.dashboard.integrations.zones import CHECKOUT, GENERAL
+
+# Zones a provider may render in. Payment and dashboard pages never get any provider.
+GENERAL_ONLY = frozenset({GENERAL})
+GENERAL_AND_CHECKOUT = frozenset({GENERAL, CHECKOUT})
 
 
 @dataclass(frozen=True)
@@ -25,6 +30,15 @@ class Provider:
     connect_sources: tuple
     frame_sources: tuple
     template: str
+    # Where it may render: services.active_tags and csp.build_policy both filter on this, so the CSP header always
+    # lists exactly the providers that rendered.
+    zones: frozenset = GENERAL_AND_CHECKOUT
+    # True when whoever controls the provider's account can run arbitrary JavaScript on the store (GTM): it then
+    # needs the custom scripts permission and entitlement, like a custom script.
+    custom_code: bool = False
+
+    def allowed_in(self, zone):
+        return zone in self.zones
 
 
 def _field(name, label, pattern, help_text):
@@ -40,14 +54,15 @@ _PROVIDERS = [
              ('https://*.google-analytics.com', 'https://*.analytics.google.com', 'https://www.googletagmanager.com'),
              (),
              'integrations/providers/ga4.html'),
-    # GTM can load any tag, including advertising ones, so it waits for marketing consent.
+    # GTM can load any tag, including advertising ones, so it waits for marketing consent. Whoever controls the
+    # container can run any JavaScript: it is custom code (scripts permission and entitlement, general pages only).
     Provider('gtm', _('Google Tag Manager'),
              (_field('container_id', _('Container ID'), r'GTM-[A-Z0-9]{4,10}', _('For example GTM-AB12CD3.')),),
              MARKETING,
              ('https://www.googletagmanager.com',),
              ('https://*.google-analytics.com', 'https://*.analytics.google.com', 'https://www.googletagmanager.com'),
              ('https://www.googletagmanager.com',),
-             'integrations/providers/gtm.html'),
+             'integrations/providers/gtm.html', zones=GENERAL_ONLY, custom_code=True),
     Provider('meta_pixel', _('Meta Pixel'),
              (_field('pixel_id', _('Pixel ID'), r'[0-9]{10,20}', _('The numeric ID from Events Manager.')),),
              MARKETING,

@@ -34,6 +34,8 @@ def build_policy(nonce, zone, tags):
         script, connect, frame = script + payment, connect + payment, frame + payment
     else:
         for provider, _config in tags.integrations:
+            if not provider.allowed_in(zone):  # same rule as services.active_tags
+                continue
             script += provider.script_sources
             connect += provider.connect_sources
             frame += provider.frame_sources

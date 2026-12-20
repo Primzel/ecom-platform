@@ -2,6 +2,7 @@
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
+from django.db import connection
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.translation import gettext as _
@@ -10,9 +11,11 @@ from django.views.generic import ListView
 
 from apps.dashboard.ajax import ActionError, InvalidData
 from apps.dashboard.integrations import catalog, services
-from apps.dashboard.integrations.constants import PERM_INTEGRATIONS, PERM_SCRIPTS
+from apps.dashboard.integrations.constants import FEATURE_CATALOG, FEATURE_SCRIPTS, PERM_INTEGRATIONS, PERM_SCRIPTS
 from apps.dashboard.integrations.forms import ConsentForm, CustomScriptForm, IntegrationForm
 from apps.dashboard.integrations.models import ConsentSettings, CustomScript, Integration, IntegrationEvent
+from apps.subscriptions.guards import FeatureDisabled
+from apps.subscriptions.resolver import has_feature
 
 NS = 'dashboard:integrations:'
 T = 'oscar/dashboard/integrations/'
@@ -30,6 +33,25 @@ class PermissionMixin:
                 services.record_denial(user, 'permission', permission=request.resolver_match.url_name)
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
+
+
+def _may_edit(user, provider):
+    """Custom-code providers (GTM) also need the custom scripts permission and entitlement."""
+    if not provider.custom_code:
+        return True
+    return user.has_perm(PERM_SCRIPTS) and has_feature(connection.tenant, FEATURE_SCRIPTS)
+
+
+def _check_custom_code(request, provider):
+    """View-layer check for custom-code providers; services check again. Each denial is audited once."""
+    if not provider.custom_code:
+        return
+    if not request.user.has_perm(PERM_SCRIPTS):
+        services.record_denial(request.user, 'permission', permission=PERM_SCRIPTS)
+        raise PermissionDenied
+    if not has_feature(connection.tenant, FEATURE_SCRIPTS):
+        services.record_denial(request.user, 'feature', feature=FEATURE_SCRIPTS)
+        raise FeatureDisabled(FEATURE_SCRIPTS)
 
 
 def _apply_errors(form, errors):
@@ -54,7 +76,8 @@ class IntegrationListView(PermissionMixin, View):
                 form = bound
             else:
                 form = IntegrationForm(provider, initial=IntegrationForm.initial_for(provider, row))
-            cards.append({'provider': provider, 'form': form, 'row': row})
+            cards.append({'provider': provider, 'form': form, 'row': row,
+                          'editable': _may_edit(request.user, provider)})
         return render(request, T + 'integration_list.html', {'cards': cards}, status=status)
 
 
@@ -65,6 +88,7 @@ class IntegrationUpdateView(IntegrationListView):
         provider = catalog.get(provider)
         if provider is None:
             raise Http404
+        _check_custom_code(request, provider)
         form = IntegrationForm(provider, request.POST)
         if not form.is_valid():
             return self.render_page(request, bound=form, status=400)

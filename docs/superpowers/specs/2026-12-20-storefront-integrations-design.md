@@ -74,6 +74,7 @@ The `Legacy` tier gets both on. A disabled dashboard page shows the existing upg
 ### Catalog
 
 - GTM waits for **marketing** consent, because it can load advertising tags.
+- **GTM is staff-controlled code.** Whoever controls the GTM container can run any JavaScript on the store, so GTM is treated like a custom script (`custom_code=True` in `catalog.py`): saving it needs `manage_custom_scripts` (as well as `manage_integrations`, which the page needs) and the `integrations.custom_scripts` entitlement, checked in the view and again in services, with every denial audited. It renders only when both entitlements are on, only in the `general` zone, and its CSP sources are added only there. On the Integrations page its card says it needs the custom scripts permission, and its form is hidden from staff who lack the permission or entitlement.
 - `noscript` fallbacks are not rendered.
 - In enforce mode, tags that GTM itself loads need their hosts in the CSP; that is a follow-up.
 
