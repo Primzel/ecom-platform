@@ -1,0 +1,15 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% if script %}{{ script.name }}{% else %}{% trans "Add script" %}{% endif %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% if script %}{% trans "Edit script" %}{% else %}{% trans "Add script" %}{% endif %}{% endblock %}
+{% block dashboard_content %}
+  <div class="alert alert-warning">{% trans "This code runs in every shopper's browser. It can read the page and send data to the hosts you allow. Only add code from a provider you trust." %}</div>
+  <form method="post" novalidate class="card card-body">
+    {% csrf_token %}
+    {% include "oscar/dashboard/partials/form_fields.html" with form=form %}
+    <div>
+      <button class="btn btn-primary" type="submit">{% trans "Save" %}</button>
+      <a class="btn btn-secondary" href="{% url 'dashboard:integrations:script-list' %}">{% trans "Cancel" %}</a>
+    </div>
+  </form>
+{% endblock %}

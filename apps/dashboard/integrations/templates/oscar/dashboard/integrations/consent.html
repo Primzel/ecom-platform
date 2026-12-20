@@ -1,0 +1,11 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Cookie consent" %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% trans "Cookie consent" %}{% endblock %}
+{% block dashboard_content %}
+  <form method="post" novalidate class="card card-body">
+    {% csrf_token %}
+    {% include "oscar/dashboard/partials/form_fields.html" with form=form %}
+    <div><button class="btn btn-primary" type="submit">{% trans "Save" %}</button></div>
+  </form>
+{% endblock %}

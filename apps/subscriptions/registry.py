@@ -71,6 +71,8 @@ _CATALOGUE = [
     ('catalogue.max_categories', LIMIT, 'Categories', 'Limits', 0),
     ('staff.max_users', LIMIT, 'Staff users', 'Limits', 0),
     ('domains.max_custom', LIMIT, 'Custom domains', 'Limits', 0),
+    ('integrations.catalog', FEATURE, 'Analytics integrations', 'Storefront', False),
+    ('integrations.custom_scripts', FEATURE, 'Custom scripts', 'Storefront', False),
 ]
 
 for _key, _kind, _label, _group, _default in _CATALOGUE:

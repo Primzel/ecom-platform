@@ -1,0 +1,5 @@
+<script nonce="{{ nonce }}" async src="https://www.googletagmanager.com/gtag/js?id={{ config.measurement_id|urlencode }}"{% if gated %} type="text/plain" data-consent="{{ category }}"{% endif %}></script>
+<script nonce="{{ nonce }}"{% if gated %} type="text/plain" data-consent="{{ category }}"{% endif %}>
+gtag('js', new Date());
+gtag('config', '{{ config.measurement_id|escapejs }}');
+</script>

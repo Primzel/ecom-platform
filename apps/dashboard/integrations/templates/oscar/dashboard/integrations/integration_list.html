@@ -1,0 +1,31 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Integrations" %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% trans "Integrations" %}{% endblock %}
+{% block dashboard_content %}
+  <p class="text-muted">{% trans "Analytics and marketing tools for your storefront. Each loads only on the pages shown on its card, and never on payment pages. While the cookie banner is on, each tool waits until the shopper allows its cookie category." %}</p>
+  <div class="row">
+    {% for card in cards %}
+      <div class="col-md-6 mb-3">
+        <div class="card card-body h-100">
+          <h3 class="h5">{{ card.provider.label }} <small class="text-muted">· {{ card.provider.consent_category|capfirst }}</small></h3>
+          {% if card.provider.custom_code %}
+            <p class="text-warning small">{% trans "Requires the custom scripts permission and plan feature: whoever controls this account can run any code on your store. Loads on catalogue, search, basket and content pages only." %}</p>
+          {% elif card.provider.zones|length == 1 %}
+            <p class="text-muted small">{% trans "Loads on catalogue, search, basket and content pages only, never on account, sign-in or checkout pages." %}</p>
+          {% endif %}
+          {% if card.editable %}
+            <form method="post" action="{% url 'dashboard:integrations:integration-update' card.provider.key %}" novalidate>
+              {% csrf_token %}
+              {% include "oscar/dashboard/partials/form_fields.html" with form=card.form %}
+              <button class="btn btn-primary" type="submit">{% trans "Save" %}</button>
+              {% if card.row %}<small class="text-muted ml-2">{% blocktrans with when=card.row.updated_at %}Last saved {{ when }}{% endblocktrans %}</small>{% endif %}
+            </form>
+          {% else %}
+            <p class="text-muted">{% if card.row.enabled %}{% trans "Enabled." %}{% else %}{% trans "Not enabled." %}{% endif %} {% trans "You can't change this integration." %}</p>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% endblock %}

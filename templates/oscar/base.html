@@ -1,6 +1,7 @@
 {% extends "oscar/base.html" %}
 {% load i18n %}
 {% load image_tags %}
+{% load integrations_tags %}
 
 {% block favicon %}
     <!-- Favicon and Touch Icons-->
@@ -17,3 +18,7 @@
         {% endwith %}
     {% endif %}
 {% endblock %}
+
+{% block tracking %}{% integrations_head %}{% endblock %}
+
+{% block cdn_scripts %}{{ block.super }}{% integrations_body %}{% endblock %}

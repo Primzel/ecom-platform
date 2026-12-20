@@ -13,6 +13,7 @@ class DashboardConfig(apps.DashboardConfig):
         self.dashboard_banners_app = django_apps.get_app_config('banners')
         self.store_settings_app = django_apps.get_app_config('settings')
         self.plan_app = django_apps.get_app_config('plan')
+        self.integrations_app = django_apps.get_app_config('integrations')
 
     def get_urls(self):
         from django.contrib.auth import views as auth_views
@@ -50,5 +51,7 @@ class DashboardConfig(apps.DashboardConfig):
             path('settings/',
                  include((self.store_settings_app.urls[0], 'store_settings'), namespace='store_settings')),
             path('plan/', include((self.plan_app.urls[0], 'plan'), namespace='plan')),
+            path('integrations/',
+                 include((self.integrations_app.urls[0], 'integrations'), namespace='integrations')),
         ]
         return self.post_process_urls(urls)

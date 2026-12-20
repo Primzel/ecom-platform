@@ -1,0 +1,8 @@
+{% load static %}{% if show %}
+{% for script in scripts %}{% include "integrations/storefront/custom_script.html" %}{% endfor %}
+{{ config|json_script:"integrations-config" }}
+{{ events|json_script:"integrations-events" }}
+{% if gated %}{% include "integrations/storefront/consent_banner.html" %}{% endif %}
+<link rel="stylesheet" href="{% static 'integrations/integrations.css' %}">
+<script nonce="{{ nonce }}" src="{% static 'integrations/integrations.js' %}" defer></script>
+{% endif %}

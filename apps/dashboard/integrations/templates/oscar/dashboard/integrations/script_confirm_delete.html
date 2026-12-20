@@ -1,0 +1,15 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Delete script" %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% trans "Delete script" %}{% endblock %}
+{% block dashboard_content %}
+  <form method="post" class="card card-body">
+    {% csrf_token %}
+    <input type="hidden" name="version" value="{{ script.version }}">
+    <p>{% blocktrans with name=script.name %}Delete "{{ name }}"? It stops running on your storefront within five minutes.{% endblocktrans %}</p>
+    <div>
+      <button class="btn btn-danger" type="submit">{% trans "Delete" %}</button>
+      <a class="btn btn-secondary" href="{% url 'dashboard:integrations:script-list' %}">{% trans "Cancel" %}</a>
+    </div>
+  </form>
+{% endblock %}
