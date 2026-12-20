@@ -4,13 +4,13 @@
 {% block headertext %}{% trans "Integration activity" %}{% endblock %}
 {% block dashboard_content %}
   <table class="table table-striped table-bordered">
-    <thead><tr><th>{% trans "When" %}</th><th>{% trans "Who" %}</th><th>{% trans "What" %}</th><th>{% trans "Item" %}</th><th>{% trans "Fields" %}</th></tr></thead>
+    <thead><tr><th>{% trans "When" %}</th><th>{% trans "Who" %}</th><th>{% trans "What" %}</th><th>{% trans "Item" %}</th><th>{% trans "Details" %}</th></tr></thead>
     <tbody>
       {% for event in events %}
         <tr>
           <td>{{ event.created_at }}</td><td>{{ event.actor_name }}</td><td>{{ event.action }}</td>
           <td>{{ event.object_type }}{% if event.object_id %} {{ event.object_id }}{% endif %}</td>
-          <td>{{ event.details.fields|join:", " }}</td>
+          <td>{% if event.details.permission %}{% trans "permission" %}: {{ event.details.permission }}{% elif event.details.feature %}{% trans "feature" %}: {{ event.details.feature }}{% else %}{{ event.details.fields|join:", " }}{% endif %}</td>
         </tr>
       {% empty %}
         <tr><td colspan="5">{% trans "No changes yet." %}</td></tr>

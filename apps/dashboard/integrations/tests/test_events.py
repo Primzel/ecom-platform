@@ -3,11 +3,15 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
 
+from django.core.cache import cache
+from django.db import connection
 from django.test import RequestFactory
 from django.urls import resolve, reverse
+from django.utils.crypto import salted_hmac
+from oscar.apps.basket.signals import basket_addition
 
-from apps.dashboard.integrations import events, zones
-from apps.dashboard.integrations.tests.utils import TenantTestCase, make_user
+from apps.dashboard.integrations import events, services, signals, zones
+from apps.dashboard.integrations.tests.utils import TenantTestCase, make_user, manager
 from apps.dashboard.configurable_menu.tests.utils import make_category, make_product
 
 PII = ('acme-test-shopper', 'example.test', 'ACME-TEST Street', '555')
@@ -140,3 +144,62 @@ class EventTests(TenantTestCase):
         self.assertEqual(event['ecommerce']['transaction_id'], first)
         with mock.patch.object(events.connection, 'schema_name', 'acme-test-other'):
             self.assertNotEqual(events._transaction_id(order), first)
+
+    def test_transaction_id_is_a_sha256_keyed_hash(self):
+        order = self.make_order()
+        expected = salted_hmac('integrations-transaction-id', f'{connection.schema_name}:{order.number}',
+                               algorithm='sha256').hexdigest()[:20]
+        self.assertEqual(events._transaction_id(order), expected)
+
+    def test_builder_failure_leaves_the_order_unmarked(self):
+        order = self.make_order()
+        working_lines = order.lines
+        order.lines = SimpleNamespace(all=mock.Mock(side_effect=RuntimeError('ACME-TEST')))
+        request = self.request(reverse('checkout:thank-you'))
+        request.session['checkout_order_id'] = order.pk
+        with self.assertLogs('primzel.integrations', 'WARNING'):
+            self.assertEqual(events.page_events(request, {'order': order}, zones.CHECKOUT), [])
+        self.assertNotIn(order.number, request.session.get(events.SESSION_PURCHASES, []))
+        order.lines = working_lines  # the next load can still report the order, once
+        self.assertEqual([e['event'] for e in events.page_events(request, {'order': order}, zones.CHECKOUT)],
+                         ['purchase'])
+        self.assertEqual(events.page_events(request, {'order': order}, zones.CHECKOUT), [])
+
+
+class AddToCartSignalTests(TenantTestCase):
+    """The basket_addition receiver: queues only when catalog tags run, and never breaks adding to the basket."""
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.product = make_product('ACME-TEST Product')
+        self.user = make_user('acme-test-shopper')
+
+    def add(self):
+        request = RequestFactory().post('/basket/add/{}/'.format(self.product.pk), {'quantity': '1'})
+        request.session, request.tenant, request.user = {}, self.tenant, self.user
+        request.strategy = mock.Mock()
+        request.strategy.fetch_for_product.return_value = SimpleNamespace(price=price())
+        basket_addition.send(sender=None, product=self.product, user=self.user, request=request)
+        return request
+
+    def test_nothing_is_queued_without_catalog_tags(self):
+        self.assertNotIn(events.SESSION_QUEUE, self.add().session)
+
+    def test_queued_when_catalog_tags_run(self):
+        services.save_integration('ga4', {'enabled': True, 'config': {'measurement_id': 'G-TEST0001'}}, None,
+                                  manager())
+        self.assertEqual([e['event'] for e in self.add().session[events.SESSION_QUEUE]], ['add_to_cart'])
+
+    def test_a_raising_handler_never_breaks_add_to_basket(self):
+        failures = (mock.patch.object(signals.services, 'active_tags', side_effect=RuntimeError('ACME-TEST secret')),
+                    mock.patch.object(signals.events, 'queue_add_to_cart', side_effect=ValueError('ACME-TEST secret')))
+        services.save_integration('ga4', {'enabled': True, 'config': {'measurement_id': 'G-TEST0001'}}, None,
+                                  manager())
+        for failure in failures:
+            with self.subTest(failure=failure.attribute), failure:
+                with self.assertLogs('primzel.integrations', 'WARNING') as logs:
+                    request = self.add()  # would raise if the receiver let the error out
+                self.assertNotIn(events.SESSION_QUEUE, request.session)
+                self.assertIn('add_to_cart_event_failed', logs.output[0])
+                self.assertNotIn('secret', logs.output[0])

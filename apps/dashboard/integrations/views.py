@@ -197,10 +197,18 @@ class ConsentView(PermissionMixin, View):
 
 
 class ActivityView(PermissionMixin, ListView):
+    """Either permission, and either entitlement: TierMiddleware does not gate this path (see subscriptions.paths)."""
     permissions = (PERM_INTEGRATIONS, PERM_SCRIPTS)
     template_name = T + 'activity.html'
     context_object_name = 'events'
     paginate_by = 50
+
+    def get(self, request, *args, **kwargs):
+        tenant = connection.tenant
+        if not (has_feature(tenant, FEATURE_CATALOG) or has_feature(tenant, FEATURE_SCRIPTS)):
+            services.record_denial(request.user, 'feature', feature=FEATURE_CATALOG)
+            raise FeatureDisabled(FEATURE_CATALOG)  # TierMiddleware turns this into the upgrade page
+        return super().get(request, *args, **kwargs)
 
     def get_queryset(self):
         return IntegrationEvent.objects.order_by('-created_at', '-pk')

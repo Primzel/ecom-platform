@@ -21,6 +21,8 @@ class IntegrationKeysTests(SimpleTestCase):
         self.assertEqual(feature_for_path('/dashboard/integrations/consent/'), 'integrations.catalog')
         self.assertEqual(feature_for_path('/dashboard/integrations/scripts/'), 'integrations.custom_scripts')
         self.assertEqual(feature_for_path('/dashboard/integrations/scripts/3/'), 'integrations.custom_scripts')
+        # Activity is open to either entitlement; its view checks that (TierMiddleware can gate on one key only).
+        self.assertIsNone(feature_for_path('/dashboard/integrations/activity/'))
 
 
 class LegacyTierTests(TenantTestCase):

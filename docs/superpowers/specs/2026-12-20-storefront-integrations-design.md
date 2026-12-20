@@ -57,6 +57,9 @@ The template tags are added to each theme's base template (`templates/oscar/base
 | `CustomScript` | `name`, `placement` (`head` / `body_end`), `kind` (`inline` / `src`), `code` (text, inline only), `src_url` (src only), `allowed_hosts` (JSON list), `consent_category` (`necessary` / `analytics` / `marketing`), `enabled`, `display_order`, `version`, `updated_at`, `updated_by` FK | At most 20 per store. |
 | `ConsentSettings` | single row: `banner_enabled` (default true), `banner_text`, `privacy_url`, `consent_version` (int), `version`, `updated_at`, `updated_by` FK | Bumping `consent_version` re-asks every shopper. |
 | `IntegrationEvent` | `action`, `object_type`, `object_id`, `actor_user_id` (plain integer, so the record survives user deletion), `created_at`, `details` (JSON: changed field names, provider key, SHA-256 of code; **never the code itself**) | **Append-only.** `save()` refuses updates; no delete in services or admin. |
+| `IntegrationsState` | single row (pk=1): `generation` (big integer) | Raised by every services write; invalidates every worker's cache (see Rendering). |
+
+**Reversing the migrations drops the audit table.** Migrating `integrations` back to `zero` deletes `IntegrationEvent` and its rows, which breaks audit protection and retention (AU-9, AU-11). Archive the table (for example a `pg_dump` of each store schema's `integrations_integrationevent` to the retained audit store) before any reverse migration, and get that approved like any other audit-record deletion.
 
 Permissions are declared on `Integration.Meta.permissions`: `manage_integrations`, `manage_custom_scripts`.
 
@@ -100,12 +103,12 @@ So sign-in, account, address and thank-you pages send no shopper form data to th
 
 Zones are assigned by an allow-list of URL names. A URL name not in the list is treated as `checkout` (restrictive default), with these exceptions:
 
-- **Sensitive pages render no third-party scripts** (they are in the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, profile delete, order detail and order line (the URL carries the order number), and every wishlist page whose URL carries the wishlist key (`wishlists:detail` and the `customer:wishlists-*` pages). A guard test walks the storefront URL resolver and fails if any route with a `key`, `token`, `hash`, `order_number`, `uidb64` or similar parameter is outside the `payment` zone.
+- **Sensitive pages render no integration code** (they are in the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, profile delete, order detail and order line (the URL carries the order number), and every wishlist page whose URL carries the wishlist key (`wishlists:detail` and the `customer:wishlists-*` pages). A guard test walks the storefront URL resolver and fails if any route with a `key`, `token`, `hash`, `order_number`, `uidb64` or similar parameter is outside the `payment` zone.
 - Any `checkout:*` page that is not explicitly listed is treated as a payment page.
 - An unknown zone gets the payment CSP. A template cannot claim the `dashboard` zone; a claim is treated as `payment`.
 - CMS pages (flatpages) are served by the fallback middleware after URL resolution fails, so only the template knows the page is a flatpage. The template tag records that on the request and the CSP middleware uses the same flag, so the header matches the rendered tags. The flag only applies to a path that did not resolve and is not a payment or dashboard path, so a template cannot loosen those zones.
 
-This supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-page scripts) and 11.6.1 (change detection) by keeping payment pages free of third-party code.
+Payment pages carry no integration code: no catalog tags and no custom scripts. They are not free of third-party code, though. The theme's existing CDN scripts (jQuery from `ajax.googleapis.com`; underscore and less.js from `cdnjs.cloudflare.com`) still load there and must be listed, with their business justification, in the PCI DSS 4.0 req. 6.4.3 payment-page script inventory.
 
 ### Rendering
 
@@ -120,7 +123,7 @@ This supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-pag
 - Middleware sets a 128-bit nonce per request (Python `secrets`).
 - Directives: `script-src 'self' 'nonce-…' <hosts>`, `connect-src`, `frame-src`, `object-src 'none'`, `base-uri 'self'` and `report-uri`. The hosts come from enabled providers and from custom scripts' `allowed_hosts` (in the `general` zone only). There is **no `img-src`**, because store media and CDN hosts vary. Payment pages allow `'self'`, the nonce, `INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES` and `INTEGRATIONS_CSP_PAYMENT_SOURCES`, and nothing from integrations.
 - Rollout: setting `INTEGRATIONS_CSP_MODE` = `report-only` (default) or `enforce`. Enforce is turned on after existing theme inline scripts get nonces.
-- Report endpoint `/csp-report/`:
+- Report endpoint `/csp-report/` (collects violation reports; it is **not** change detection for PCI DSS 11.6.1 until open question I6 is resolved, because the theme's own scripts generate reports on every page):
   - Logs only the URL name and the blocked `scheme://host`; never query strings, cookies or bodies.
   - Rate-limited per client (salted HMAC of the client address) and per tenant (`INTEGRATIONS_CSP_REPORT_TENANT_LIMIT`, default 200 per minute).
   - Drops empty reports; rejects malformed or oversized bodies.
@@ -131,6 +134,7 @@ This supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-pag
 - Cookie `store_consent`: JSON `{v: consent_version, a: bool, m: bool}`, `SameSite=Lax`, `Secure` on HTTPS, 180 days, first-party.
 - A "Cookie settings" button lets a shopper change their choice. Changing an earlier choice reloads the page.
 - GA4/GTM get Consent Mode v2 defaults (`ad_storage`, `analytics_storage`, `ad_user_data`, `ad_personalization` all `denied`), then `gtag('consent','update', …)` after a choice.
+- Until a store saves its own banner text, the default text is translated per request (the cache holds an empty value, never a translated string).
 - If `banner_enabled` is false, the store states it handles consent elsewhere; tags load as `necessary`. The dashboard shows a warning when it is turned off.
 
 ### E-commerce events
@@ -156,7 +160,7 @@ Under **Settings → Integrations** (new menu entries, locked by entitlement as 
 1. **Integrations** (`manage_integrations`): a card per provider with enable switch, ID field(s) with format help, consent category, and the zones it loads on.
 2. **Custom scripts** (`manage_custom_scripts`): list (name, placement, kind, enabled, updated by/at) and editor with a risk warning, placement, inline code or src URL, allowed hosts, consent category. Save asks for confirmation.
 3. **Cookie consent** (`manage_integrations`): banner switch, text, privacy URL, "Ask shoppers again".
-4. **Activity** (either permission; the page sits under the `integrations.catalog` entitlement): read-only list of `IntegrationEvent`.
+4. **Activity** (either permission and either entitlement; the view checks the entitlements, because the tier middleware can gate a path on one key only): read-only list of `IntegrationEvent`. Denial rows show the permission or feature that was missing.
 
 Views check permissions (allow-list; default deny) and services check again with the acting user.
 
@@ -178,14 +182,14 @@ Views check permissions (allow-list; default deny) and services check again with
 | Case | Result |
 |---|---|
 | Version mismatch on save | Conflict message: "Changed by someone else. Reload to see their version." |
-| Missing permission | 403 for an authenticated user, audited as `denied`; anonymous users are redirected to sign in. Every denial for an authenticated user is audited (permission, entitlement, URL-layer and middleware-layer); anonymous users are redirected to sign in. |
+| Missing permission | 403 for an authenticated user, audited as `denied` (permission, entitlement, URL-layer and middleware-layer denials alike); anonymous users are redirected to sign in. |
 | Entitlement off | Upgrade page in the dashboard; nothing rendered on the storefront. |
 | Validation failure | Field errors on the form; nothing saved. |
 | Invalid row at render time | Row skipped; warning logged with row ID and tenant schema, no content. |
 
 ## Compliance notes
 
-Affected control families: AC-3, AC-6 (two permissions, checked at view and service layer), AU-2, AU-12 (append-only `IntegrationEvent`), SI-10 (validation at the service boundary), SC-18 (mobile code limited by zones and CSP), PCI DSS 4.0 6.4.3 and 11.6.1 (no third-party scripts on payment pages), GDPR/CCPA (consent before analytics and marketing tags; no PII in events). Changes to authZ and audit logging here should get a security review before merge.
+Affected control families: AC-3, AC-6 (two permissions, checked at view and service layer), AU-2, AU-12 (append-only `IntegrationEvent`), SI-10 (validation at the service boundary), SC-18 (mobile code limited by zones and CSP), PCI DSS 4.0 6.4.3 (no integration code on payment pages; the theme's CDN scripts go in the inventory) and 11.6.1 (needs I6 first), GDPR/CCPA (consent before analytics and marketing tags; no PII in events). Changes to authZ and audit logging here should get a security review before merge.
 
 Third-party tags send shopper browsing data to the providers the store chose. For stores in government or defense verticals, platform admins can keep both entitlements off in those tiers.
 
@@ -195,7 +199,9 @@ Third-party tags send shopper browsing data to the providers the store chose. Fo
 - Rendering: zone × kind matrix; nonce on every rendered tag; consent gating (`text/plain` until consent); entitlement off renders nothing; invalid rows skipped.
 - CSP: header contents per zone and mode; payment zone has no third-party hosts.
 - Events: payload key allow-list (no PII); `purchase` fires once per order and only for the session that placed it; `transaction_id` is never the order number.
-- Tenant isolation: store A's integrations never render or cache for store B.
+- Tenant isolation: store A's rows never appear in store B's `active_tags` result, cache entry or dashboard pages, in both directions.
+- End to end: real requests through the full middleware stack (general, checkout-zone, payment-zone and flatpage pages) check that the CSP header allows every integration host the page rendered and that payment pages carry none; the real thank-you page sends one `purchase` event only to the session that placed the order.
+- Cross-worker cache: two `LocMemCache` instances stand in for two workers; a write through one makes the other's next read fresh.
 - Test data is synthetic only (`ACME-TEST-001`, `G-TEST0001`, `GTM-TEST01`).
 
 ## Out of scope (v1)
@@ -211,3 +217,5 @@ Third-party tags send shopper browsing data to the providers the store chose. Fo
 - The entitlement cache in `apps/subscriptions/signals.py` is cleared inside the transaction rather than on commit, so turning a feature off can fail open for up to 300 s, and a rolled-back change can stay cached. This is pre-existing and will be a separate follow-up.
 - The pre-existing `HeadersLoggingMiddleware` logs request headers, including `HTTP_COOKIE`, when `DEBUG` is on.
 - The CSP has no `default-src`, `img-src` or `form-action`.
+- **I6, required before enforce mode:** `INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES` lists only `ajax.googleapis.com`, not `cdnjs.cloudflare.com` (underscore, less.js), and the themes' inline scripts carry no nonce. Until both are fixed, every storefront page produces violation reports, enforce mode would break the themes, and the report endpoint cannot serve as change detection (PCI DSS 11.6.1).
+- A bad `INTEGRATIONS_CSP_MODE` fails the `integrations.E001` system check, which `manage.py check`, `migrate` and `runserver` run; gunicorn does not run system checks, so the deploy pipeline must run `manage.py check` (the per-request `ImproperlyConfigured` stays as a backstop).

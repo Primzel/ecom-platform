@@ -4,6 +4,7 @@ from django import template
 from django.db import connection
 
 from apps.dashboard.integrations import events, services, zones
+from apps.dashboard.integrations.constants import DEFAULT_BANNER_TEXT
 
 register = template.Library()
 logger = logging.getLogger('primzel.integrations')
@@ -67,6 +68,6 @@ def integrations_body(context):
         config={'gated': data['gated'], 'consentVersion': consent['consent_version'],
                 'providers': {provider.key: provider.consent_category for provider, _ in tags.integrations}},
         events=_events(request, context) if tags.integrations else [],
-        banner_text=consent['banner_text'], privacy_url=consent['privacy_url'],
+        banner_text=consent['banner_text'] or DEFAULT_BANNER_TEXT, privacy_url=consent['privacy_url'],
     )
     return data

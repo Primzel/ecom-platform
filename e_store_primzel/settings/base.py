@@ -190,7 +190,7 @@ OSCAR_DASHBOARD_NAVIGATION += [
 SUBSCRIPTIONS_STRICT_KEYS = DEBUG
 
 # Storefront Content-Security-Policy (apps/dashboard/integrations). 'report-only' until theme inline scripts
-# carry the nonce; then 'enforce'. Any other value fails at the first storefront request.
+# carry the nonce; then 'enforce'. Any other value fails the system check (integrations.E001).
 INTEGRATIONS_CSP_MODE = os.getenv('INTEGRATIONS_CSP_MODE', 'report-only')
 INTEGRATIONS_CSP_REPORT_TENANT_LIMIT = int(os.getenv('INTEGRATIONS_CSP_REPORT_TENANT_LIMIT', '200'))  # reports per minute
 # Script sources every storefront page needs (Oscar's base template loads jQuery from this CDN).

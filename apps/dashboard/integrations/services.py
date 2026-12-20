@@ -308,7 +308,10 @@ def _safe_privacy_url(url):
 
 
 def _consent_dict(consent):
-    return {'banner_enabled': consent.banner_enabled, 'banner_text': str(consent.banner_text),
+    # No saved row: '' stands for the default text, which the template tag translates per request. Caching the
+    # translated text would serve the first visitor's language to everyone.
+    banner_text = str(consent.banner_text) if consent.pk is not None else ''
+    return {'banner_enabled': consent.banner_enabled, 'banner_text': banner_text,
             'privacy_url': _safe_privacy_url(consent.privacy_url), 'consent_version': consent.consent_version}
 
 

@@ -4,7 +4,8 @@ from unittest import mock
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse, JsonResponse
-from django.test import RequestFactory, override_settings
+from django.core import checks
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import resolve, reverse
 from django_tenants.test.client import TenantClient
 
@@ -65,6 +66,20 @@ class PolicyTests(TenantTestCase):
     def test_unknown_mode_is_refused(self):
         with self.assertRaises(ImproperlyConfigured):
             csp.header_name()
+
+
+class CspModeCheckTests(SimpleTestCase):
+    def test_bad_mode_fails_the_system_check(self):
+        from apps.dashboard.integrations.apps import check_csp_mode
+        self.assertIn(check_csp_mode, checks.registry.registry.get_checks())
+        for mode in ('report-only', 'enforce'):
+            with self.subTest(mode=mode), override_settings(INTEGRATIONS_CSP_MODE=mode):
+                self.assertEqual(check_csp_mode(None), [])
+        with override_settings(INTEGRATIONS_CSP_MODE='off'):
+            errors = check_csp_mode(None)
+            self.assertEqual([error.id for error in errors], ['integrations.E001'])
+            self.assertTrue(all(error.is_serious() for error in errors))
+            self.assertIn('integrations.E001', [error.id for error in checks.run_checks()])
 
 
 class MiddlewareTests(TenantTestCase):

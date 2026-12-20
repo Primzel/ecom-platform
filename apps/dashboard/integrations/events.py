@@ -91,8 +91,13 @@ def begin_checkout(request):
 
 
 def _transaction_id(order):
-    """Opaque per-store id: stable for the same order (so GA4 dedupe works), never exposes the order number."""
-    return salted_hmac('integrations-transaction-id', f'{connection.schema_name}:{order.number}').hexdigest()[:20]
+    """Opaque per-store id: stable for the same order (so GA4 dedupe works), never exposes the order number.
+
+    HMAC-SHA256 keyed with SECRET_KEY: rotating SECRET_KEY changes every id, so a provider will not match orders
+    placed before the rotation to those after it.
+    """
+    return salted_hmac('integrations-transaction-id', f'{connection.schema_name}:{order.number}',
+                       algorithm='sha256').hexdigest()[:20]
 
 
 def purchase(request, order):
@@ -103,12 +108,14 @@ def purchase(request, order):
     done = list(request.session.get(SESSION_PURCHASES, []))
     if order.number in done:
         return None
-    request.session[SESSION_PURCHASES] = (done + [order.number])[-MAX_PURCHASES:]
     items = [{'item_id': line.upc or (str(line.product_id) if line.product_id else ''), 'item_name': line.title,
               'item_category': '', 'price': _money(line.unit_price_incl_tax), 'quantity': _quantity(line.quantity)}
              for line in order.lines.all()]
-    return _event('purchase', order.currency, order.total_incl_tax, items, transaction_id=_transaction_id(order),
-                  tax=_money(order.total_incl_tax - order.total_excl_tax), shipping=_money(order.shipping_incl_tax))
+    event = _event('purchase', order.currency, order.total_incl_tax, items, transaction_id=_transaction_id(order),
+                   tax=_money(order.total_incl_tax - order.total_excl_tax), shipping=_money(order.shipping_incl_tax))
+    # Marked only once the event is built: a failure above leaves the order to be reported on the next load.
+    request.session[SESSION_PURCHASES] = (done + [order.number])[-MAX_PURCHASES:]
+    return event
 
 
 def _safe(builder, *args):

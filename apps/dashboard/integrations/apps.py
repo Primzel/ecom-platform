@@ -1,6 +1,8 @@
 import logging
 from functools import wraps
 
+from django.conf import settings
+from django.core import checks
 from django.core.exceptions import PermissionDenied
 from django.utils.translation import gettext_lazy as _
 from oscar.core.application import OscarDashboardConfig
@@ -21,6 +23,17 @@ def _on_feature_blocked(sender, request=None, feature='', **kwargs):
             _audit_denial(user, 'feature', feature=str(feature))
     except Exception as error:  # noqa: BLE001 (auditing must not break the response)
         logger.error('denial_audit_failed error=%s', type(error).__name__)
+
+
+def check_csp_mode(app_configs, **kwargs):
+    """A bad INTEGRATIONS_CSP_MODE fails `manage.py check` (and migrate, runserver) instead of every storefront page."""
+    from apps.dashboard.integrations.csp import MODES
+    mode = getattr(settings, 'INTEGRATIONS_CSP_MODE', None)
+    if mode in MODES:
+        return []
+    return [checks.Error('INTEGRATIONS_CSP_MODE must be one of: ' + ', '.join(MODES),
+                         hint='Set the INTEGRATIONS_CSP_MODE environment variable to report-only or enforce.',
+                         id='integrations.E001')]
 
 
 class IntegrationsConfig(OscarDashboardConfig):
@@ -85,6 +98,7 @@ class IntegrationsConfig(OscarDashboardConfig):
 
     def ready(self):
         super().ready()
+        checks.register(check_csp_mode, checks.Tags.security)
         from apps.subscriptions.signals import feature_blocked
         feature_blocked.connect(_on_feature_blocked, dispatch_uid='integrations_feature_blocked')
         from apps.dashboard.integrations import signals  # noqa: F401 (connects receivers)

@@ -212,3 +212,39 @@ class DenialAuditTests(ViewTestCase):
 
     def test_activity_rejects_post(self):
         self.assertEqual(self.as_user(manager()).post(reverse(NS + 'activity'), {}).status_code, 405)
+
+
+class ActivityGatingTests(ViewTestCase):
+    """The activity page needs either entitlement (and either permission)."""
+
+    def test_open_with_either_entitlement(self):
+        url = reverse(NS + 'activity')
+        set_feature(self.tenant, 'integrations.catalog', False)
+        self.assertEqual(self.as_user(scripter()).get(url).status_code, 200)
+        self.assertEqual(self.as_user(manager()).get(url).status_code, 200)
+        set_feature(self.tenant, 'integrations.catalog', True)
+        set_feature(self.tenant, 'integrations.custom_scripts', False)
+        self.assertEqual(self.as_user(scripter('acme-test-scripter-2')).get(url).status_code, 200)
+
+    def test_both_entitlements_off_shows_the_upgrade_page_and_audits(self):
+        set_feature(self.tenant, 'integrations.catalog', False)
+        set_feature(self.tenant, 'integrations.custom_scripts', False)
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            response = self.as_user(manager()).get(reverse(NS + 'activity'))
+        self.assertEqual(response.status_code, 403)
+        self.assertTemplateUsed(response, 'subscriptions/upgrade.html')
+        self.assertEqual(IntegrationEvent.objects.filter(action='denied', object_type='feature').count(), 1)
+        self.assertEqual(sum('integrations_audit action=denied' in line for line in logs.output), 1)
+
+    def test_permission_is_still_required(self):
+        response = self.as_user(make_user('acme-test-staff', staff=True)).get(reverse(NS + 'activity'))
+        self.assertIn(response.status_code, (302, 403))
+
+    def test_denial_rows_show_the_permission_or_feature(self):
+        IntegrationEvent.objects.create(action='denied', object_type='permission',
+                                        details={'permission': 'integrations.manage_custom_scripts'})
+        IntegrationEvent.objects.create(action='denied', object_type='feature',
+                                        details={'feature': 'integrations.custom_scripts'})
+        body = self.as_user(manager()).get(reverse(NS + 'activity')).content.decode()
+        self.assertIn('integrations.manage_custom_scripts', body)
+        self.assertIn('integrations.custom_scripts', body)

@@ -1,20 +1,22 @@
 import json
 import re
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from django.core.cache import cache
-from pathlib import Path
-
 from django.conf import settings
+from django.core.cache import cache
 from django.template import Context, Engine, Template, engines
-from django.test import override_settings
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from django.urls import resolve, reverse
+from django.utils import translation
+from django.utils.html import escape
 from oscar.core.loading import get_model
 
 from apps.dashboard.integrations import services
+from apps.dashboard.integrations.constants import DEFAULT_BANNER_TEXT
+from apps.dashboard.integrations.models import ConsentSettings
 from apps.dashboard.integrations.tests.utils import TenantTestCase, manager, script_data, scripter, set_feature
 
 Basket = get_model('basket', 'Basket')
@@ -126,7 +128,6 @@ class RenderingTests(TenantTestCase):
                 self.assertEqual(html.count('integrations/integrations.js'), 1)
 
     def product_page(self, product):
-        from django.db import connection  # noqa: F401
         path = reverse('catalogue:detail', kwargs={'product_slug': 'acme-test', 'pk': product.pk})
         request = RequestFactory().get(path)
         request.resolver_match = resolve(path)
@@ -155,3 +156,25 @@ class RenderingTests(TenantTestCase):
         html = PAGE.render(Context({'request': request, 'product': product}))
         self.assertIn('googletagmanager.com/gtag/js', html)
         self.assertNotIn('view_item', html)
+
+    def test_events_failure_in_the_tag_never_breaks_the_page(self):
+        with mock.patch('apps.dashboard.integrations.events.page_events',
+                        side_effect=RuntimeError('ACME-TEST secret')), \
+                self.assertLogs('primzel.integrations', 'WARNING') as logs:
+            _, html = self.render(reverse('catalogue:index'))
+        self.assertIn('googletagmanager.com/gtag/js', html)
+        found = re.search(r'id="integrations-events"[^>]*>(.*?)</script>', html).group(1)
+        self.assertEqual(json.loads(found), [])
+        self.assertIn('integrations_events_failed', logs.output[0])
+        self.assertIn('error=RuntimeError', logs.output[0])
+        self.assertNotIn('secret', ' '.join(logs.output))
+
+    def test_default_banner_text_is_translated_at_render_time_not_cached(self):
+        self.assertFalse(ConsentSettings.objects.exists())
+        self.assertEqual(services.stored_config()['consent']['banner_text'], '')
+        self.assertEqual(services.EMPTY_TAGS.consent['banner_text'], '')
+        with translation.override('fr'):
+            _, html = self.render(reverse('catalogue:index'))
+            expected = str(DEFAULT_BANNER_TEXT)
+        self.assertIn(escape(expected), html)
+        self.assertEqual(services.stored_config()['consent']['banner_text'], '')
