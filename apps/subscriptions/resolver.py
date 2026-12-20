@@ -1,10 +1,11 @@
 import logging
-import time
+import uuid
 from dataclasses import dataclass, field
 
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django_tenants.utils import get_public_schema_name
 
 from apps.subscriptions import registry, status
@@ -12,7 +13,6 @@ from apps.subscriptions import registry, status
 logger = logging.getLogger('primzel.subscriptions')
 
 CACHE_TTL = 300
-GENERATION_KEY = 'entitlements:generation'
 
 
 @dataclass(frozen=True)
@@ -44,31 +44,51 @@ def _known(key, kind):
     return False
 
 
-def _fresh_generation():
-    # Nanosecond clock: a counter re-seeded after eviction never repeats an earlier value.
-    return time.time_ns()
+def _tokens(tenant):
+    """(every-store token, this store's token), read from the database: one primary-key query.
 
-
-def _generation():
-    return cache.get_or_set(GENERATION_KEY, _fresh_generation, None)
+    A token is None until its scope first changes. The cache is per process (LocMemCache, one per gunicorn
+    worker), so these database tokens, not cache deletes, are what make every worker drop a stale entry.
+    """
+    from apps.subscriptions.models import EntitlementsVersion
+    rows = dict(EntitlementsVersion.objects.filter(
+        scope__in=[EntitlementsVersion.ALL_STORES, tenant.pk]).values_list('scope', 'token'))
+    return rows.get(EntitlementsVersion.ALL_STORES), rows.get(tenant.pk)
 
 
 def _cache_key(schema_name):
-    # Bump "v1" if the Entitlements dataclass changes shape (old pickles would lack fields).
-    return 'entitlements:v1:{}:{}'.format(_generation(), schema_name)
+    # Bump the version if the cached value changes shape (old pickles would lack fields).
+    return 'entitlements:v2:{}'.format(schema_name)
+
+
+def _usage_key(schema_name):
+    return 'entitlements:usage:{}'.format(schema_name)
+
+
+def _new_token(scope):
+    """Replace the scope's token in the current transaction (an upsert: safe when two first changes race)."""
+    from apps.subscriptions.models import EntitlementsVersion
+    EntitlementsVersion.objects.bulk_create([EntitlementsVersion(scope=scope, token=uuid.uuid4())],
+                                            update_conflicts=True, unique_fields=['scope'], update_fields=['token'])
 
 
 def bump_generation():
-    """Clear every tenant's cached values (a tier or entitlement changed)."""
-    try:
-        cache.incr(GENERATION_KEY)
-    except ValueError:
-        cache.set(GENERATION_KEY, _fresh_generation(), None)
+    """Every store's cached values are stale (a tier or entitlement changed). Call inside the change's
+    transaction: other processes see it when the change commits, and not at all if it rolls back."""
+    from apps.subscriptions.models import EntitlementsVersion
+    _new_token(EntitlementsVersion.ALL_STORES)
 
 
 def invalidate_tenant(tenant):
-    cache.delete(_cache_key(tenant.schema_name))
-    cache.delete('entitlements:usage:{}'.format(tenant.schema_name))
+    """One store's cached values are stale (its subscription or overrides changed). Call inside the change's
+    transaction. This process's own entries are also dropped once the change commits, to free them early."""
+    _new_token(tenant.pk)
+    schema_name = tenant.schema_name
+
+    def drop_local():
+        cache.delete_many([_cache_key(schema_name), _usage_key(schema_name)])
+
+    transaction.on_commit(drop_local)
 
 
 def _unrestricted():
@@ -79,11 +99,14 @@ def _unrestricted():
 def get_entitlements(tenant):
     if tenant.schema_name == get_public_schema_name():
         return _unrestricted()
+    # Tokens are read before the values, so an entry is never labelled with a token newer than its values.
+    tokens = _tokens(tenant)
     key = _cache_key(tenant.schema_name)
-    result = cache.get(key)
-    if result is None:
-        result = _resolve(tenant)
-        cache.set(key, result, CACHE_TTL)
+    cached = cache.get(key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == tokens:
+        return cached[1]
+    result = _resolve(tenant)
+    cache.set(key, (tokens, result), CACHE_TTL)
     return result
 
 

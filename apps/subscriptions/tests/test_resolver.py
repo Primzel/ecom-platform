@@ -115,10 +115,10 @@ class ResolverTests(SubscriptionTestCase):
         entitlement.save()
         self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 9)
 
-    def test_evicted_generation_does_not_revive_old_entries(self):
+    def test_cache_eviction_does_not_revive_old_entries(self):
         self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 100)
-        set_value(self.tier, 'catalogue.max_products', limit=5)  # bumps the generation
-        cache.delete(resolver.GENERATION_KEY)  # eviction
+        set_value(self.tier, 'catalogue.max_products', limit=5)  # new every-store token, in the database
+        cache.clear()  # eviction: the tokens live in the database, so nothing old can come back
         self.assertEqual(resolver.get_limit(self.tenant, 'catalogue.max_products'), 5)
 
     def test_missing_fallback_tier_is_logged(self):
