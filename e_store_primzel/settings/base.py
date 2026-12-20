@@ -163,6 +163,22 @@ OSCAR_DASHBOARD_NAVIGATION += [
                 'url_name': 'dashboard:dashboard_banners:banner-list',
             },
             {
+                'label': _('Integrations'),
+                'url_name': 'dashboard:integrations:integration-list',
+            },
+            {
+                'label': _('Custom scripts'),
+                'url_name': 'dashboard:integrations:script-list',
+            },
+            {
+                'label': _('Cookie consent'),
+                'url_name': 'dashboard:integrations:consent',
+            },
+            {
+                'label': _('Integration activity'),
+                'url_name': 'dashboard:integrations:activity',
+            },
+            {
                 'label': _('Plan & usage'),
                 'url_name': 'dashboard:plan:plan',
             },

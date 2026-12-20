@@ -1,0 +1,22 @@
+{% extends "oscar/dashboard/layout.html" %}
+{% load i18n %}
+{% block title %}{% trans "Integrations" %} | {{ block.super }}{% endblock %}
+{% block headertext %}{% trans "Integrations" %}{% endblock %}
+{% block dashboard_content %}
+  <p class="text-muted">{% trans "Analytics and marketing tools for your storefront. They load on catalogue, basket and checkout pages, never on payment pages. While the cookie banner is on, each tool waits until the shopper allows its cookie category." %}</p>
+  <div class="row">
+    {% for card in cards %}
+      <div class="col-md-6 mb-3">
+        <div class="card card-body h-100">
+          <form method="post" action="{% url 'dashboard:integrations:integration-update' card.provider.key %}" novalidate>
+            {% csrf_token %}
+            <h3 class="h5">{{ card.provider.label }} <small class="text-muted">· {{ card.provider.consent_category|capfirst }}</small></h3>
+            {% include "oscar/dashboard/partials/form_fields.html" with form=card.form %}
+            <button class="btn btn-primary" type="submit">{% trans "Save" %}</button>
+            {% if card.row %}<small class="text-muted ml-2">{% blocktrans with when=card.row.updated_at %}Last saved {{ when }}{% endblocktrans %}</small>{% endif %}
+          </form>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% endblock %}
