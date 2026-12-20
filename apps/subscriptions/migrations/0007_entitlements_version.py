@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('subscriptions', '0005_event_fallback_changed'),
+        ('subscriptions', '0006_integrations_legacy'),
     ]
 
     operations = [
