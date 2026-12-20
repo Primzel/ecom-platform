@@ -7,7 +7,9 @@ from django.utils.translation import gettext_lazy as _
 from apps.dashboard.integrations.constants import ANALYTICS, MARKETING
 from apps.dashboard.integrations.zones import CHECKOUT, GENERAL
 
-# Zones a provider may render in. Payment and dashboard pages never get any provider.
+# Zones a provider may render in. Payment and dashboard pages never get any provider. Session replay (Hotjar,
+# Clarity) and automatic advanced matching (Meta, TikTok) read form input, so they stay off checkout-zone pages
+# (sign-in, account, addresses, thank-you); GA4 also runs there, for the checkout and purchase events.
 GENERAL_ONLY = frozenset({GENERAL})
 GENERAL_AND_CHECKOUT = frozenset({GENERAL, CHECKOUT})
 
@@ -69,28 +71,28 @@ _PROVIDERS = [
              ('https://connect.facebook.net',),
              ('https://www.facebook.com', 'https://connect.facebook.net'),
              (),
-             'integrations/providers/meta_pixel.html'),
+             'integrations/providers/meta_pixel.html', zones=GENERAL_ONLY),
     Provider('tiktok_pixel', _('TikTok Pixel'),
              (_field('pixel_id', _('Pixel ID'), r'[A-Z0-9]{20}', _('20 capital letters and digits.')),),
              MARKETING,
              ('https://analytics.tiktok.com',),
              ('https://analytics.tiktok.com',),
              (),
-             'integrations/providers/tiktok_pixel.html'),
+             'integrations/providers/tiktok_pixel.html', zones=GENERAL_ONLY),
     Provider('hotjar', _('Hotjar'),
              (_field('site_id', _('Site ID'), r'[0-9]{5,10}', _('The numeric site ID.')),),
              ANALYTICS,
              ('https://static.hotjar.com', 'https://script.hotjar.com'),
              ('https://*.hotjar.com', 'https://*.hotjar.io', 'wss://*.hotjar.com'),
              ('https://vars.hotjar.com',),
-             'integrations/providers/hotjar.html'),
+             'integrations/providers/hotjar.html', zones=GENERAL_ONLY),
     Provider('clarity', _('Microsoft Clarity'),
              (_field('project_id', _('Project ID'), r'[a-z0-9]{8,12}', _('Lowercase letters and digits.')),),
              ANALYTICS,
              ('https://www.clarity.ms', 'https://*.clarity.ms'),
              ('https://*.clarity.ms', 'https://c.bing.com'),
              (),
-             'integrations/providers/clarity.html'),
+             'integrations/providers/clarity.html', zones=GENERAL_ONLY),
 ]
 
 PROVIDERS = {provider.key: provider for provider in _PROVIDERS}

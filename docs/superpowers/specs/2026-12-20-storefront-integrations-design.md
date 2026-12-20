@@ -82,10 +82,21 @@ The `Legacy` tier gets both on. A disabled dashboard page shows the existing upg
 
 | Zone | Pages | Catalog tags | Custom scripts |
 |---|---|---|---|
-| `general` | Catalogue, search, basket, CMS pages, home | yes | yes |
-| `checkout` | Checkout index, shipping address, shipping method, thank-you and saved-address pages; customer account, login and any other page not listed | yes | **no** |
+| `general` | Catalogue, search, basket, CMS pages, home | all | yes |
+| `checkout` | Checkout index, shipping address, shipping method, thank-you and saved-address pages; customer account, login and any other page not listed | GA4 only | **no** |
 | `payment` | Payment method, payment details, order preview, `/ipn/` gateway callbacks, and the sensitive pages below | **no** | **no** |
 | `dashboard` | Dashboard and admin pages | nothing renders | nothing renders; no CSP header |
+
+Each provider declares the zones it may render in (`zones` in `catalog.py`); `active_tags` and the CSP builder both filter on it, so the header lists exactly the providers that rendered:
+
+| Provider | Zones | Why |
+|---|---|---|
+| GA4 | `general`, `checkout` | Needed on checkout pages for `begin_checkout` and the `purchase` event on thank-you. |
+| GTM | `general` | Staff-controlled code (see Catalog). |
+| Hotjar, Microsoft Clarity | `general` | Session replay records form input. |
+| Meta Pixel, TikTok Pixel | `general` | Automatic advanced matching reads emails and phone numbers from forms. |
+
+So sign-in, account, address and thank-you pages send no shopper form data to these vendors.
 
 Zones are assigned by an allow-list of URL names. A URL name not in the list is treated as `checkout` (restrictive default), with these exceptions:
 
@@ -196,7 +207,6 @@ Third-party tags send shopper browsing data to the providers the store chose. Fo
 ## Open questions
 
 - Whether to trust `X-Forwarded-For` behind nginx for the per-client CSP report rate limit (today it is effectively per proxy), and the cache is LocMem, so rate buckets are per process.
-- Whether session-replay (Hotjar, Clarity) and advanced-matching providers (Meta, TikTok automatic matching) should be limited to the `general` zone, because they run on checkout-zone pages that have form input.
 - The entitlement cache in `apps/subscriptions/signals.py` is cleared inside the transaction rather than on commit, so turning a feature off can fail open for up to 300 s, and a rolled-back change can stay cached. This is pre-existing and will be a separate follow-up.
 - The pre-existing `HeadersLoggingMiddleware` logs request headers, including `HTTP_COOKIE`, when `DEBUG` is on.
 - The CSP has no `default-src`, `img-src` or `form-action`.
