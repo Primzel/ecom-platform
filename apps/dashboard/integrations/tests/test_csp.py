@@ -119,6 +119,28 @@ class MiddlewareTests(TenantTestCase):
         policy = response['Content-Security-Policy-Report-Only']
         self.assertIn('https://js.stripe.com', policy)  # treated as payment
 
+    def test_flatpage_flag_cannot_loosen_payment_or_dashboard(self):
+        def run(path, resolved):
+            request = RequestFactory().get(path)
+
+            def view(req):
+                req.resolver_match = resolve(path) if resolved else None
+                req.integrations_flatpage = True
+                req.integrations_zone = zones.GENERAL
+                req.integrations_tags = GA4_TAGS
+                return HttpResponse('<html></html>')
+            return IntegrationsCspMiddleware(view)(request)
+        sensitive = reverse('password-reset-confirm', args=['ACMETESTUID', 'ACME-TEST-TOKEN'])
+        d = directives(run(sensitive, True)['Content-Security-Policy-Report-Only'])
+        self.assertNotIn('https://cdn.example.test', d['script-src'])
+        self.assertIn('https://js.stripe.com', d['script-src'])
+        d = directives(run('/ipn/acme-test/', False)['Content-Security-Policy-Report-Only'])
+        self.assertNotIn('https://www.googletagmanager.com', d['script-src'])
+        self.assertNotIn('Content-Security-Policy-Report-Only', run(reverse('dashboard:index'), True))
+        # An unresolved path flagged as a flatpage is a CMS page: general.
+        d = directives(run('/acme-test-page/', False)['Content-Security-Policy-Report-Only'])
+        self.assertIn('https://cdn.example.test', d['script-src'])
+
     def test_dashboard_and_non_html_get_no_header(self):
         _, response = self.run_middleware(reverse('dashboard:index'), HttpResponse('<html></html>'))
         self.assertNotIn('Content-Security-Policy-Report-Only', response)

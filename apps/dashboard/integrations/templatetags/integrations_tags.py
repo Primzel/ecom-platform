@@ -15,7 +15,11 @@ def prepare(context):
     if request is None:
         return None
     if not hasattr(request, 'integrations_tags'):
-        zone = zones.zone_for(request, flatpage='flatpage' in context)
+        # The flatpage fallback runs after URL resolution failed, so only the template knows it is a CMS page. The
+        # middleware reads this flag too, so its header matches what rendered; zone_for ignores it on any page that
+        # resolved, and on payment and dashboard paths.
+        request.integrations_flatpage = 'flatpage' in context
+        zone = zones.zone_for(request, flatpage=request.integrations_flatpage)
         tenant = getattr(request, 'tenant', None) or getattr(connection, 'tenant', None)
         request.integrations_zone = zone
         request.integrations_tags = services.active_tags(tenant, zone)

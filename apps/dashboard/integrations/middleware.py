@@ -16,7 +16,7 @@ class IntegrationsCspMiddleware:
         response = self.get_response(request)
         if 'text/html' not in response.get('Content-Type', ''):
             return response
-        zone = zones.zone_for(request)
+        zone = zones.zone_for(request, flatpage=getattr(request, 'integrations_flatpage', False) is True)
         claimed = getattr(request, 'integrations_zone', None)
         if claimed:
             # Only the path decides DASHBOARD; a template-claimed DASHBOARD would drop the header, so it counts as PAYMENT.

@@ -103,6 +103,7 @@ Zones are assigned by an allow-list of URL names. A URL name not in the list is 
 - **Sensitive pages render no third-party scripts** (they are in the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, profile delete, order detail and order line (the URL carries the order number), and every wishlist page whose URL carries the wishlist key (`wishlists:detail` and the `customer:wishlists-*` pages). A guard test walks the storefront URL resolver and fails if any route with a `key`, `token`, `hash`, `order_number`, `uidb64` or similar parameter is outside the `payment` zone.
 - Any `checkout:*` page that is not explicitly listed is treated as a payment page.
 - An unknown zone gets the payment CSP. A template cannot claim the `dashboard` zone; a claim is treated as `payment`.
+- CMS pages (flatpages) are served by the fallback middleware after URL resolution fails, so only the template knows the page is a flatpage. The template tag records that on the request and the CSP middleware uses the same flag, so the header matches the rendered tags. The flag only applies to a path that did not resolve and is not a payment or dashboard path, so a template cannot loosen those zones.
 
 This supports PCI DSS 4.0 req. 6.4.3 (inventory and authorization of payment-page scripts) and 11.6.1 (change detection) by keeping payment pages free of third-party code.
 
