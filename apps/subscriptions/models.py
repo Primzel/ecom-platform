@@ -158,3 +158,21 @@ class SubscriptionSettings(models.Model):
     def load(cls):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
+
+
+class EntitlementsVersion(models.Model):
+    """Cache-validation tokens for resolved entitlements, read from the database by every server process.
+
+    `scope` 0 covers every store (tiers and entitlements); any other value is one store's tenant pk (its
+    subscription and overrides). A change replaces the token in the change's own transaction, so other processes
+    see the new token only once the change commits, and a rolled-back change leaves the old token (and so every
+    cache entry built from it) as it was. Tokens are random, never counters, so a rolled-back token never recurs.
+    No foreign key: a row for a deleted store is harmless and a tenant delete must not depend on this table.
+    """
+    ALL_STORES = 0
+
+    scope = models.PositiveBigIntegerField(primary_key=True)
+    token = models.UUIDField()
+
+    def __str__(self):
+        return 'entitlements version {}'.format(self.scope)
