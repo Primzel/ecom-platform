@@ -1,5 +1,26 @@
+import logging
+from functools import wraps
+
+from django.core.exceptions import PermissionDenied
 from django.utils.translation import gettext_lazy as _
 from oscar.core.application import OscarDashboardConfig
+
+logger = logging.getLogger('primzel.integrations')
+
+
+def _audit_denial(user, object_type, **details):
+    from apps.dashboard.integrations import services
+    services.record_denial(user, object_type, **details)
+
+
+def _on_feature_blocked(sender, request=None, feature='', **kwargs):
+    """Entitlement denial made by the tier middleware before the view ran. Never raises."""
+    try:
+        user = getattr(request, 'user', None)
+        if str(feature).startswith('integrations.') and user is not None and user.is_authenticated:
+            _audit_denial(user, 'feature', feature=str(feature))
+    except Exception as error:  # noqa: BLE001 (auditing must not break the response)
+        logger.error('denial_audit_failed error=%s', type(error).__name__)
 
 
 class IntegrationsConfig(OscarDashboardConfig):
@@ -37,6 +58,33 @@ class IntegrationsConfig(OscarDashboardConfig):
         ]
         return self.post_process_urls(urls)
 
+    def get_url_decorator(self, pattern):
+        decorator = super().get_url_decorator(pattern)
+        if decorator is None:
+            return None
+        url_name = pattern.name
+
+        def audited(view):
+            def reached(request, *args, **kwargs):
+                request._integrations_permission_ok = True
+                return view(request, *args, **kwargs)
+
+            protected = decorator(reached)
+
+            @wraps(view)
+            def wrapper(request, *args, **kwargs):
+                try:
+                    return protected(request, *args, **kwargs)
+                except PermissionDenied:
+                    # Only the permission check's own denial; services audit theirs (and entitlement ones).
+                    if not getattr(request, '_integrations_permission_ok', False) and request.user.is_authenticated:
+                        _audit_denial(request.user, 'permission', permission=url_name)
+                    raise
+            return wrapper
+        return audited
+
     def ready(self):
         super().ready()
+        from apps.subscriptions.signals import feature_blocked
+        feature_blocked.connect(_on_feature_blocked, dispatch_uid='integrations_feature_blocked')
         from apps.dashboard.integrations import signals  # noqa: F401 (connects receivers)

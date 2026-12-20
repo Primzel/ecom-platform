@@ -26,6 +26,8 @@ class PermissionMixin:
         user = request.user
         if not (user.is_authenticated and user.is_active and user.is_staff
                 and any(user.has_perm(perm) for perm in self.permissions)):
+            if user.is_authenticated:
+                services.record_denial(user, 'permission', permission=request.resolver_match.url_name)
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
@@ -84,7 +86,7 @@ class ScriptListView(PermissionMixin, ListView):
     context_object_name = 'scripts'
 
     def get_queryset(self):
-        return CustomScript.objects.order_by('display_order', 'pk')
+        return CustomScript.objects.select_related('updated_by').order_by('display_order', 'pk')
 
 
 class ScriptFormView(PermissionMixin, View):
@@ -92,11 +94,11 @@ class ScriptFormView(PermissionMixin, View):
     http_method_names = ['get', 'post']
 
     def get(self, request, script_id=None):
-        script = get_object_or_404(CustomScript, pk=script_id) if script_id else None
+        script = get_object_or_404(CustomScript, pk=script_id) if script_id is not None else None
         return self.render_page(request, CustomScriptForm(initial=CustomScriptForm.initial_for(script)), script)
 
     def post(self, request, script_id=None):
-        script = get_object_or_404(CustomScript, pk=script_id) if script_id else None
+        script = get_object_or_404(CustomScript, pk=script_id) if script_id is not None else None
         form = CustomScriptForm(request.POST)
         if not form.is_valid():
             return self.render_page(request, form, script, status=400)

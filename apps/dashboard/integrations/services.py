@@ -44,6 +44,11 @@ def _record(action, user, object_type, object_id='', **details):
                       object_id or '-', user_id, connection.schema_name)
 
 
+def record_denial(user, object_type, **details):
+    """Audit a denial made outside services (URL or view layer). Details must never carry user input."""
+    _record('denied', user, object_type, '', **details)
+
+
 def require(user, perm):
     """Data-layer authorisation, in addition to the views': deny unless active staff with the permission."""
     allowed = (user is not None and user.is_authenticated and user.is_active and user.is_staff

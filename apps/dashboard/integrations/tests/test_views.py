@@ -2,11 +2,19 @@ from django.test import override_settings
 from django.urls import reverse
 from django_tenants.test.client import TenantClient
 
-from apps.dashboard.integrations.models import ConsentSettings, CustomScript, Integration
+from apps.dashboard.integrations.models import ConsentSettings, CustomScript, Integration, IntegrationEvent
 from apps.dashboard.integrations.tests.utils import TenantTestCase, make_user, manager, scripter, set_feature
 from apps.subscriptions.resolver import invalidate_tenant
 
 NS = 'dashboard:integrations:'
+
+
+def script_form(**overrides):
+    data = {'name': 'ACME-TEST Script', 'placement': 'body_end', 'kind': 'inline', 'code': 'window.acme = 1;',
+            'src_url': '', 'allowed_hosts': '', 'consent_category': 'analytics', 'enabled': 'on',
+            'acknowledge': 'on', 'version': ''}
+    data.update(overrides)
+    return data
 
 
 class ViewTestCase(TenantTestCase):
@@ -79,11 +87,7 @@ class IntegrationPageTests(ViewTestCase):
 
 class ScriptPageTests(ViewTestCase):
     def form(self, **overrides):
-        data = {'name': 'ACME-TEST Script', 'placement': 'body_end', 'kind': 'inline', 'code': 'window.acme = 1;',
-                'src_url': '', 'allowed_hosts': '', 'consent_category': 'analytics', 'enabled': 'on',
-                'acknowledge': 'on', 'version': ''}
-        data.update(overrides)
-        return data
+        return script_form(**overrides)
 
     def test_create_update_delete(self):
         client = self.as_user(scripter())
@@ -124,11 +128,87 @@ class EscapingAndActivityTests(ViewTestCase):
         self.assertNotContains(response, '<b>x</b>')
         response = client.get(reverse(NS + 'script-list'))
         self.assertContains(response, 'ACME-TEST &lt;b&gt;x&lt;/b&gt;')
-        client.post(reverse(NS + 'script-create'), ScriptPageTests.form(self))
+        client.post(reverse(NS + 'script-create'), script_form())
         self.assertContains(client.get(reverse(NS + 'activity')), 'script_created')
 
     def test_missing_script_is_404(self):
         client = self.as_user(scripter())
         self.assertEqual(client.post(reverse(NS + 'script-update', args=(999999,)),
-                                     ScriptPageTests.form(self)).status_code, 404)
+                                     script_form()).status_code, 404)
         self.assertEqual(client.post(reverse(NS + 'script-delete', args=(999999,)), {}).status_code, 404)
+
+
+class HelpTextTests(ViewTestCase):
+    def test_form_labels_and_help_text_contain_no_markup(self):
+        """Oscar renders label and help_text with |safe, so none may contain < > or &."""
+        from apps.dashboard.integrations import catalog
+        from apps.dashboard.integrations.forms import ConsentForm, CustomScriptForm, IntegrationForm
+        forms = [CustomScriptForm(), ConsentForm()] + [IntegrationForm(p) for p in catalog.all_providers()]
+        for form in forms:
+            for name, field in form.fields.items():
+                for text in (field.label, field.help_text):
+                    with self.subTest(form=type(form).__name__, field=name):
+                        self.assertFalse(set('<>&') & set(str(text or '')), text)
+
+    def test_script_pages_render_no_script_element_from_the_form(self):
+        script = CustomScript.objects.create(name='ACME-TEST', code='1;')
+        client = self.as_user(scripter())
+        reference = client.get(reverse(NS + 'script-list')).content.decode().lower().count('<script')
+        for url in (reverse(NS + 'script-create'), reverse(NS + 'script-update', args=(script.pk,))):
+            body = client.get(url).content.decode()
+            self.assertEqual(body.lower().count('<script'), reference, url)
+            self.assertIn('without script tags', body)
+
+
+class DenialAuditTests(ViewTestCase):
+    def denied(self, **filters):
+        return IntegrationEvent.objects.filter(action='denied', **filters)
+
+    def test_permission_denial_is_audited(self):
+        client = self.as_user(manager())
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            response = client.post(reverse(NS + 'script-create'), script_form())
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(CustomScript.objects.exists())
+        event = self.denied(object_type='permission').get()
+        self.assertEqual(event.details, {'permission': 'script-create'})
+        self.assertEqual(sum('integrations_audit action=denied' in line for line in logs.output), 1)
+
+    def test_anonymous_is_redirected_without_audit(self):
+        response = self.client.get(reverse(NS + 'script-list'))
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.denied().exists())
+
+    def test_entitlement_denial_is_audited(self):
+        set_feature(self.tenant, 'integrations.catalog', False)
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            response = self.as_user(manager()).get('/dashboard/integrations/')
+        self.assertEqual(response.status_code, 403)
+        self.assertTemplateUsed(response, 'subscriptions/upgrade.html')
+        event = self.denied(object_type='feature').get()
+        self.assertEqual(event.details, {'feature': 'integrations.catalog'})
+        self.assertEqual(sum('integrations_audit action=denied' in line for line in logs.output), 1)
+
+    def test_other_features_are_not_recorded(self):
+        from apps.subscriptions.signals import feature_blocked
+        feature_blocked.send(sender=None, request=type('R', (), {'user': manager()})(), feature='dashboard.banners')
+        self.assertFalse(self.denied().exists())
+
+    def test_cross_permission_posts_are_forbidden_and_change_nothing(self):
+        script = CustomScript.objects.create(name='ACME-TEST', code='1;')
+        client = self.as_user(manager())
+        for url, data in ((reverse(NS + 'script-update', args=(script.pk,)), script_form(name='ACME-TEST X', version='1')),
+                          (reverse(NS + 'script-delete', args=(script.pk,)), {'version': '1'})):
+            self.assertEqual(client.post(url, data).status_code, 403, url)
+        script.refresh_from_db()
+        self.assertEqual((script.name, script.version), ('ACME-TEST', 1))
+        client = self.as_user(scripter())
+        self.assertEqual(client.post(reverse(NS + 'integration-update', args=('ga4',)),
+                                     {'ga4-enabled': 'on', 'ga4-measurement_id': 'G-TEST0001'}).status_code, 403)
+        self.assertEqual(client.post(reverse(NS + 'consent'), {'banner_enabled': 'on', 'banner_text': 'x'}).status_code,
+                         403)
+        self.assertFalse(Integration.objects.exists())
+        self.assertFalse(ConsentSettings.objects.exists())
+
+    def test_activity_rejects_post(self):
+        self.assertEqual(self.as_user(manager()).post(reverse(NS + 'activity'), {}).status_code, 405)

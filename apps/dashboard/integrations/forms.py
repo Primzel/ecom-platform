@@ -38,7 +38,7 @@ class CustomScriptForm(forms.Form):
     code = forms.CharField(label=_('JavaScript'), required=False, strip=False,
                            widget=forms.Textarea(attrs={'rows': 12, 'spellcheck': 'false',
                                                         'class': 'text-monospace'}),
-                           help_text=_('JavaScript only, without <script> tags. Up to 20 KB.'))
+                           help_text=_('JavaScript only, without script tags. Up to 20 KB.'))
     src_url = forms.CharField(label=_('Script URL'), required=False, max_length=2048,
                               help_text=_('An https:// address on one of the allowed hosts, using only ASCII characters '
                                           '(xn-- form for international domain names).'))
