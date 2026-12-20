@@ -1,3 +1,5 @@
+import re
+
 from django.test import RequestFactory, SimpleTestCase
 from django.urls import URLResolver, get_resolver, resolve, reverse
 
@@ -87,3 +89,50 @@ class ZoneTests(SimpleTestCase):
     def test_account_credential_pages_are_sensitive(self):
         self.assertLessEqual({'customer:profile-delete', 'customer:register'}, zones.SENSITIVE_URL_NAMES)
         self.assertEqual(zones.zone_for_name('customer:login'), zones.CHECKOUT)
+
+
+# Route parameters that carry a secret, a capability, or an identifier third parties must not see in the URL.
+CAPABILITY_PARAMS = re.compile(r'<(?:\w+:)?(?:\w*key|\w*token|\w*hash|order_number|uidb64|uid|secret\w*|code)>'
+                               r'|\(\?P<(?:\w*key|\w*token|hash|order_number|uidb64|uid|secret\w*|code)>')
+# Patterns that may keep such a parameter outside the payment zone, each with the reason. Keep this empty unless a
+# page truly has to load third-party tags.
+CAPABILITY_ALLOW_LIST = {}
+
+
+def storefront_routes(resolver=None, prefix='', namespace=''):
+    """(route text, view name) for every storefront pattern; dashboard and admin are skipped."""
+    resolver = resolver or get_resolver()
+    for pattern in resolver.url_patterns:
+        route = prefix + str(pattern.pattern)
+        if isinstance(pattern, URLResolver):
+            if pattern.namespace in ('dashboard', 'admin') or route.lstrip('^').startswith(('dashboard', 'admin')):
+                continue
+            yield from storefront_routes(pattern, route,
+                                         namespace + (pattern.namespace + ':' if pattern.namespace else ''))
+        else:
+            yield route, (namespace + pattern.name) if pattern.name else None
+
+
+class CapabilityUrlGuardTests(SimpleTestCase):
+    def test_secret_and_order_urls_are_named_payment_pages(self):
+        found, offenders = [], []
+        for route, name in storefront_routes():
+            if not CAPABILITY_PARAMS.search(route) or name in CAPABILITY_ALLOW_LIST:
+                continue
+            found.append(name)
+            if name is None or zones.zone_for_name(name) != zones.PAYMENT:
+                offenders.append((name, route))
+        self.assertIn('password-reset-confirm', found)  # the walk does see capability routes
+        self.assertEqual(offenders, [])
+
+    def test_wishlist_and_order_pages_resolve_to_payment(self):
+        paths = [
+            reverse('wishlists:detail', args=['ACMETESTKEY']),
+            reverse('customer:wishlists-detail', args=['ACMETESTKEY']),
+            reverse('customer:wishlists-update', args=['ACMETESTKEY']),
+            reverse('customer:order', args=['ACME-TEST-001']),
+            reverse('customer:order-line', args=['ACME-TEST-001', 1]),
+        ]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(zones.zone_for(request_for(path)), zones.PAYMENT)

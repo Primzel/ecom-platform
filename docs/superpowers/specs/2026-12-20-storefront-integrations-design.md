@@ -100,7 +100,7 @@ So sign-in, account, address and thank-you pages send no shopper form data to th
 
 Zones are assigned by an allow-list of URL names. A URL name not in the list is treated as `checkout` (restrictive default), with these exceptions:
 
-- **Sensitive pages render no third-party scripts** (they are in the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, and profile delete.
+- **Sensitive pages render no third-party scripts** (they are in the `payment` zone): password reset and confirm, change password, anonymous order status, alert confirm and cancel by key, register, profile delete, order detail and order line (the URL carries the order number), and every wishlist page whose URL carries the wishlist key (`wishlists:detail` and the `customer:wishlists-*` pages). A guard test walks the storefront URL resolver and fails if any route with a `key`, `token`, `hash`, `order_number`, `uidb64` or similar parameter is outside the `payment` zone.
 - Any `checkout:*` page that is not explicitly listed is treated as a payment page.
 - An unknown zone gets the payment CSP. A template cannot claim the `dashboard` zone; a claim is treated as `payment`.
 

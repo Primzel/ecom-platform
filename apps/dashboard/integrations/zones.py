@@ -17,11 +17,16 @@ CHECKOUT_URL_NAMES = frozenset({
     'checkout:index', 'checkout:shipping-address', 'checkout:shipping-method', 'checkout:thank-you',
     'checkout:user-address-update', 'checkout:user-address-delete',
 })
-# Pages whose URL carries a secret or capability token, plus password reset/change and account credential
-# pages: no third-party scripts (treated as PAYMENT).
+# Pages whose URL carries a secret or capability token (wishlist keys, reset tokens, order hashes) or the order
+# number, plus password reset/change and account credential pages: no third-party scripts (treated as PAYMENT).
+# test_zones.CapabilityUrlGuardTests fails if a storefront route with such a parameter is missing here.
 SENSITIVE_URL_NAMES = frozenset({
     'password-reset-confirm', 'password-reset', 'customer:anon-order', 'customer:alerts-confirm',
     'customer:alerts-cancel-by-key', 'customer:change-password', 'customer:profile-delete', 'customer:register',
+    'customer:order', 'customer:order-line',
+    'wishlists:detail', 'customer:wishlists-detail', 'customer:wishlists-update', 'customer:wishlists-delete',
+    'customer:wishlists-add-product', 'customer:wishlists-remove-product',
+    'customer:wishlists-move-product-to-another',
 })
 PAYMENT_PATH_PREFIXES = ('/ipn/',)
 # Strictest first. An unknown zone ranks as PAYMENT.
