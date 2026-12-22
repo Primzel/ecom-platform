@@ -45,8 +45,8 @@
         <div class="form-group d-flex align-items-center">
             <input class="custom-select mr-3" style="width: 5rem;" name="quantity" type="number" min="1" value="1" aria-label="{% trans 'Quantity' %}"/>
             <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="{% trans 'Adding...' %}"
-                    {% if not session.availability.is_available_to_buy %}disabled="disabled"{% endif %}>
-                <i class="czi-cart font-size-lg mr-2"></i>{% trans "Add to Cart" %}
+                    {% if not session.availability.is_available_to_buy or not session.price.exists %}disabled="disabled"{% endif %}>
+                <i class="czi-cart font-size-lg mr-2"></i>{% if not session.price.exists %}{% trans "Unavailable" %}{% elif not session.availability.is_available_to_buy %}{% trans "Out of stock" %}{% else %}{% trans "Add to Cart" %}{% endif %}
             </button>
         </div>
     </form>

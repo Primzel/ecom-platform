@@ -4,7 +4,7 @@
 
 {% purchase_info_for_product request product as session %}
 
-{% if session.availability.is_available_to_buy %}
+{% if session.availability.is_available_to_buy and session.price.exists %}
 <form action="{% url 'basket:add' pk=product.pk %}" class="" method="post">
     {% csrf_token %}
     {# Only used for products without options, so quantity is the only field. No id: many cards share a page. #}
@@ -14,7 +14,6 @@
     </button>
 </form>
 {% else %}
-<button class="btn btn-primary btn-sm btn-block mb-2" disabled="disabled"
-        data-target="#cart-toast"><i class="czi-cart font-size-sm mr-1"></i>{% trans "Add to Cart" %}
+<button class="btn btn-primary btn-sm btn-block mb-2" type="button" disabled="disabled"><i class="czi-cart font-size-sm mr-1"></i>{% if session.price.exists %}{% trans "Out of stock" %}{% else %}{% trans "Unavailable" %}{% endif %}
 </button>
 {% endif %}
