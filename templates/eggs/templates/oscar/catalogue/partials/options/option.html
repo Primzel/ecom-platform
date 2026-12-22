@@ -1,11 +1,14 @@
+{% load i18n %}
+{% comment %}
+    Select for one variant attribute. Nothing is pre-selected, so the customer
+    has to choose; the basket script checks the combination before adding.
+{% endcomment %}
 <div class="d-flex justify-content-between align-items-center pb-1">
-    <label class="font-weight-medium" for="product-{{ key }}">{{ key }}:</label>
-{#    <a class="nav-link-style font-size-sm" href="#size-chart" data-toggle="modal">#}
-{#    <i class="czi-ruler lead align-middle mr-1 mt-n1"></i>Size guide#}
-{#    </a>#}
+    <label class="font-weight-medium" for="{{ id_prefix }}-{{ product.id }}-{{ key|slugify }}">{{ key }}:</label>
 </div>
-<select class="custom-select" required="" name="{{ key }}" id="product-{{ key }}">
+<select class="custom-select mb-3" name="{{ key }}" id="{{ id_prefix }}-{{ product.id }}-{{ key|slugify }}" data-variant-attr="{{ key }}">
+    <option value="" selected>{% blocktrans %}Choose {{ key }}{% endblocktrans %}</option>
     {% for label, ids in options %}
-        <option value="{{ ids|join:',' }}" {% if forloop.first %}selected{% endif %}>{{ label }}</option>
+        <option value="{{ ids|join:',' }}">{{ label }}</option>
     {% endfor %}
 </select>

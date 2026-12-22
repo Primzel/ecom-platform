@@ -2,26 +2,47 @@
 {% load purchase_info_tags %}
 {% load i18n %}
 
-{% purchase_info_for_product request product as session %}
-
-
-
-<form class="mb-grid-gutter" method="post" id="quick-view-add-to-basket-form" onsubmit="return addToBasketFormHandler(this)">
-    {% csrf_token %}
-    {% if not product.is_parent %}
-    <input type="hidden" name="product" value="{{product.id}}" />
-    {% endif %}
-    <div class="form-group">
-
-        {% render_variant_descriptors product %}
-
-    </div>
-    <div class="form-group d-flex align-items-center">
-        <input class="custom-select mr-3" style="width: 5rem;" name="quantity" type="number" min="1" value="1"/>
-        {% if session.availability.is_available_to_buy %}
-            <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="Adding..."><i class="czi-cart font-size-lg mr-2"></i>Add to Cart</button>
-        {% else %}
-            <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="Adding..." disabled="disabled"><i class="czi-cart font-size-lg mr-2"></i>Add to Cart</button>
-        {% endif %}
+{% comment %}
+    Add-to-cart form for the product detail page and the quick view.
+    Parent products: basket.js picks the child from the selected options (see
+    partials/product.html for the data-* contract). The id prefix "qv" keeps
+    ids apart from the same product's listing card.
+    Other products post straight to their own basket:add URL.
+{% endcomment %}
+{% if product.is_parent %}
+    {% variant_info product as vinfo %}
+    <form class="mb-grid-gutter" method="post" id="quick-view-add-to-basket-form"
+          action="{% url 'basket:add' pk=product.pk %}" data-variant-form
+          data-add-url-template="{% url 'basket:add' pk=0 %}"
+          data-variants-id="qv-{{ product.id }}-variants"
+          data-msg-choose="{% trans 'Please choose a %(attr)s.' %}"
+          data-msg-unavailable="{% trans 'This combination is not available.' %}">
+        {% csrf_token %}
+        <div class="form-group">
+            {% render_variant_descriptors product "qv" vinfo %}
         </div>
-</form>
+        <div class="text-danger font-size-sm pb-2" data-variant-error role="alert" hidden></div>
+        <div class="form-group d-flex align-items-center">
+            <input class="custom-select mr-3" style="width: 5rem;" name="quantity" type="number" min="1" value="1" aria-label="{% trans 'Quantity' %}"/>
+            <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="{% trans 'Adding...' %}"
+                    {% if not vinfo.any_available %}disabled="disabled"{% endif %}>
+                <i class="czi-cart font-size-lg mr-2"></i>{% if vinfo.any_available %}{% trans "Add to Cart" %}{% else %}{% trans "Out of stock" %}{% endif %}
+            </button>
+        </div>
+    </form>
+    {% with pid=product.id|stringformat:"s" %}{% with script_id="qv-"|add:pid|add:"-variants" %}
+    {{ vinfo.variants|json_script:script_id }}
+    {% endwith %}{% endwith %}
+{% else %}
+    {% purchase_info_for_product request product as session %}
+    <form class="mb-grid-gutter" method="post" id="quick-view-add-to-basket-form" action="{% url 'basket:add' pk=product.pk %}">
+        {% csrf_token %}
+        <div class="form-group d-flex align-items-center">
+            <input class="custom-select mr-3" style="width: 5rem;" name="quantity" type="number" min="1" value="1" aria-label="{% trans 'Quantity' %}"/>
+            <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="{% trans 'Adding...' %}"
+                    {% if not session.availability.is_available_to_buy %}disabled="disabled"{% endif %}>
+                <i class="czi-cart font-size-lg mr-2"></i>{% trans "Add to Cart" %}
+            </button>
+        </div>
+    </form>
+{% endif %}

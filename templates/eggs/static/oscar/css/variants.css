@@ -1,0 +1,5 @@
+/* Variant values that can't go with the current selection (set by js/src/basket.js). */
+.custom-option-label.variant-unavailable,
+option.variant-unavailable {
+    opacity: .35;
+}

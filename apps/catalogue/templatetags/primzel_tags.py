@@ -1,7 +1,10 @@
-from celery.worker.state import total_count
 from django import template
-from oscar.apps.catalogue.models import ProductAttributeValue
-from oscar.apps.partner.models import StockRecord
+from django.db.models import Prefetch
+from oscar.core.loading import get_class, get_model
+from oscar.templatetags.currency_filters import currency as currency_filter
+
+ProductAttributeValue = get_model('catalogue', 'ProductAttributeValue')
+Selector = get_class('partner.strategy', 'Selector')
 
 register = template.Library()
 
@@ -17,34 +20,79 @@ def product_options(context, product):
     return options
 
 
-# templatetags.py
-
-def _get_variant_descriptors(product):
-    descriptors = {}
-    for child in product.children.all():
-        stock_record = StockRecord.objects.filter(product_id=child.id).first()
-        if stock_record:
-            num_in_stock = stock_record.num_in_stock or 0
-        else:
-            num_in_stock = 0  # Handle the case where no stock record exists
-
-        if num_in_stock > 0 or not product.product_class.track_stock:
-            for attribute_value in ProductAttributeValue.objects.filter(product=child).select_related('product',
-                                                                                                      'attribute'):
-                attribute_name, value = attribute_value.attribute.name, attribute_value.value
-
-                # Add product IDs for attribute values
-                descriptors.setdefault(attribute_name, {}).setdefault(value, set()).add(attribute_value.product_id)
-
-    # In general, we want things sorted when we output them
-    return sorted((attribute, value_map.items()) for attribute, value_map in descriptors.items())
+def _strategy(context):
+    request = context.get('request')
+    strategy = getattr(request, 'strategy', None)
+    return strategy or Selector().strategy(request=request, user=getattr(request, 'user', None))
 
 
-@register.inclusion_tag('oscar/catalogue/partials/variant_descriptors.html')
-def render_variant_descriptors(product):
+def get_variant_info(product, strategy):
+    """
+    Variant data for a parent product's card or form, limited to children that
+    can be bought:
+
+    - ``descriptors``: ``[(attribute name, [(value, [child ids])])]``. Attribute
+      names are sorted; values keep the children's order.
+    - ``variants``: ``{child id (str): {'price': formatted price, 'available': True}}``,
+      for the client script.
+    - ``price_range``: ``{'min', 'max', 'currency'}``, or ``None`` when nothing
+      can be bought.
+    - ``any_available``: whether any child can be bought.
+
+    The number of queries doesn't depend on how many children there are.
+    """
+    if not product.is_parent:
+        return {'descriptors': [], 'variants': {}, 'price_range': None, 'any_available': False}
+
+    children = product.children.filter(is_public=True).order_by('pk').prefetch_related(
+        'stockrecords',
+        Prefetch('attribute_values',
+                 queryset=ProductAttributeValue.objects.select_related('attribute', 'value_option')),
+    )
+
+    descriptors, variants, prices, currency = {}, {}, [], None
+    for child in children:
+        # Availability reads the product class through child.parent; reuse the loaded parent.
+        child.parent = product
+        info = strategy.fetch_for_product(child)
+        if not (info.availability.is_available_to_buy and info.price.exists):
+            continue
+        price = info.price.excl_tax
+        currency = currency or info.price.currency
+        prices.append(price)
+        variants[str(child.pk)] = {'price': currency_filter(price, info.price.currency), 'available': True}
+        for attribute_value in child.attribute_values.all():
+            ids = descriptors.setdefault(attribute_value.attribute.name, {}).setdefault(
+                str(attribute_value.value), [])
+            ids.append(child.pk)
+
+    return {
+        'descriptors': sorted((name, list(values.items())) for name, values in descriptors.items()),
+        'variants': variants,
+        'price_range': {'min': min(prices), 'max': max(prices), 'currency': currency} if prices else None,
+        'any_available': bool(variants),
+    }
+
+
+@register.simple_tag(takes_context=True)
+def variant_info(context, product):
+    """``{% variant_info product as info %}``: see ``get_variant_info``."""
+    return get_variant_info(product, _strategy(context))
+
+
+@register.inclusion_tag('oscar/catalogue/partials/variant_descriptors.html', takes_context=True)
+def render_variant_descriptors(context, product, id_prefix='variant', info=None):
+    """
+    Variant pickers for a parent product. ``id_prefix`` keeps DOM ids unique
+    when the same product appears more than once on a page (a card and its
+    quick view).
+    """
+    if info is None:
+        info = get_variant_info(product, _strategy(context))
     return {
         'product': product,
-        'descriptors': _get_variant_descriptors(product)
+        'id_prefix': id_prefix,
+        'descriptors': info['descriptors'],
     }
 
 

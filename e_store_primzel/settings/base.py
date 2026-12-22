@@ -82,7 +82,7 @@ AUTHENTICATION_BACKENDS = (
 
 HAYSTACK_CONNECTIONS = {
     'default': {
-        'ENGINE': 'haystack.backends.simple_backend.SimpleEngine',
+        'ENGINE': 'apps.search.backends.BrowsableSimpleEngine',
     },
 }
 OSCAR_INITIAL_ORDER_STATUS = 'Pending'

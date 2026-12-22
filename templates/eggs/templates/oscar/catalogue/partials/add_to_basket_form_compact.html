@@ -5,10 +5,10 @@
 {% purchase_info_for_product request product as session %}
 
 {% if session.availability.is_available_to_buy %}
-{% basket_form request product 'single' as basket_form %}
 <form action="{% url 'basket:add' pk=product.pk %}" class="" method="post">
     {% csrf_token %}
-    {{ basket_form.as_p }}
+    {# Only used for products without options, so quantity is the only field. No id: many cards share a page. #}
+    <input type="hidden" name="quantity" value="1">
     <button class="btn btn-primary btn-sm btn-block mb-2" type="submit" data-toggle="toast" data-loading-text="{% trans 'Adding...' %}"
             data-target="#cart-toast"><i class="czi-cart font-size-sm mr-1"></i>{% trans "Add to Cart" %}
     </button>
