@@ -35,9 +35,9 @@
 </style>
 <div class="card">
     <div class="card-header" role="tab">
-        <h3 class="accordion-heading"><a href="#card" data-toggle="collapse" class="collapsed" aria-expanded="false"><i class="czi-card font-size-lg mr-2 mt-n1 align-middle"></i>Pay with Credit Card<span class="accordion-indicator"><i data-feather="chevron-up"></i></span></a></h3>
+        <h3 class="accordion-heading"><a href="#card-{{ payment_method.id }}" data-toggle="collapse" class="collapsed" aria-expanded="false"><i class="czi-card font-size-lg mr-2 mt-n1 align-middle"></i>{{ payment_method.title }}<span class="accordion-indicator"><i data-feather="chevron-up"></i></span></a></h3>
     </div>
-    <div class="collapse" id="card" data-parent="#payment-method" role="tabpanel" style="">
+    <div class="collapse" id="card-{{ payment_method.id }}" data-parent="#payment-method" role="tabpanel" style="">
         <div class="card-body">
             <p class="font-size-sm">We accept following credit cards:&nbsp;&nbsp;
                 <img class="d-inline-block align-middle" src="{% static 'oscar/img/cards.png' %}" style="width: 187px;" alt="Cerdit Cards">
@@ -59,19 +59,19 @@
                             <div class="jp-card-logo jp-card-maestro">Maestro</div>
                             <div class="jp-card-logo jp-card-amex"></div>
                             <div class="jp-card-logo jp-card-discover">discover</div><div class="jp-card-logo jp-card-dinersclub"></div><div class="jp-card-logo jp-card-dankort"><div class="dk"><div class="d"></div><div class="k"></div></div></div><div class="jp-card-logo jp-card-jcb"><div class="j">J</div><div class="c">C</div><div class="b">B</div></div><div class="jp-card-lower"><div class="jp-card-shiny"></div><div class="jp-card-cvc jp-card-display">•••</div><div class="jp-card-number jp-card-display">•••• •••• •••• ••••</div><div class="jp-card-name jp-card-display">Full Name</div><div class="jp-card-expiry jp-card-display" data-before="month/year" data-after="validthru">••/••</div></div></div><div class="jp-card-back"><div class="jp-card-bar"></div><div class="jp-card-cvc jp-card-display">•••</div><div class="jp-card-shiny"></div></div></div></div></div>
-            <form action="{% url "checkout:preview"%}" method="post" id="payment-form" class="interactive-credit-card row">
+            <form action="{% url "checkout:preview"%}" method="post" id="payment-form-{{ payment_method.id }}" class="interactive-credit-card row">
             {% csrf_token %}
 
             <input name="payment_method" type="hidden" value="{{payment_method.id}}">
 
-            <div class="form-group col-sm-6" id="card-element">
+            <div class="form-group col-sm-6" id="card-element-{{ payment_method.id }}">
 
             </div>
             <div class="col-sm-6">
                 <button class="btn btn-outline-primary btn-block mt-0" type="submit">Submit</button>
             </div>
             <!-- Used to display form errors. -->
-            <div id="card-errors" role="alert"></div>
+            <div id="card-errors-{{ payment_method.id }}" role="alert"></div>
             </form>
         </div>
     </div>
@@ -79,16 +79,14 @@
 
 
 
+
 <script type="text/javascript">
-    // Create a Stripe client.
-    onload=function () {
-        var stripe = Stripe('{{payment_method.publishable_key}}');
-
-        // Create an instance of Elements.
+    // Included once per Stripe method (#69): every id carries the method's id, and each copy adds its own load
+    // listener instead of assigning window.onload, which only the last copy used to keep.
+    window.addEventListener('load', function () {
+        var methodId = '{{ payment_method.id|escapejs }}';
+        var stripe = Stripe('{{ payment_method.publishable_key|escapejs }}');
         var elements = stripe.elements();
-
-        // Custom styling can be passed to options when creating an Element.
-        // (Note that this demo uses a wider set of styles than the guide below.)
         var style = {
             base: {
                 color: '#32325d',
@@ -104,52 +102,31 @@
                 iconColor: '#fa755a'
             }
         };
-
-        // Create an instance of the card Element.
         var card = elements.create('card', {style: style});
+        card.mount('#card-element-{{ payment_method.id|escapejs }}');
 
-        // Add an instance of the card Element into the `card-element` <div>.
-        card.mount('#card-element');
+        var form = document.getElementById('payment-form-' + methodId);
+        var errors = document.getElementById('card-errors-' + methodId);
 
-        // Handle real-time validation errors from the card Element.
-        card.on('change', function(event) {
-            var displayError = document.getElementById('card-errors');
-            if (event.error) {
-                displayError.textContent = event.error.message;
-            } else {
-                displayError.textContent = '';
-            }
+        card.on('change', function (event) {
+            errors.textContent = event.error ? event.error.message : '';
         });
 
-        // Handle form submission.
-        var form = document.getElementById('payment-form');
-        form.addEventListener('submit', function(event) {
+        form.addEventListener('submit', function (event) {
             event.preventDefault();
-            stripe.createToken(card).then(function(result) {
+            stripe.createToken(card).then(function (result) {
                 if (result.error) {
-                    // Inform the user if there was an error.
-                    var errorElement = document.getElementById('card-errors');
-                    errorElement.textContent = result.error.message;
-                } else {
-                    // Send the token to your server.
-                    stripeTokenHandler(result.token);
+                    errors.textContent = result.error.message;
+                    return;
                 }
+                // Send only the token to the server; card details never touch the form.
+                var hiddenInput = document.createElement('input');
+                hiddenInput.setAttribute('type', 'hidden');
+                hiddenInput.setAttribute('name', 'stripe_token');
+                hiddenInput.setAttribute('value', result.token.id);
+                form.appendChild(hiddenInput);
+                form.submit();
             });
-            return false;
         });
-
-        // Submit the form with the token ID.
-        function stripeTokenHandler(token) {
-            // Insert the token ID into the form so it gets submitted to the server
-            var form = document.getElementById('payment-form');
-            var hiddenInput = document.createElement('input');
-            hiddenInput.setAttribute('type', 'hidden');
-            hiddenInput.setAttribute('name', 'stripe_token');
-            hiddenInput.setAttribute('value', token.id);
-            form.appendChild(hiddenInput);
-
-            // Submit the form
-            form.submit();
-        }
-    }
+    });
 </script>

@@ -1,18 +1,22 @@
+{% comment %}
+    Included once per cash-on-delivery method (payment_details.html), so every id carries the method's id:
+    with fixed ids every Select button submitted the first method's form (#69).
+{% endcomment %}
 <div class="card">
-    <form action="{% url "checkout:preview" %}" method="post" id="cod-form">
+    <form action="{% url "checkout:preview" %}" method="post" id="cod-form-{{ payment_method.id }}">
         {% csrf_token %}
         <input name="payment_method" type="hidden" value="{{ payment_method.id }}">
     </form>
     {% if payment_method.charges > 0 %}
         <div class="card-header" role="tab">
-            <h3 class="accordion-heading"><a href="#cod" data-toggle="collapse" class="collapsed" aria-expanded="false"><i
-                    class="czi-dollar-circle font-size-lg mr-2 mt-n1 align-middle"></i>Cash on Delivery<span
+            <h3 class="accordion-heading"><a href="#cod-{{ payment_method.id }}" data-toggle="collapse" class="collapsed" aria-expanded="false"
+                    aria-controls="cod-{{ payment_method.id }}"><i class="czi-dollar-circle font-size-lg mr-2 mt-n1 align-middle"></i>{{ payment_method.title }}<span
                     class="accordion-indicator"><i data-feather="chevron-up"></i></span></a></h3>
         </div>
-        <div class="collapse" id="cod" data-parent="#payment-method" role="tabpanel" style="">
+        <div class="collapse" id="cod-{{ payment_method.id }}" data-parent="#payment-method" role="tabpanel" style="">
             <p class="alert">You will be charged
                 <strong>{{ payment_method.charges|floatformat:2 }}<small>{{ payment_method.price_currency }}</small></strong> for this payment method.</p>
-            <button class="btn btn-primary btn-block" href="" type="submit" form="cod-form">
+            <button class="btn btn-primary btn-block" type="submit" form="cod-form-{{ payment_method.id }}">
                 <span class="d-none d-sm-inline">Select Payment Method</span>
                 <span class="d-inline d-sm-none">Next</span>
                 <i class="czi-arrow-right mt-sm-0 ml-1"></i>
@@ -20,12 +24,9 @@
         </div>
     {% else %}
         <div class="card-header">
-
-            <button href="#cod" data-toggle="collapse" class="btn" form="cod-form">
-                <h3 class="accordion-heading"><i class="czi-dollar-circle font-size-lg mr-2 mt-n1 align-middle"></i>Cash
-                    on Delivery</h3>
+            <button type="submit" class="btn" form="cod-form-{{ payment_method.id }}">
+                <h3 class="accordion-heading"><i class="czi-dollar-circle font-size-lg mr-2 mt-n1 align-middle"></i>{{ payment_method.title }}</h3>
             </button>
-
         </div>
     {% endif %}
 </div>
