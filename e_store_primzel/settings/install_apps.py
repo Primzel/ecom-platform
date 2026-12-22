@@ -52,6 +52,7 @@ PRIMZEL_APPS = [
     'apps.dashboard.banners.apps.BannersConfig',
     'apps.dashboard.integrations.apps.IntegrationsConfig',
     'apps.customer',
+    'apps.sandbox.apps.SandboxConfig',
     'primzel.global_signal_handler',
 ]
 

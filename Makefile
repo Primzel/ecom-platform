@@ -18,13 +18,14 @@ PG_HOST_PORT    := $(or $(PG_HOST_PORT),$(if $(call port_busy,5432),5433,5432))
 LOCALSTACK_PORT := $(or $(LOCALSTACK_PORT),$(if $(call port_busy,4566),4566,4566))
 export PG_HOST_PORT LOCALSTACK_PORT LOCAL_STORAGE LOCALSTACK_AUTH_TOKEN
 
-.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup
+.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup dev.seed
 
 help:
 	@echo "make dev.setup                                  # One-shot local setup: build, start, wait for DB, migrate"
 	@echo "make dev.setup schema=<schema> email=<email>    # ...plus countries, collectstatic and superuser for a tenant"
 	@echo "make dev.up / dev.down                          # Start / stop the docker-compose stack"
 	@echo "make dev.collectstatic.all                      # Re-upload static files for all tenants (after LocalStack restarts)"
+	@echo "make dev.seed schema=<schema> [profile=minimal] [only=payments,shipping] [args=--reset]  # ACME-TEST sandbox data"
 
 ## ---------------------------------------------------------------------------
 ## Single-command setup
@@ -112,6 +113,14 @@ dev.tenant_setup:
 	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py tenant_command oscar_populate_countries --schema=$(schema)
 	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py collectstatic_schemas --noinput --schema=$(schema)
 	@if [ -n "$(email)" ]; then $(MAKE) --no-print-directory dev.create_superuser schema=$(schema) email=$(email); fi
+
+# Seed one store with ACME-TEST sandbox data (products, stock, payments, shipping, users). Dev/sandbox only:
+# the command refuses without DEBUG or SANDBOX_SEED_ALLOWED, on the public schema and on unlisted DB hosts.
+# Sandbox gateway keys come from SEED_* variables in .local.env. Re-running restores the scenario state.
+dev.seed:
+	@[ -n "$(schema)" ] || { echo "Usage: make dev.seed schema=<schema> [profile=minimal] [only=a,b] [args=...]"; exit 1; }
+	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py tenant_command seed_sandbox --schema=$(schema) \
+		--profile=$(or $(profile),full) $(if $(only),--only=$(only)) $(args)
 
 ## ---------------------------------------------------------------------------
 ## Individual commands
