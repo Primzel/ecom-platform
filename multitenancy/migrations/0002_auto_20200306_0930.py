@@ -28,7 +28,8 @@ def add_default_tenant(apps, schema_editor):
     for tenant in tenants:
         t = Tenant.objects.create(**tenant['tenant'])
         Domain.objects.create(domain=tenant['domain'], tenant=t)
-        Site.objects.create(domain=tenant['domain'], name=tenant['template_folder'])
+        # The Domain post_save signal (multitenancy.sites) may have created the Site already; keep this name.
+        Site.objects.update_or_create(domain=tenant['domain'], defaults={'name': tenant['template_folder']})
 
 
 class Migration(migrations.Migration):

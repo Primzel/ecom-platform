@@ -18,3 +18,8 @@ if not PAYMENT_SECRET_KEYS and len(sys.argv) > 1 and sys.argv[1] == 'test':
     # The key is per process and is not shared across parallel test workers.
     from cryptography.fernet import Fernet
     PAYMENT_SECRET_KEYS = [Fernet.generate_key().decode('ascii')]
+
+# Where the Easypaisa (Easypay) payment form posts: an https URL, from the provider's merchant documentation.
+# Unset in production means the production endpoint; with DEBUG on there is no default, so set this to the
+# provider's sandbox endpoint to test Easypaisa locally. Payments are refused while it is missing or invalid.
+EASYPAISA_ENDPOINT_URL = os.getenv('EASYPAISA_ENDPOINT_URL', '').strip()

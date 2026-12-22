@@ -11,6 +11,10 @@
             <!-- Steps-->
             {% include 'oscar/checkout/partials/steps.html' with step=4 %}
             {% include "oscar/partials/alert_messages.html" %}
+            {% if error %}
+                {# Oscar's payment error (UnableToTakePayment): the order was not placed; choose another method. #}
+                <div class="alert alert-danger" role="alert" data-checkout-error>{{ error }}</div>
+            {% endif %}
 
             <h2 class="h6 pb-3 mb-2">Choose payment method</h2>
 

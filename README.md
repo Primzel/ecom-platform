@@ -85,7 +85,7 @@ make dev.seed schema=<schema> args="--reset --yes"   # delete seeded rows only, 
 | Catalogue | Apparel, grocery, digital (no shipping), service (no stock tracking) and a "kitchen sink" class with every attribute type; every product option type; a 3-level category tree incl. empty and hidden categories |
 | Products | Happy path, no image, five images, not public, no stock record, long/unicode/RTL text, an XSS title (checks escaping), recommended products; variant parents: cheapest variant sold out, all in stock, all sold out, single variant, a hidden variant, variants found by search |
 | Stock | In stock, low stock, out of stock, fully and over-allocated, two partners, no price, 0.00, 0.01 and 99999.99 |
-| Payments | COD, COD with fee, Stripe (USD), Stripe JPY (zero-decimal, inactive), PayPal, Easypaisa (always inactive, see #65 F1), an inactive method |
+| Payments | COD, COD with fee, Stripe (USD), Stripe JPY (zero-decimal, inactive), PayPal, Easypaisa (inactive unless `EASYPAISA_ENDPOINT_URL` points at the provider sandbox, see #72), an inactive method |
 | Shipping | Free, flat, per item, order + item, free over 50.00, domestic-only and international-only |
 | Users | `customer@example.test` (two addresses), `customer-noaddr@example.test`, `staff@example.test` (payment dashboard permissions) |
 

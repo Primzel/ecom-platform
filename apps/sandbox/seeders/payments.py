@@ -39,6 +39,15 @@ def is_placeholder(method):
     return method is None or PLACEHOLDER in (method.secret_key or '')
 
 
+def sandbox_endpoint_ok(scenario):
+    """Scenarios with needs_sandbox_endpoint (Easypaisa) are switched on only when the client would not post to
+    the production endpoint (#72)."""
+    if not scenario.get('needs_sandbox_endpoint'):
+        return True
+    from primzel.payment_gateways.gateway.easypaisa.client import endpoint_url, is_production_endpoint
+    return endpoint_url() is not None and not is_production_endpoint()
+
+
 def gateways():
     """Gateway rows are shared by every store: create missing ones, never change existing ones."""
     rows = {}
@@ -84,7 +93,7 @@ class PaymentsSeeder(Seeder):
         values = dict(credentials, payment_gateway=gateway,
                       price_currency=scenario.get('currency', settings.OSCAR_DEFAULT_CURRENCY),
                       currency_factory=scenario.get('factor', 1), charges=scenario.get('charges', 0),
-                      is_active=scenario['active'] and configured and not scenario.get('force_inactive'))
+                      is_active=scenario['active'] and configured and sandbox_endpoint_ok(scenario))
         if method is None:
             method = PaymentMethod(title=scenario['title'])
         for field, value in values.items():
