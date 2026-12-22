@@ -211,10 +211,24 @@ class CredentialTests(SandboxTestCase):
         for value in FAKE_ENV.values():
             self.assertNotIn(value, output)
 
-    def test_easypaisa_stays_inactive_even_with_keys(self):
-        seed('--only', 'payments', env={'SEED_EASYPAISA_SANDBOX_STORE_ID': 'ACME-TEST-1',
-                                        'SEED_EASYPAISA_SANDBOX_SECRET': 'ACME-TEST-secret'})
+    EASYPAISA_KEYS = {'SEED_EASYPAISA_SANDBOX_STORE_ID': 'ACME-TEST-1', 'SEED_EASYPAISA_SANDBOX_SECRET': 'ACME-TEST-secret'}
+
+    def test_easypaisa_stays_inactive_with_keys_but_no_sandbox_endpoint(self):
+        # #72: without a configured non-production endpoint the client would post to production.
+        self.enterContext(override_settings(EASYPAISA_ENDPOINT_URL=''))
+        seed('--only', 'payments', env=self.EASYPAISA_KEYS)
         self.assertFalse(PaymentMethod.objects.get(title='ACME-TEST Easypaisa').is_active)
+
+    def test_easypaisa_stays_inactive_when_the_endpoint_is_production(self):
+        from primzel.payment_gateways.gateway.easypaisa.client import PRODUCTION_ENDPOINT
+        self.enterContext(override_settings(EASYPAISA_ENDPOINT_URL=PRODUCTION_ENDPOINT))
+        seed('--only', 'payments', env=self.EASYPAISA_KEYS)
+        self.assertFalse(PaymentMethod.objects.get(title='ACME-TEST Easypaisa').is_active)
+
+    def test_easypaisa_active_with_keys_and_a_sandbox_endpoint(self):
+        self.enterContext(override_settings(EASYPAISA_ENDPOINT_URL='https://sandbox.example.test/easypay/Index.jsf'))
+        seed('--only', 'payments', env=self.EASYPAISA_KEYS)
+        self.assertTrue(PaymentMethod.objects.get(title='ACME-TEST Easypaisa').is_active)
 
     def test_live_key_refused_before_anything_is_written(self):
         from apps.subscriptions.models import SubscriptionEvent
