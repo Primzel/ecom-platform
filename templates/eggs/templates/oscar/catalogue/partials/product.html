@@ -10,10 +10,17 @@
 {% if product.is_parent %}{% variant_info product as vinfo %}{% endif %}
 <div class="card product-card">
     {% include 'oscar/catalogue/partials/wishlist-button.html' %}
+    {% comment %}
+        Products without an image, and thumbnails that fail to generate, get the
+        placeholder. If the image file is missing from storage, image-fallback.js
+        swaps it in on the client.
+    {% endcomment %}
+    {% static "oscar/img/product-placeholder.svg" as placeholder_url %}
     {% with image=product.primary_image %}
-    {% oscar_thumbnail image.original "296x276" upscale=False as thumb %}
-    <a class="card-img-top d-block overflow-hidden" href="{{ product.get_absolute_url }}" alt="Product">
-        <img src="{{ thumb.url }}" alt="{{ product.get_title }}">
+    {% if not image.is_missing %}{% oscar_thumbnail image.original "296x276" upscale=False as thumb %}{% endif %}
+    <a class="card-img-top d-block overflow-hidden" href="{{ product.get_absolute_url }}">
+        <img class="product-card-image" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}"
+             data-fallback-src="{{ placeholder_url }}" alt="{{ product.get_title }}" loading="lazy">
     </a>
     {% endwith %}
 

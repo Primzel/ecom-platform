@@ -56,6 +56,25 @@ class EggsListingVariantCardTests(TenantTestCase):
         self.assertIn('Out of stock', card)
         self.assertRegex(card, r'<button[^>]*disabled')
 
+    def test_cards_without_images_show_the_placeholder(self):
+        html = self.get_listing()
+        images = re.findall(r'<img[^>]*class="[^"]*product-card-image[^"]*"[^>]*>', html)
+        self.assertEqual(len(images), 5)  # 3 parents + 2 standalones, no child cards
+        for img in images:
+            self.assertIn('src="/static/oscar/img/product-placeholder.svg"', img)
+            self.assertIn('data-fallback-src="/static/oscar/img/product-placeholder.svg"', img)
+        self.assertNotIn('src=""', html)
+
+    def test_detail_page_without_images_shows_the_placeholder(self):
+        response = self.client.get(self.tshirt.get_absolute_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('src="/static/oscar/img/product-placeholder.svg"', response.content.decode())
+
+    def test_image_fallback_script_is_loaded_in_head(self):
+        html = self.get_listing()
+        head = html[:html.index('</head>')]
+        self.assertIn('oscar/js/src/image-fallback.js', head)
+
     def test_variant_form_is_wired_for_the_basket_script(self):
         html = self.get_listing()
         form = re.search(r'<form[^>]*id="basket-form-product-{}"[^>]*>'.format(self.tshirt.pk), html).group(0)

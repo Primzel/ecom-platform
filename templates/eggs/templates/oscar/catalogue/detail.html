@@ -44,11 +44,15 @@
                             {% for image in all_images %}
 
                             <div class="cz-preview-item {% if forloop.first %}active{% endif %}" id="image-{{ image.id }}">
-                                <img class="cz-image-zoom" src="{{ image.original.url }}" data-zoom="{{ image.original.url }}" alt="Product image">
+                                <img class="cz-image-zoom" src="{{ image.original.url }}" data-zoom="{{ image.original.url }}" data-fallback-src="{% static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
                                 <div class="cz-image-zoom-pane"></div>
                             </div>
                             {% endfor %}
 
+                            {% else %}
+                            <div class="cz-preview-item active">
+                                <img src="{% static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
+                            </div>
                             {% endif %}
                             {% endwith %}
 
@@ -57,10 +61,10 @@
                             {% with all_images=product.get_all_images %}
                             {% if all_images|length > 0 %}
                             {% for image in all_images %}
-                            {% oscar_thumbnail image.original "440x400" upscale=False as thumb %}
+                            {% with thumb=None %}{% oscar_thumbnail image.original "440x400" upscale=False as thumb %}
                             <a class="cz-thumblist-item {% if forloop.first %}active{% endif %}" href="#image-{{ image.id }}">
-                                <img src="{{ thumb.url }}" alt="Product thumb">
-                            </a>
+                                <img src="{% if thumb.url %}{{ thumb.url }}{% else %}{% static 'oscar/img/product-placeholder.svg' %}{% endif %}" data-fallback-src="{% static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
+                            </a>{% endwith %}
                             {% endfor %}
 
                             {% endif %}
