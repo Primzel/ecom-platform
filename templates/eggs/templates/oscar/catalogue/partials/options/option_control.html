@@ -1,3 +1,4 @@
+{% load basket_tags %}
 {% load primzel_tags %}
 {% load purchase_info_tags %}
 {% load i18n %}
@@ -8,7 +9,9 @@
     partials/product.html for the data-* contract). The id prefix "qv" keeps
     ids apart from the same product's listing card.
     Other products post straight to their own basket:add URL.
+    Both forms include the product's option fields (options/option_fields.html).
 {% endcomment %}
+{% basket_form request product as basket_form %}
 {% if product.is_parent %}
     {% variant_info product as vinfo %}
     <form class="mb-grid-gutter" method="post" id="quick-view-add-to-basket-form"
@@ -22,6 +25,7 @@
             {% render_variant_descriptors product "qv" vinfo %}
         </div>
         <div class="text-danger font-size-sm pb-2" data-variant-error role="alert" hidden></div>
+        {% include "oscar/catalogue/partials/options/option_fields.html" %}
         <div class="form-group d-flex align-items-center">
             <input class="custom-select mr-3" style="width: 5rem;" name="quantity" type="number" min="1" value="1" aria-label="{% trans 'Quantity' %}"/>
             <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="{% trans 'Adding...' %}"
@@ -37,6 +41,7 @@
     {% purchase_info_for_product request product as session %}
     <form class="mb-grid-gutter" method="post" id="quick-view-add-to-basket-form" action="{% url 'basket:add' pk=product.pk %}">
         {% csrf_token %}
+        {% include "oscar/catalogue/partials/options/option_fields.html" %}
         <div class="form-group d-flex align-items-center">
             <input class="custom-select mr-3" style="width: 5rem;" name="quantity" type="number" min="1" value="1" aria-label="{% trans 'Quantity' %}"/>
             <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="{% trans 'Adding...' %}"

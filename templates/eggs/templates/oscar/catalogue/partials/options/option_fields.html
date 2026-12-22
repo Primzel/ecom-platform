@@ -1,0 +1,37 @@
+{% load i18n %}
+{% load widget_tweaks %}
+{% comment %}
+    Product option fields (Product.product_options and the class's options) from Oscar's add-to-basket form,
+    for every Option type. Quantity and the parent's child_id are left to the surrounding form: quantity has its
+    own input, and basket.js picks the child for parent products. After a failed add, the tag re-binds the
+    posted values, so errors show next to their field. Validation stays server-side (AddToBasketForm).
+{% endcomment %}
+{% for field in basket_form %}
+    {% if field.name != 'quantity' and field.name != 'child_id' and not field.is_hidden %}
+        {% with kind=field|widget_type %}
+        <div class="form-group" data-product-option="{{ field.name }}">
+            {% if kind == 'checkboxinput' %}
+                <div class="custom-control custom-checkbox">
+                    {% if field.errors %}{% render_field field class="custom-control-input is-invalid" %}{% else %}{% render_field field class="custom-control-input" %}{% endif %}
+                    <label class="custom-control-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</label>
+                </div>
+            {% elif kind == 'radioselect' or kind == 'checkboxselectmultiple' %}
+                <span class="d-block font-size-sm font-weight-medium mb-1" id="{{ field.auto_id }}-label">{{ field.label }}{% if field.field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</span>
+                <div role="{% if kind == 'radioselect' %}radiogroup{% else %}group{% endif %}" aria-labelledby="{{ field.auto_id }}-label">
+                {% for choice in field %}
+                    <div class="form-check form-check-inline">
+                        {{ choice.tag }}
+                        <label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label>
+                    </div>
+                {% endfor %}
+                </div>
+            {% else %}
+                <label class="font-size-sm font-weight-medium" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</label>
+                {% if field.errors %}{% render_field field class="form-control is-invalid" %}{% else %}{% render_field field class="form-control" %}{% endif %}
+            {% endif %}
+            {% if field.help_text %}<small class="form-text text-muted">{{ field.help_text }}</small>{% endif %}
+            {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+        </div>
+        {% endwith %}
+    {% endif %}
+{% endfor %}
