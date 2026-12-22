@@ -65,6 +65,51 @@ make dev.web.shell                        # Shell into web container
 make dev.postgres.shell                   # psql shell
 ```
 
+### Sandbox test data
+
+One command fills a store with labelled, obviously fake `ACME-TEST` data for every product, stock,
+payment and shipping case, so you can test checkout without building data by hand
+([issue #65](https://github.com/Primzel/ecom-platform/issues/65), full scenario list in the
+[wiki](https://github.com/Primzel/ecom-platform/wiki/Sandbox-test-data)).
+
+```shell
+make dev.seed schema=<schema>                        # everything (profile=full)
+make dev.seed schema=<schema> profile=minimal        # one item per case, for quick smoke runs
+make dev.seed schema=<schema> only=payments,shipping # a subset (dependencies are added)
+make dev.seed schema=<schema> args="--dry-run"       # show what would be seeded
+make dev.seed schema=<schema> args="--reset --yes"   # delete seeded rows only, then seed again
+```
+
+| Area | What you get |
+|---|---|
+| Catalogue | Apparel, grocery, digital (no shipping), service (no stock tracking) and a "kitchen sink" class with every attribute type; every product option type; a 3-level category tree incl. empty and hidden categories |
+| Products | Happy path, no image, five images, not public, no stock record, long/unicode/RTL text, an XSS title (checks escaping), recommended products; variant parents: cheapest variant sold out, all in stock, all sold out, single variant, a hidden variant, variants found by search |
+| Stock | In stock, low stock, out of stock, fully and over-allocated, two partners, no price, 0.00, 0.01 and 99999.99 |
+| Payments | COD, COD with fee, Stripe (USD), Stripe JPY (zero-decimal, inactive), PayPal, Easypaisa (always inactive, see #65 F1), an inactive method |
+| Shipping | Free, flat, per item, order + item, free over 50.00, domestic-only and international-only |
+| Users | `customer@example.test` (two addresses), `customer-noaddr@example.test`, `staff@example.test` (payment dashboard permissions) |
+
+- **Idempotent.** Everything is matched on its `ACME-TEST` key, so re-running restores the scenario state
+  and creates no duplicates. A table of what was seeded and what each item tests is printed at the end.
+- **Gateway keys.** Put sandbox keys in `.local.env` (`SEED_STRIPE_TEST_*`, `SEED_PAYPAL_SANDBOX_*`,
+  `SEED_EASYPAISA_SANDBOX_*`; see `.local.env.example`). Without them those methods are seeded inactive
+  with `_FAKE_` placeholders and only COD shows at checkout. Live-looking keys (`sk_live_`, `pk_live_`, ...)
+  are refused. Keys are stored encrypted and never printed.
+- **Passwords.** Seeded users get `SEED_USER_PASSWORD`, or a generated password printed once.
+- **Plan.** The store is put on the non-public `legacy` tier (every gateway on, no limits) through the
+  subscriptions service, so the change is recorded as a subscription event.
+- **Site.** A `django.contrib.sites` row is added for the store's own domains if missing; without one a new
+  store cannot place orders ("Site matching query does not exist").
+- **Reset** deletes only seeded rows (by `ACME-TEST` key and `@example.test` email). Your own products, payment
+  methods and orders stay; orders placed by seeded users are kept but lose their user link. Shared gateway rows,
+  Site rows and subscription history are never deleted.
+- **Safety.** It refuses to run unless `DEBUG` is on or `SANDBOX_SEED_ALLOWED=true`, on the public schema,
+  on a schema outside `SANDBOX_SEED_SCHEMAS` (when set), and on a database host outside `SANDBOX_SEED_DB_HOSTS`
+  (default: local docker only). Never set `SANDBOX_SEED_ALLOWED` in production.
+
+To seed a fresh store, create it first (for example `acme_test` at `acme-test.localhost`), then run
+`make dev.tenant_setup schema=acme_test` and `make dev.seed schema=acme_test`.
+
 ### Navigation menus
 
 Staff manage the store's navigation at **Dashboard > Navigation menus** (`/dashboard/menus/`):

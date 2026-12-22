@@ -106,7 +106,7 @@ venv.bak/
 .mypy_cache/
 
 db.sqlite3
-sandbox/
+/sandbox/
 staticfiles/
 /celerybeat-schedule.db
 data
