@@ -154,10 +154,10 @@ PAYMENT_METHODS = [
      'env': STRIPE_ENV, 'purpose': 'Zero-decimal currency factor (switch on to test)'},
     {'title': 'ACME-TEST PayPal', 'gateway': 'paypal', 'active': True, 'currency': 'USD', 'factor': 1,
      'env': PAYPAL_ENV, 'purpose': 'PayPal sandbox buttons'},
-    # Inactive whatever the keys: its client posts to the production Easypay URL (issue #65, finding F1).
-    {'title': 'ACME-TEST Easypaisa', 'gateway': 'easypaisa', 'active': False, 'force_inactive': True,
+    # Active only with sandbox keys and a non-production EASYPAISA_ENDPOINT_URL (#72).
+    {'title': 'ACME-TEST Easypaisa', 'gateway': 'easypaisa', 'active': True, 'needs_sandbox_endpoint': True,
      'currency': 'PKR', 'factor': 1, 'env': EASYPAISA_ENV,
-     'purpose': 'Kept inactive: client posts to the production URL (F1)'},
+     'purpose': 'Needs EASYPAISA_ENDPOINT_URL set to the provider sandbox'},
     {'title': 'ACME-TEST Inactive', 'gateway': 'cod', 'active': False, 'purpose': 'Inactive: hidden at checkout'},
 ]
 

@@ -20,13 +20,14 @@
     {% endwith %}
 {% else %}
     {% purchase_info_for_product request product as session %}
-    {% if session.price.exists %}
-        {% if session.price.excl_tax == 0 %}
-            {% trans "Free" %}
-        {% else %}
-            {{ session.price.excl_tax|currency:session.price.currency }}
-        {% endif %}
+    {% if not session.price.exists %}
+        <span class="text-muted">{% trans "Unavailable" %}</span>
+    {% elif not session.availability.is_available_to_buy %}
+        {# Same label as a sold-out parent, so a price never suggests it can be bought (#71). #}
+        <span class="text-muted">{% trans "Out of stock" %}</span>
+    {% elif session.price.excl_tax == 0 %}
+        {% trans "Free" %}
     {% else %}
-        <p class="price_color">&nbsp;</p>
+        {{ session.price.excl_tax|currency:session.price.currency }}
     {% endif %}
 {% endif %}
