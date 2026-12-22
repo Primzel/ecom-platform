@@ -161,3 +161,12 @@ class MenuServiceTests(ServiceTestCase):
         with self.assertRaises(services.InvalidData) as ctx:
             services.create_menu({'title': ''}, self.user)
         self.assertIn('title', ctx.exception.errors)
+
+
+class LongLabelTests(ServiceTestCase):
+    def test_editor_saves_a_long_unicode_label(self):
+        name = ('ACME-TEST ' + '日本語 ' * 80)[:255]
+        item = services.create_item(self.menu.pk, self.version(), item_data(name=name), self.user)
+        item.refresh_from_db()
+        self.assertEqual(item.name, name)
+        self.assertLessEqual(len(item.slug), MenuItem._meta.get_field('slug').max_length)

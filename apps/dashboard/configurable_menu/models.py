@@ -55,6 +55,12 @@ class PartnerConfigurableMenuItem(LinkTargetMixin, AbstractCategory):
 
     open_in_new_tab = models.BooleanField(_('Open in new tab'), default=False)
 
+    def generate_slug(self):
+        """Oscar's slug, cut to fit the column: transliterating non-Latin labels can make it much longer than
+        the label (100 CJK characters give 500), which would fail to save. Slugs are not unique, so cutting is safe."""
+        max_length = self._meta.get_field('slug').max_length
+        return super().generate_slug()[:max_length].rstrip('-')
+
     class Meta:
         abstract = False
         app_label = 'configurable_menu'
