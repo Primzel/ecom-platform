@@ -190,3 +190,83 @@ STAFF = {'email': 'staff@example.test', 'first_name': 'Acme', 'last_name': 'Staf
          'permissions': ['payment.view_payments_dashboard', 'payment.change_paymentmethod'],
          'purpose': 'Store staff with payment dashboard permissions'}
 SEEDED_EMAIL_DOMAIN = '@example.test'
+
+# Flat pages the menus link to. Attached to the store's Site rows; reset deletes ``/acme-test/`` URLs only.
+FLAT_PAGES = [
+    {'url': '/acme-test/about/', 'title': 'ACME-TEST About', 'minimal': False,
+     'content': '<p>ACME-TEST synthetic page. Not real content.</p>', 'purpose': 'Menu link to a flat page'},
+]
+
+
+# Navigation menus. ``link``: (type, key) where type is category (category name under ACME-TEST Root),
+# product (UPC), page (flat page URL) or url. ``image``: a generated mega-menu image. At most 3 levels.
+def item(label, link, purpose, children=(), minimal=False, **extra):
+    return dict({'label': label, 'link': link, 'purpose': purpose, 'children': list(children),
+                 'minimal': minimal}, **extra)
+
+
+MENUS = [
+    {'title': 'ACME-TEST Main menu', 'primary': True, 'minimal': True,
+     'purpose': 'Primary menu: the storefront "Departments" mega-menu', 'items': [
+         item('Clothing', ('category', 'Clothing'), 'Top-level column with image', image=True, minimal=True,
+              children=[
+                  item('Hoodies', ('category', 'Hoodies'), 'Second level', minimal=True, children=[
+                      item('ACME-TEST Hoodie', ('product', 'ACME-TEST-HOODIE'), 'Third level, product link',
+                           minimal=True)]),
+                  item('T-Shirts', ('category', 'T-Shirts'), 'Sibling ordering')]),
+         item('Grocery', ('category', 'Grocery'), 'Second column with image', image=True, minimal=True, children=[
+             item('Eggs', ('category', 'Eggs'), 'Category link', minimal=True),
+             item('Standard product', ('product', 'ACME-TEST-STD-001'), 'Product link', minimal=True)]),
+         item('Help', ('url', '/'), 'Column without image', children=[
+             item('About', ('page', '/acme-test/about/'), 'Flat page link'),
+             item('External (new tab)', ('url', 'https://example.test/'), 'Opens in a new tab', new_tab=True)]),
+         item('Hidden item', ('url', '/'), 'Hidden: item and subtree skipped', visible=False, children=[
+             item('Child of hidden item', ('url', '/'), 'Skipped with its hidden parent')]),
+         item('Broken: hidden category', ('category', 'Hidden category'), 'Non-public category: skipped'),
+         item('Broken: private product', ('product', 'ACME-TEST-STD-PRIVATE'), 'Non-public product: skipped'),
+         item(XSS_TEXT[:255], ('url', '/'), 'Label is escaped'),
+         # 150, not 255: a longer unicode label transliterates to a slug over 255 characters and fails to save.
+         item(LONG_TEXT[:150], ('url', '/'), 'Long, unicode and RTL label'),
+     ]},
+    {'title': 'ACME-TEST Secondary menu', 'primary': False,
+     'purpose': 'Not primary: never shown on the storefront', 'items': [
+         item('Secondary only', ('url', '/'), 'Must not appear in the storefront menu')]},
+]
+
+
+# Banners. ``slug`` is where the theme shows it ('main-banner' = eggs catalogue page). Slides are keyed by their
+# index here. ``expect_live``: shown on the storefront right after seeding (used by the tests).
+# ``starts_in_days`` / ``ends_in_days`` are relative to the run, so every run restores the state.
+def slide(heading, purpose, expect_live=True, minimal=False, **extra):
+    return dict({'heading': heading, 'purpose': purpose, 'expect_live': expect_live, 'minimal': minimal,
+                 'subheading': '', 'button_text': '', 'link': None, 'color': '#F4C542', 'text_color': '#222222',
+                 'image': True, 'mobile_image': False, 'visible': True}, **extra)
+
+
+BANNERS = [
+    {'title': 'ACME-TEST Home slider', 'slug': 'main-banner', 'minimal': True,
+     'purpose': 'Home page slider (eggs catalogue page)', 'slides': [
+         slide('Fresh ACME-TEST eggs', 'Happy path: button to a category, mobile image', minimal=True,
+               subheading='Synthetic sandbox slide', button_text='Shop eggs', link=('category', 'Eggs'),
+               mobile_image=True),
+         slide('ACME-TEST Hoodie', 'Dark background, light text, product link', subheading='Product link',
+               button_text='View hoodie', link=('product', 'ACME-TEST-HOODIE'), color='#264653',
+               text_color='#FFFFFF'),
+         slide('Heading only', 'No subheading and no button'),
+         slide('External link', 'Button to an external URL', button_text='Visit example.test',
+               link=('url', 'https://example.test/'), color='#2A9D8F', text_color='#FFFFFF'),
+         slide('In schedule window', 'Started yesterday, ends in 30 days: live', starts_in_days=-1,
+               ends_in_days=30, color='#8AB17D'),
+         slide('Hidden slide', 'Switched off: not shown', expect_live=False, visible=False),
+         slide('Scheduled slide', 'Starts in 30 days: not shown yet', expect_live=False, starts_in_days=30),
+         slide('Ended slide', 'Ended yesterday: not shown any more', expect_live=False, starts_in_days=-30,
+               ends_in_days=-1),
+         slide('No image', 'Visible but no image: not shown', expect_live=False, image=False),
+         slide('Broken link', 'Button to a private product: shown without a link', button_text='Broken',
+               link=('product', 'ACME-TEST-STD-PRIVATE'), color='#E76F51'),
+         slide(XSS_TEXT[:120], 'Heading and subheading are escaped', subheading=XSS_TEXT[:255]),
+     ]},
+    {'title': 'ACME-TEST Unplaced banner', 'slug': 'acme-test-unplaced',
+     'purpose': 'No placement: dashboard shows no badge, theme never renders it', 'slides': [
+         slide('Unplaced slide', 'Live but on a banner no theme shows')]},
+]
