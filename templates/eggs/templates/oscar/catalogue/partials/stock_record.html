@@ -1,27 +1,32 @@
 {% load currency_filters %}
 {% load i18n %}
 {% load purchase_info_tags %}
+{% load primzel_tags %}
 
-{% purchase_info_for_product request product as session %}
-
-{% if session.price.exists %}
-{% if session.price.excl_tax == 0 %}
-{% trans "Free" %}
-{% elif session.price.is_tax_known %}
-{{ session.price.excl_tax|currency:session.price.currency }}
+{% if product.is_parent %}
+    {% comment %}
+        A parent's price is the range over the children that can be bought.
+        Cards pass variant_info in as vinfo so it's computed once per card.
+    {% endcomment %}
+    {% if not vinfo %}{% variant_info product as vinfo %}{% endif %}
+    {% with range=vinfo.price_range %}
+        {% if not range %}
+            <span class="text-muted">{% trans "Out of stock" %}</span>
+        {% elif range.min == range.max %}
+            {{ range.min|currency:range.currency }}
+        {% else %}
+            {% with price=range.min|currency:range.currency %}{% blocktrans %}From {{ price }}{% endblocktrans %}{% endwith %}
+        {% endif %}
+    {% endwith %}
 {% else %}
-{{ session.price.excl_tax|currency:session.price.currency }}
-
+    {% purchase_info_for_product request product as session %}
+    {% if session.price.exists %}
+        {% if session.price.excl_tax == 0 %}
+            {% trans "Free" %}
+        {% else %}
+            {{ session.price.excl_tax|currency:session.price.currency }}
+        {% endif %}
+    {% else %}
+        <p class="price_color">&nbsp;</p>
+    {% endif %}
 {% endif %}
-{% else %}
-<p class="price_color">&nbsp;</p>
-{% endif %}
-
-<!--<p class="{{ session.availability.code }} availability">-->
-<!--    <i class="icon-{% if session.availability.is_available_to_buy %}ok{% else %}remove{% endif %}"></i>-->
-<!--    {% if verbose %}-->
-<!--    {{ session.availability.message }}-->
-<!--    {% else %}-->
-<!--    {{ session.availability.short_message }}-->
-<!--    {% endif %}-->
-<!--</p>-->

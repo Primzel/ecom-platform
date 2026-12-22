@@ -1,15 +1,20 @@
-
-
+{% comment %}
+    Colour swatches for one variant attribute. Ids carry id_prefix and the
+    product id, so several cards (and a quick view) can share a page.
+    Each value is the comma-separated ids of the children with that colour.
+{% endcomment %}
 <div class="font-size-sm mb-4">
     <span class="text-heading font-weight-medium mr-1">{{ key }}:</span>
-<!--    <span class="text-muted" id="colorOption">Red/Dark blue/White</span>-->
 </div>
 <div class="position-relative mr-n4 mb-3">
     {% for label, ids in options %}
         <div class="custom-control custom-option custom-control-inline mb-2">
-            <input class="variant custom-control-input" type="radio" name="{{key}}" id="{{ key }}-{{ label }}" data-label="colorOption" value="{{ ids|join:',' }}" >
-            <label class="custom-option-label rounded-circle" for="{{ key }}-{{ label }}"><span class="custom-option-color rounded-circle" style="background-color: {{ label }}"></span></label>
+            <input class="variant custom-control-input" type="radio" name="{{ key }}" id="{{ id_prefix }}-{{ product.id }}-{{ key|slugify }}-{{ label|slugify }}"
+                   data-variant-attr="{{ key }}" value="{{ ids|join:',' }}">
+            <label class="custom-option-label rounded-circle" for="{{ id_prefix }}-{{ product.id }}-{{ key|slugify }}-{{ label|slugify }}" title="{{ label }}">
+                <span class="custom-option-color rounded-circle" style="background-color: {{ label }}"></span>
+                <span class="sr-only">{{ label }}</span>
+            </label>
         </div>
     {% endfor %}
-
 </div>
