@@ -5,9 +5,8 @@
         <input name="payment_method" type="hidden" value="{{ payment_method.id }}">
     </form>
     <div class="card-header">
-        <h3 class="accordion-heading">
-            <button type="submit" class="btn btn-link p-0" form="easypaisa-form-{{ payment_method.id }}">
-                <i class="czi-card font-size-lg mr-2 mt-n1 align-middle"></i>{{ payment_method.title }}</button>
-        </h3>
+        <button type="submit" class="btn" form="easypaisa-form-{{ payment_method.id }}">
+            <h3 class="accordion-heading"><i class="czi-card font-size-lg mr-2 mt-n1 align-middle"></i>{{ payment_method.title }}</h3>
+        </button>
     </div>
 </div>

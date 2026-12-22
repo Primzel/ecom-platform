@@ -83,3 +83,24 @@ class EggsPaymentPartialTests(TenantTestCase):
         m.publishable_key = "pk_test_ACME');alert(1);//"
         html = self.render(m)
         self.assertNotIn("pk_test_ACME');alert(1)", html)
+
+
+class EggsPreviewErrorTests(EggsPaymentPartialTests):
+    def test_payment_error_is_shown_on_the_review_page(self):
+        """#72: a refused payment re-renders the review page; the shopper must see why."""
+        from unittest import mock
+        request = RequestFactory().get('/checkout/preview/')
+        request.basket = mock.MagicMock(is_empty=True, num_items=0)
+        html = render_to_string('oscar/checkout/preview.html', {'error': 'ACME-TEST <b>refused</b>', 'basket': request.basket},
+                                request=request)
+        self.assertIn('data-checkout-error>ACME-TEST &lt;b&gt;refused&lt;/b&gt;</div>', html)
+
+    def test_payment_error_is_shown_on_the_payment_step(self):
+        """#72: UnableToTakePayment re-renders the payment step with the error."""
+        from unittest import mock
+        request = RequestFactory().get('/checkout/payment-details/')
+        request.basket = mock.MagicMock(is_empty=True, num_items=0)
+        html = render_to_string('oscar/checkout/payment_details.html',
+                                {'error': 'ACME-TEST <b>refused</b>', 'basket': request.basket, 'payment_methods': []},
+                                request=request)
+        self.assertIn('data-checkout-error>ACME-TEST &lt;b&gt;refused&lt;/b&gt;</div>', html)

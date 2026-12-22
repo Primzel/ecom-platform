@@ -151,10 +151,16 @@ class PaymentDetailsView(PaymentDetailsView):
             del request.session['paypal_object_str']
         except KeyError:
             pass
+    def handle_successful_order(self, order):
+        self._placed_order = order
+        return super().handle_successful_order(order)
+
     def handle_place_order_submission(self, request):
         response = super(PaymentDetailsView, self).handle_place_order_submission(request)
         payment_method = getattr(self, '_payment_method', None)
-        if payment_method is None:
+        if payment_method is None or getattr(self, '_placed_order', None) is None:
+            # No order was placed (for example the gateway refused the payment): Oscar's response already
+            # re-renders the preview with the error. A gateway redirect would look up an order that does not exist.
             return response
 
         self.clean_session(request)
