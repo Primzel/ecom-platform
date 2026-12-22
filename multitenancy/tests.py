@@ -111,3 +111,62 @@ class TenantAdminPermissionTests(StoreTenantTestCase):
                     self.assertFalse(allowed)
         finally:
             connection.set_tenant(self.tenant)
+
+
+class DomainSiteTests(TenantTestCase):
+    """#70: every store domain has a django.contrib.sites row, or Oscar cannot place orders."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.sites.models import Site
+        self.Site = Site
+
+    def test_new_domain_gets_a_site(self):
+        from multitenancy.models import Domain
+        self.Site.objects.filter(domain='acme-test-new.example.test').delete()
+        Domain.objects.create(domain='acme-test-new.example.test', tenant=self.tenant, is_primary=False)
+        site = self.Site.objects.get(domain='acme-test-new.example.test')
+        self.assertEqual(site.name, 'acme-test-new.example.test')
+
+    def test_existing_site_is_never_changed(self):
+        from multitenancy.models import Domain
+        self.Site.objects.update_or_create(domain='acme-test-kept.example.test', defaults={'name': 'ACME-TEST kept'})
+        domain = Domain.objects.create(domain='acme-test-kept.example.test', tenant=self.tenant, is_primary=False)
+        domain.save()
+        self.assertEqual(self.Site.objects.get(domain='acme-test-kept.example.test').name, 'ACME-TEST kept')
+
+    def test_renamed_domain_gets_a_site_and_old_one_is_kept(self):
+        from multitenancy.models import Domain
+        domain = Domain.objects.create(domain='acme-test-old.example.test', tenant=self.tenant, is_primary=False)
+        domain.domain = 'acme-test-renamed.example.test'
+        domain.save()
+        self.assertTrue(self.Site.objects.filter(domain='acme-test-renamed.example.test').exists())
+        self.assertTrue(self.Site.objects.filter(domain='acme-test-old.example.test').exists())
+
+    def test_long_domain_name_is_truncated_for_the_site_name(self):
+        from multitenancy.sites import ensure_site
+        domain = 'acme-test-' + 'x' * 60 + '.example.test'
+        site, created = ensure_site(domain)
+        self.assertTrue(created)
+        self.assertEqual(site.domain, domain)
+        self.assertLessEqual(len(site.name), 50)
+
+    def test_backfill_command(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from multitenancy.models import Domain
+        Domain.objects.create(domain='acme-test-backfill.example.test', tenant=self.tenant, is_primary=False)
+        self.Site.objects.filter(domain='acme-test-backfill.example.test').delete()
+
+        out = StringIO()
+        call_command('ensure_domain_sites', '--dry-run', stdout=out)
+        self.assertIn('acme-test-backfill.example.test', out.getvalue())
+        self.assertFalse(self.Site.objects.filter(domain='acme-test-backfill.example.test').exists())
+
+        out = StringIO()
+        call_command('ensure_domain_sites', stdout=out)
+        self.assertTrue(self.Site.objects.filter(domain='acme-test-backfill.example.test').exists())
+        out = StringIO()
+        call_command('ensure_domain_sites', stdout=out)
+        self.assertIn('0 created', out.getvalue())

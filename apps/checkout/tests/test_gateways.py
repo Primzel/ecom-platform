@@ -171,3 +171,37 @@ class GatewayTests(SubscriptionTestCase):
             view.handle_payment('ACME-TEST-001', total)
         add.assert_called_once()
         self.assertEqual(view._payment_method, self.paypal)
+
+
+class GatewayRedirectAfterOrderTests(GatewayTests):
+    """#72: a gateway's redirect step runs only after an order was placed, never after a refused payment."""
+
+    def _submit(self, place_order):
+        view, request = self._view({'payment_method': self.cod.pk})
+        view._payment_method = self.cod  # handle_payment sets this before the gateway is called
+        refused = mock.Mock(status_code=200)
+        parent = PaymentDetailsView.__mro__[1]
+
+        def oscar_submit(self_, request):
+            if place_order:
+                return self_.handle_successful_order(mock.Mock(number='ACME-TEST-100001'))
+            return refused  # Oscar re-renders the preview with the payment error
+
+        client = mock.Mock()
+        client.Client.redirect.return_value = mock.Mock(status_code=200, name='redirect')
+        with mock.patch.object(parent, 'handle_place_order_submission', oscar_submit), \
+                mock.patch.object(parent, 'handle_successful_order', return_value=mock.Mock(status_code=302)), \
+                mock.patch('apps.checkout.views.importlib.import_module', return_value=client), \
+                mock.patch.object(view, 'build_submission', return_value={}):
+            response = view.handle_place_order_submission(request)
+        return response, client.Client.redirect, refused
+
+    def test_refused_payment_returns_oscar_response_without_redirect(self):
+        response, redirect, refused = self._submit(place_order=False)
+        redirect.assert_not_called()
+        self.assertIs(response, refused)
+
+    def test_placed_order_goes_through_the_gateway_redirect(self):
+        response, redirect, _ = self._submit(place_order=True)
+        redirect.assert_called_once()
+        self.assertIs(response, redirect.return_value)
