@@ -1,3 +1,4 @@
+from django.db.models import Q
 from haystack import indexes
 
 from oscar.core.loading import get_class, get_model
@@ -46,6 +47,19 @@ class ProductIndex(indexes.SearchIndex, indexes.Indexable):
 
     def read_queryset(self, using=None):
         return self.get_model().objects.browsable().base_queryset()
+
+    def related_term_filter(self, term):
+        """
+        Used by ``apps.search.backends.BrowsableSimpleSearchBackend``: a parent
+        product also matches a search word if one of its public variants has
+        it in its title or an attribute value ("red", "XL"). Children are never
+        listed themselves; see ``index_queryset``. The conditions sit in one
+        Q, so they all apply to the same child.
+        """
+        variant_text = (Q(children__title__icontains=term)
+                        | Q(children__attribute_values__value_text__icontains=term)
+                        | Q(children__attribute_values__value_option__option__icontains=term))
+        return Q(children__is_public=True) & variant_text
 
     def prepare_product_class(self, obj):
         return obj.get_product_class().name

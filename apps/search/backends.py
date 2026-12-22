@@ -9,6 +9,11 @@ listings showed every product, child variants and non-public products included.
 This backend searches ``index.index_queryset()`` instead. For products that is
 Oscar's ``Product.objects.browsable()``: public parents and standalones. Queries
 still run in the current tenant's schema.
+
+Every word of the query must match. A word matches a record if it appears in one
+of the record's text fields, or in what the index's optional
+``related_term_filter(term)`` returns. The product index uses that hook so a
+parent product can be found by its public variants' titles and attribute values.
 """
 from functools import reduce
 
@@ -24,15 +29,19 @@ TEXT_FIELD_TYPES = ('TextField', 'CharField', 'SlugField')
 
 class BrowsableSimpleSearchBackend(SimpleSearchBackend):
 
-    def base_queryset(self, model):
-        index = connections[self.connection_alias].get_unified_index().get_index(model)
-        # Keep the model's default ordering, as the stock backend did (listing order unchanged).
-        return index.index_queryset(using=self.connection_alias).order_by(*model._meta.ordering)
+    def get_index(self, model):
+        return connections[self.connection_alias].get_unified_index().get_index(model)
 
-    @staticmethod
-    def term_filter(model, term):
+    def base_queryset(self, model):
+        # Keep the model's default ordering, as the stock backend did (listing order unchanged).
+        return self.get_index(model).index_queryset(using=self.connection_alias).order_by(*model._meta.ordering)
+
+    def term_filter(self, model, term):
         queries = [Q(**{'%s__icontains' % field.name: term}) for field in model._meta.fields
                    if not hasattr(field, 'related') and field.get_internal_type() in TEXT_FIELD_TYPES]
+        related = getattr(self.get_index(model), 'related_term_filter', None)
+        if related is not None:
+            queries.append(related(term))
         return reduce(lambda x, y: x | y, queries) if queries else None
 
     @log_query
@@ -48,11 +57,12 @@ class BrowsableSimpleSearchBackend(SimpleSearchBackend):
         for model in models:
             qs = self.base_queryset(model)
             if query_string != '*':
-                # Every term must appear in at least one text field. (The stock backend
-                # kept only the last term's matches.)
+                # Every term must match. (The stock backend kept only the last term's matches.)
                 for term in query_string.split():
                     term_q = self.term_filter(model, term)
                     qs = qs.filter(term_q) if term_q is not None else qs.none()
+                # Related matches (several variants of one product) join rows in; list each record once.
+                qs = qs.distinct()
 
             hits += qs.count()
             for match in qs:
