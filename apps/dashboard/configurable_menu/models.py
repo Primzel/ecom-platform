@@ -4,6 +4,8 @@ from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from oscar.apps.catalogue.abstract_models import AbstractCategory
 
+from apps.catalogue.slugs import FittedSlugMixin
+
 # validate_menu_url and URL_ERROR stay importable from here: migration 0009 refers to
 # apps.dashboard.configurable_menu.models.validate_menu_url.
 from apps.dashboard.configurable_menu.links import URL_ERROR, LinkTargetMixin, validate_menu_url  # noqa: F401
@@ -41,7 +43,7 @@ class PartnerConfigurableMenu(models.Model):
             self.save(update_fields=['is_primary', 'updated_at'])
 
 
-class PartnerConfigurableMenuItem(LinkTargetMixin, AbstractCategory):
+class PartnerConfigurableMenuItem(FittedSlugMixin, LinkTargetMixin, AbstractCategory):
     MAX_DEPTH = 3
 
     # Legacy fields: no longer used; removal is a separate, confirmed follow-up.

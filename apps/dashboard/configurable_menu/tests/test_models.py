@@ -129,3 +129,22 @@ class DataMigrationTests(TenantTestCase):
         without.refresh_from_db()
         self.assertEqual((with_category.link_type, with_category.link_category), ('category', category))
         self.assertEqual((without.link_type, without.link_url, without.is_public), ('url', '/', False))
+
+
+class MenuItemSlugTests(TenantTestCase):
+    """Slugs are transliterated from the label, so non-Latin labels can grow past the column (max 255)."""
+    LONG_UNICODE = 'ACME-TEST ' + '日' * 100 + ' العربية ' * 10
+
+    def setUp(self):
+        self.menu = make_menu()
+        self.max_length = MenuItem._meta.get_field('slug').max_length
+
+    def test_long_unicode_label_saves_with_a_slug_that_fits(self):
+        item = make_item(self.menu, name=self.LONG_UNICODE[:255])
+        item.refresh_from_db()
+        self.assertTrue(item.slug)
+        self.assertLessEqual(len(item.slug), self.max_length)
+        self.assertFalse(item.slug.endswith('-'))
+
+    def test_short_label_slug_is_unchanged(self):
+        self.assertEqual(make_item(self.menu, name='ACME-TEST Short label').slug, 'acme-test-short-label')
