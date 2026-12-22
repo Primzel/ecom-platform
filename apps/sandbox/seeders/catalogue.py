@@ -29,13 +29,14 @@ GROUP_ATTRIBUTE_TYPES = {'option', 'multi_option'}
 IMAGE_COLORS = ['#f4c542', '#e76f51', '#2a9d8f', '#264653', '#8ab17d']
 
 
-def png_bytes(label, color):
-    """A small generated PNG with the product key written on it."""
+def png_bytes(label, color, size=(600, 600)):
+    """A generated PNG with a label (product key, slide heading) written on it."""
     from PIL import Image, ImageDraw
-    image = Image.new('RGB', (600, 600), color)
+    width, height = size
+    image = Image.new('RGB', size, color)
     draw = ImageDraw.Draw(image)
-    draw.rectangle((20, 20, 580, 580), outline='white', width=6)
-    draw.text((40, 280), label, fill='white', font_size=34)
+    draw.rectangle((20, 20, width - 20, height - 20), outline='white', width=6)
+    draw.text((40, height // 2 - 20), label, fill='white', font_size=34)
     buffer = io.BytesIO()
     image.save(buffer, format='PNG')
     return buffer.getvalue()

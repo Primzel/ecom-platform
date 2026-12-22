@@ -1,5 +1,6 @@
 """
-Fill one store with labelled ACME-TEST data for every product, stock, payment and shipping scenario.
+Fill one store with labelled ACME-TEST data for every product, stock, payment, shipping, menu and banner
+scenario.
 
     manage.py tenant_command seed_sandbox --schema=<schema> [--profile minimal] [--only payments,shipping]
 
@@ -18,6 +19,8 @@ SCENARIO_TABLES = {
     'payments': lambda: scenarios.PAYMENT_METHODS,
     'shipping': lambda: scenarios.SHIPPING_METHODS,
     'customers': lambda: scenarios.CUSTOMERS + [scenarios.STAFF],
+    'menus': lambda: scenarios.MENUS,
+    'banners': lambda: scenarios.BANNERS,
 }
 
 
