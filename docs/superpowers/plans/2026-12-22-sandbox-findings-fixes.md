@@ -45,7 +45,31 @@ Cross-ticket notes:
 - `manage.py test` (full suite) at the end.
 - Before and after screenshots of each bug on the local `acme_test` store.
 
+## As implemented
+
+One commit per issue, in dependency order, each test-first:
+
+| Order | Issue | Commit | Tests |
+|---|---|---|---|
+| 1 | #70 | `fix(multitenancy): create a Site row for every store domain` | `multitenancy.tests.DomainSiteTests` (5) |
+| 2 | #67 | `fix(eggs): render product options in the add-to-cart form` | `apps.catalogue.tests.test_product_options` (6) |
+| 3 | #71 | `fix(eggs): label unavailable standalone products "Out of stock"` | `apps.catalogue.tests.test_stock_labels` (4) |
+| 4 | #68 | `fix(shipping): only offer shipping methods for the address's country` | `apps.shipping.tests` (6) |
+| 5 | #69 | `fix(eggs checkout): each payment method posts itself, with its own title` | `apps.checkout.tests.test_payment_partials` (6) |
+| 6 | #72 | `fix(easypaisa): configurable endpoint; never post to production from dev` | `apps.checkout.tests.test_easypaisa_endpoint` (9), sandbox seeder (3) |
+| 7 | #72 | `fix(checkout): no gateway redirect after a refused payment; show the error` | `test_gateways.GatewayRedirectAfterOrderTests` (2), error display (2) |
+
+Found while implementing, and fixed in the same change because the issue's fix depended on them:
+
+- **#70:** the 0002 seed migration created Site rows with `create`. With the new `Domain` signal, a fresh database would hit a duplicate key, so the migration now uses `update_or_create`. Databases where it has already run are unaffected.
+- **#71:** Oscar counts a stock record without a price as available, so an unpriced product had an active Add to Cart button on its card. Cards and the detail form now require a price, as Oscar's own template does.
+- **#72:**
+  - After a refused payment, the checkout view still called the gateway's redirect step, which gave a 500 because no order existed. The redirect now runs only after an order is placed.
+  - The eggs payment step and review page never displayed Oscar's payment `error`. They do now, for every gateway.
+
 ## Out of scope (found while fixing)
 
 - `SurchargeApplicator` multiplies the method's charge by `currency_factory` (the Stripe cents factor). A 2.50 fee on a factor-100 method would be charged as 250. Reported in the PR, not changed here.
 - Easypaisa postback verification and HMAC field order: reviewed and reported, not changed.
+- `settings/base.py` sets `DEBUG` with `eval()` on the `PRIMZEL_DEBUG` environment variable; `env_bool` would be safer.
+- `templates/eggs` matches the Python `eggs/` rule in `.gitignore`, so new theme files need `git add -f`.
