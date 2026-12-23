@@ -35,6 +35,7 @@ class FooterPageTests(ViewTestCase):
         self.assertContains(page, 'name="social_linkedin"')
         self.assertContains(page, '<option value="security-check">')
         self.assertContains(page, reverse('dashboard:configurable_menu:menu-list'))
+        self.assertContains(page, 'Shown publicly in the storefront footer.')
 
     def test_page_loads_the_stylesheet_that_lets_hidden_beat_d_flex(self):
         # Without it the conflict banner (.d-flex) shows on every load, despite its hidden attribute.
