@@ -20,6 +20,8 @@ A block with nothing configured is not rendered. No demo content remains in the 
 
 The hardcoded Google Tag Manager `<noscript>` iframe (demo container ID, over `http`, ignoring consent) was removed from `egg-base.html`. The theme render test (`apps/dashboard/integrations/tests/test_rendering.py`, `test_each_theme_chain_renders_head_and_body_once`) now fails for any theme that outputs a GTM container or GTM `noscript` iframe when no GTM integration is configured.
 
+The demo newsletter form (which posted shopper emails to the Cartzilla demo's Mailchimp account) was also removed; the same test fails if any theme outputs a `list-manage.com` form.
+
 ## Current state (audit)
 
 | Footer part | Today | Target |
@@ -27,7 +29,7 @@ The hardcoded Google Tag Manager `<noscript>` iframe (demo container ID, over `h
 | Logo / store name | Dynamic (`setting.logo`, `setting.store_name`) | Keep |
 | Account links (signed-in) | Dynamic visibility, fixed Oscar URLs | Keep; staff can hide the block |
 | "Powered by" credit | Dynamic (`branding.remove_powered_by` entitlement) | Keep; copyright text can never hide it |
-| Newsletter form | **Posts emails to the demo's Mailchimp** | Removed; later only via an integration (see Newsletter) |
+| Newsletter form | Posted emails to the demo's Mailchimp | **Removed** (done); later only via an integration (see Newsletter) |
 | 4 promise boxes | Hardcoded demo claims ("free delivery over 10000", "7 days") | `FooterSettings.features` |
 | Legal/page links | Hardcoded `/contact-us/`, `/privacy-policy/`, `/tos/`, `/refund-policy/` | Footer menu |
 | Social buttons | All `href="#"` | `FooterSettings.social_links`; only set ones render |
@@ -107,7 +109,7 @@ Audit: `settings_audit action=footer_saved fields=<names> user_id=… schema=…
 
 ### 6. Newsletter
 
-The demo form sends shopper emails to a third party the store does not control. It is removed in this work and the footer has no newsletter block in v1.
+The demo form sends shopper emails to a third party the store does not control. It has been removed (done on this branch) and the footer has no newsletter block in v1.
 
 A later, separate design can add newsletter signup as an integrations catalog provider (for example Mailchimp or Klaviyo) under the `marketing` consent category, with an explicit opt-in checkbox and the store's own list ID, so shopper emails only go to the store's own account, and only after consent.
 
@@ -147,5 +149,4 @@ Extend `seed_sandbox` (menus and settings seeders): an `ACME-TEST Footer` menu w
 ## Open questions for review
 
 1. Is a single footer menu with the "children → column, leaf → bottom row" rule acceptable, or do you want two menus (columns and legal links)?
-2. Should the demo newsletter form be removed now in its own commit, ahead of the footer work (recommended: yes, it is a live data leak)?
-3. Footer settings on the existing Store settings page, or a separate "Footer" page in the dashboard?
+2. Footer settings on the existing Store settings page, or a separate "Footer" page in the dashboard?
