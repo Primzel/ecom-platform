@@ -3,9 +3,9 @@ from django.template import Context, Template
 
 from apps.dashboard.settings.tests.utils import TenantTestCase, make_setting
 
-EGGS_BRAND = 'templates/eggs/templates/oscar/partials/brand.html'
-EGGS_TOPBAR = 'templates/eggs/templates/oscar/partials/nav_accounts.html'
-LOCALHOST_BRAND = 'templates/localhost_db/templates/oscar/partials/brand.html'
+EGGS_BRAND = 'themes/eggs/templates/oscar/partials/brand.html'
+EGGS_TOPBAR = 'themes/eggs/templates/oscar/partials/nav_accounts.html'
+LOCALHOST_BRAND = 'themes/localhost_db/templates/oscar/partials/brand.html'
 
 
 def render(path, setting):

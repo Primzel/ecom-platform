@@ -1,6 +1,6 @@
 {% extends "oscar/layout.html" %}
 {% load i18n %}
-{% load static %}
+{% load static theme_tags %}
 
 {% block content_wrapper %}
 
@@ -33,5 +33,5 @@
 </div>
 {% endblock %}
 {% block extrascripts %}
-<script src='{% static "oscar/js/card.min.js" %}'></script>
+<script src='{% theme_static "oscar/js/card.min.js" %}'></script>
 {% endblock %}

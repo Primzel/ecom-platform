@@ -20,7 +20,7 @@ THEME_TRUSTED_KEYS = json.loads(os.getenv('THEME_TRUSTED_KEYS', '{}') or '{}')
 
 # Template tag libraries a theme may {% load %}. A theme declares the ones it uses in theme.json.
 THEME_ALLOWED_TAG_LIBRARIES = frozenset({
-    'i18n', 'l10n', 'tz', 'static', 'theme_tags',
+    'i18n', 'l10n', 'tz', 'static', 'theme_tags', 'announcement_tags',
     'basket_tags', 'banner_tags', 'category_tags', 'currency_filters', 'dashboard_tags', 'display_tags',
     'form_tags', 'history_tags', 'image_tags', 'integrations_tags', 'menu_tags', 'partner_tags',
     'primzel_tags', 'product_tags', 'purchase_info_tags', 'reviews_tags', 'shipping_tags', 'string_filters',
@@ -29,3 +29,6 @@ THEME_ALLOWED_TAG_LIBRARIES = frozenset({
 
 THEME_MAX_FILES = int(os.getenv('THEME_MAX_FILES', '5000'))
 THEME_MAX_UNPACKED_BYTES = int(os.getenv('THEME_MAX_UNPACKED_BYTES', str(100 * 1024 * 1024)))
+
+# Tests run against a temporary theme store holding the real themes, signed with a key made for that run only.
+TEST_RUNNER = 'apps.themes.testing.ThemeAwareTestRunner'

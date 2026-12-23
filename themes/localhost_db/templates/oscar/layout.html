@@ -1,5 +1,5 @@
 {% extends "oscar/base.html" %}
-{% load static %}
+{% load static theme_tags %}
 {% load image_tags %}
 
 {% block favicon %}
@@ -18,10 +18,10 @@
     {% endcomment %}
     {% if use_less %}
         <link rel="stylesheet/less" type="text/css" href="{% static "oscar/less/styles.less" %}" />
-        <link rel="stylesheet/less" type="text/css" href="{% static "oscar/less/theme.less" %}" />
+        <link rel="stylesheet/less" type="text/css" href="{% theme_static "oscar/less/theme.less" %}" />
     {% else %}
         <link rel="stylesheet" type="text/css" href="{% static "oscar/css/styles.css" %}" />
-        <link rel="stylesheet" type="text/css" href="{% static "oscar/css/theme.css" %}" />
+        <link rel="stylesheet" type="text/css" href="{% theme_static "oscar/css/theme.css" %}" />
     {% endif %}
 {% endblock %}
 

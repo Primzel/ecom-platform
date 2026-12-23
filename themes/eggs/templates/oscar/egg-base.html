@@ -1,6 +1,6 @@
 {% load i18n %}
 {% load currency_filters %}
-{% load static %}
+{% load static theme_tags %}
 {% load image_tags %}
 {% load integrations_tags %}
 <html lang="{{ LANGUAGE_CODE|default:"en-gb" }}" class="{% block html_class %}no-js{% endblock %}">
@@ -22,12 +22,12 @@
     <meta name="theme-color" content="#ffffff">
     <!-- Vendor Styles including: Font Icons, Plugins, etc.-->
 
-    <link rel="stylesheet" media="screen" href="{% static "oscar/css/vendor.min.css" %}">
+    <link rel="stylesheet" media="screen" href="{% theme_static "oscar/css/vendor.min.css" %}">
     <!-- Main Theme Styles + Bootstrap-->
-    <link rel="stylesheet" media="screen" id="main-styles" href="{% static "oscar/css/theme.min.css" %}">
-    <link rel="stylesheet" media="screen" href="{% static "oscar/css/variants.css" %}">
-    <link rel="stylesheet" media="screen" href="{% static "oscar/css/announcement-bar.css" %}">
-    <script src="{% static "oscar/js/src/image-fallback.js" %}"></script>
+    <link rel="stylesheet" media="screen" id="main-styles" href="{% theme_static "oscar/css/theme.min.css" %}">
+    <link rel="stylesheet" media="screen" href="{% theme_static "oscar/css/variants.css" %}">
+    <link rel="stylesheet" media="screen" href="{% theme_static "oscar/css/announcement-bar.css" %}">
+    <script src="{% theme_static "oscar/js/src/image-fallback.js" %}"></script>
     {% block favicon %}
         <!-- Favicon and Touch Icons-->
         {% if setting.logo %}
@@ -222,9 +222,9 @@
 </div>
 <!-- Back To Top Button--><a class="btn-scroll-top" href="#top" data-scroll><span class="btn-scroll-top-tooltip text-muted font-size-sm mr-2">Top</span><i class="btn-scroll-top-icon czi-arrow-up">   </i></a>
 <!-- JavaScript libraries, plugins and custom scripts-->
-<script src='{% static "oscar/js/vendor.min.js" %}'></script>
-<script src='{% static "oscar/js/theme.min.js" %}'></script>
-<script src='{% static "oscar/js/src/basket.js" %}'></script>
+<script src='{% theme_static "oscar/js/vendor.min.js" %}'></script>
+<script src='{% theme_static "oscar/js/theme.min.js" %}'></script>
+<script src='{% theme_static "oscar/js/src/basket.js" %}'></script>
 {% integrations_body %}
 </body>
 

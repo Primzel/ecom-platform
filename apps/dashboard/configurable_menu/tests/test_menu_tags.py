@@ -70,7 +70,7 @@ class NavPartialTests(TenantTestCase):
 
 class EggsThemeTests(TenantTestCase):
     """The eggs theme renders the primary menu as a 3-column "Departments" mega-menu."""
-    TEMPLATE = 'templates/eggs/templates/oscar/partials/nav_primary.html'
+    TEMPLATE = 'themes/eggs/templates/oscar/partials/nav_primary.html'
 
     def setUp(self):
         cache.clear()

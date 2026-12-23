@@ -3,7 +3,7 @@
 {% load primzel_tags %}
 {% load i18n %}
 {% load display_tags %}
-{% load static %}
+{% load static theme_tags %}
 {% load purchase_info_tags %}
 
 <div class="modal-header">
@@ -23,14 +23,14 @@
                     {% for image in all_images %}
 
                     <div class="cz-preview-item {% if forloop.first %}active{% endif %}" id="image-{{ image.id }}">
-                        <img class="cz-image-zoom" src="{{ image.original.url }}" data-zoom="{{ image.original.url }}" data-fallback-src="{% static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
+                        <img class="cz-image-zoom" src="{{ image.original.url }}" data-zoom="{{ image.original.url }}" data-fallback-src="{% theme_static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
                         <div class="cz-image-zoom-pane"></div>
                     </div>
                     {% endfor %}
 
                     {% else %}
                     <div class="cz-preview-item active">
-                        <img src="{% static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
+                        <img src="{% theme_static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
                     </div>
                     {% endif %}
                     {% endwith %}
@@ -43,7 +43,7 @@
                     {% for image in all_images %}
                     {% with thumb=None %}{% oscar_thumbnail image.original "440x400" upscale=False as thumb %}
                     <a class="cz-thumblist-item {% if forloop.first %}active{% endif %}" href="#image-{{ image.id }}">
-                        <img src="{% if thumb.url %}{{ thumb.url }}{% else %}{% static 'oscar/img/product-placeholder.svg' %}{% endif %}" data-fallback-src="{% static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
+                        <img src="{% if thumb.url %}{{ thumb.url }}{% else %}{% theme_static 'oscar/img/product-placeholder.svg' %}{% endif %}" data-fallback-src="{% theme_static 'oscar/img/product-placeholder.svg' %}" alt="{{ product.get_title }}">
                     </a>{% endwith %}
                     {% endfor %}
 

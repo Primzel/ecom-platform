@@ -1,4 +1,4 @@
-{% load static %}
+{% load static theme_tags %}
 <script src="https://js.stripe.com/v3/"></script>
 <style type="text/css">
     /**
@@ -40,7 +40,7 @@
     <div class="collapse" id="card-{{ payment_method.id }}" data-parent="#payment-method" role="tabpanel" style="">
         <div class="card-body">
             <p class="font-size-sm">We accept following credit cards:&nbsp;&nbsp;
-                <img class="d-inline-block align-middle" src="{% static 'oscar/img/cards.png' %}" style="width: 187px;" alt="Cerdit Cards">
+                <img class="d-inline-block align-middle" src="{% theme_static 'oscar/img/cards.png' %}" style="width: 187px;" alt="Cerdit Cards">
             </p>
             <div class="card-wrapper" data-jp-card-initialized="true">
                 <div class="jp-card-container">

@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 
 from django.test import override_settings
+from django.test.runner import DiscoverRunner
 from django_tenants.utils import schema_context
 
 from apps.themes.package import build_package, digest
@@ -48,8 +49,8 @@ class ThemeTestMixin:
         with schema_context('public'):
             TenantThemePin.objects.all().delete()
             TenantThemeAllowance.objects.all().delete()
-            ThemeVersion.objects.all().delete()
-            Theme.objects.all().delete()
+            ThemeVersion.objects.filter(theme__name__startswith='acme-test').delete()
+            Theme.objects.filter(name__startswith='acme-test').delete()
         super().tearDownClass()
         cls._theme_settings.disable()
 
@@ -79,3 +80,53 @@ class ThemeTestMixin:
             if tenant is not None:
                 services.allow(tenant, theme_version.theme, user=admin)
         return theme_version
+
+
+# --- the whole test run -------------------------------------------------------------------------------------------
+
+def themes_source_dir():
+    from django.conf import settings
+    from pathlib import Path
+    return Path(settings.BASE_DIR) / 'themes'
+
+
+def install_platform_themes():
+    """Publish every theme in themes/ (signed with this run's test key) and install and approve it. Idempotent:
+    a test class that cleaned the registry gets the themes back from the already-filled store and cache."""
+    from django.conf import settings
+    from apps.themes import services
+    from apps.themes.models import ThemeVersion
+    key_id, private = settings.THEME_TEST_SIGNING_KEY
+    admin = platform_superuser()
+    store = get_store()
+    with schema_context('public'):
+        for source in sorted(p for p in themes_source_dir().iterdir() if (p / 'theme.json').is_file()):
+            manifest, package = build_package(source)
+            if not store.exists(manifest.name, manifest.version):
+                store.put(manifest.name, manifest.version, package, sign(private, key_id, digest(package)))
+            version = ThemeVersion.objects.filter(theme__name=manifest.name, version=manifest.version).first()
+            if version is None:
+                version = services.install(manifest.name, manifest.version, user=admin)
+            if not version.is_approved:
+                services.approve(version, user=admin)
+
+
+class ThemeAwareTestRunner(DiscoverRunner):
+    """Gives the whole run a temporary theme store and cache, trusts a test key made for this run only, and installs
+    the real themes, so storefront tests render eggs exactly as production does: from a verified package."""
+
+    def setup_test_environment(self, **kwargs):
+        super().setup_test_environment(**kwargs)
+        from django.conf import settings
+        private, public = generate_keypair()
+        settings.THEME_STORE = 'file://' + tempfile.mkdtemp(prefix='acme-test-run-store-')
+        settings.THEME_CACHE_DIR = tempfile.mkdtemp(prefix='acme-test-run-cache-')
+        settings.THEME_ASSET_TARGET = 'cache'
+        settings.THEME_ASSET_URL = '/theme-assets/'
+        settings.THEME_TRUSTED_KEYS = {'acme-test-key-run': {'public_key': public, 'tier': 'platform'}}
+        settings.THEME_TEST_SIGNING_KEY = ('acme-test-key-run', private)
+
+    def setup_databases(self, **kwargs):
+        config = super().setup_databases(**kwargs)
+        install_platform_themes()
+        return config
