@@ -44,3 +44,24 @@ def make_zip(entries, manifest=None):
         for name, data in entries.items():
             archive.writestr(name, data)
     return buffer.getvalue()
+
+
+def unsaved_version(name='acme-test-theme', version='1.0.0', sha256='', tier='platform'):
+    """A ThemeVersion (and Theme) that is never saved: enough for the cache, which only reads these fields."""
+    from apps.themes.models import Theme, ThemeVersion
+    return ThemeVersion(theme=Theme(name=name, display_name='ACME-TEST', tier=tier), version=version,
+                        manifest={}, sha256=sha256, key_id='acme-test-key-platform',
+                        status=ThemeVersion.STATUS_APPROVED)
+
+
+def publish_fixture(store, keys, version='1.0.0', key='platform', name='acme-test-theme', source=None):
+    """Build, sign and publish the fixture theme. Returns (manifest, package bytes, signature bytes)."""
+    from apps.themes.package import build_package, digest
+    from apps.themes.signing import sign
+    if source is None:
+        source = FIXTURE_THEME if name == 'acme-test-theme' else copy_fixture_theme(name)
+    manifest, package = build_package(source, version_override=version)
+    private = keys.platform_private if key == 'platform' else keys.partner_private
+    signature = sign(private, f'acme-test-key-{key}', digest(package))
+    store.put(manifest.name, manifest.version, package, signature)
+    return manifest, package, signature

@@ -19,6 +19,23 @@ REQUIRED = ('schema', 'name', 'version', 'display_name', 'author', 'tier', 'plat
 OPTIONAL = ('parent', 'preview')
 
 
+def semver_key(version):
+    """Sort key for VERSION_RE versions: releases sort after their own pre-releases."""
+    match = VERSION_RE.match(version)
+    if not match:
+        return (-1, -1, -1, 0, ())
+    major, minor, patch, pre = match.groups()
+    pre_parts = tuple((0, int(p), '') if p.isdigit() else (1, 0, p) for p in pre[1:].split('.')) if pre else ()
+    return (int(major), int(minor), int(patch), 0 if pre else 1, pre_parts)
+
+
+def check_name_version(name, version):
+    """Guard for anything that turns a name and version into a path or key."""
+    if not isinstance(name, str) or not NAME_RE.match(name) or not isinstance(version, str) \
+            or not VERSION_RE.match(version):
+        raise ManifestInvalid('Invalid theme name or version.')
+
+
 @dataclass(frozen=True)
 class Manifest:
     name: str
