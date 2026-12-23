@@ -147,6 +147,10 @@ OSCAR_DASHBOARD_NAVIGATION += [
                 'url_name': 'dashboard:store_settings:store-settings',
             },
             {
+                'label': _('Storefront footer'),
+                'url_name': 'dashboard:store_settings:store-settings-footer',
+            },
+            {
                 'label': _('Banners'),
                 'url_name': 'dashboard:dashboard_banners:banner-list',
             },
