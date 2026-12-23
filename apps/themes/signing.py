@@ -75,6 +75,10 @@ def trusted_keys():
     return keys
 
 
+def key_tier(key_id):
+    return trusted_keys()[key_id]['tier']
+
+
 def verify(signature_file, digest, *, expected_tier):
     """Check a signature file against a digest. Returns the key id; raises SignatureInvalid otherwise."""
     try:
@@ -89,7 +93,8 @@ def verify(signature_file, digest, *, expected_tier):
     trusted = trusted_keys().get(key_id) if isinstance(key_id, str) else None
     if not trusted:
         raise SignatureInvalid(f'Signing key {key_id!r} is not trusted.')
-    if trusted.get('tier') != expected_tier:
+    # expected_tier=None means "any trusted key": the caller must then check the theme's tier against key_tier().
+    if expected_tier is not None and trusted.get('tier') != expected_tier:
         raise SignatureInvalid(f'Signing key {key_id!r} may not sign {expected_tier} themes.')
     try:
         public_key = Ed25519PublicKey.from_public_bytes(base64.b64decode(trusted['public_key'], validate=True))

@@ -29,9 +29,21 @@ class PlatformServiceTests(ThemeTestMixin, TenantTestCase):
 
     def test_install_rejects_wrong_tier_key(self):
         self.publish_theme(FIXTURE_THEME, version='2.0.0', key_id=PARTNER_KEY_ID)
-        with schema_context('public'), self.assertRaises(SignatureInvalid):
+        with schema_context('public'), self.assertRaises(SignatureInvalid), \
+                self.assertLogs('primzel.audit') as logs:
             services.install('acme-test-theme', '2.0.0', user=platform_superuser())
+        self.assertIn('action=install theme=acme-test-theme version=2.0.0', logs.output[-1])
+        self.assertIn('result=error', logs.output[-1])
         self.assertFalse(ThemeVersion.objects.filter(version='2.0.0').exists())
+
+    def test_unsigned_package_is_never_opened(self):
+        from unittest import mock
+        from apps.themes.store import get_store
+        get_store().put('acme-test-theme', '4.0.0', b'ACME-TEST not a zip', b'{"key_id": "acme-test-key-x"}')
+        with schema_context('public'), mock.patch('apps.themes.services.read_package') as read, \
+                self.assertRaises(SignatureInvalid), self.assertLogs('primzel.audit'):
+            services.install('acme-test-theme', '4.0.0', user=platform_superuser())
+        read.assert_not_called()
 
     def test_platform_functions_need_public_superuser(self):
         version = self.install_theme(FIXTURE_THEME)

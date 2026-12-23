@@ -15,11 +15,12 @@ from django_tenants.utils import get_public_schema_name
 from apps.themes.assets import get_asset_target
 from apps.themes.audit import audit
 from apps.themes.cache import get_cache
-from apps.themes.errors import ManifestInvalid, NotAllowed, PinConflict, ThemeUnavailable, VersionExists
+from apps.themes.errors import (ManifestInvalid, NotAllowed, PinConflict, SignatureInvalid, ThemeError,
+                                 ThemeUnavailable, VersionExists)
 from apps.themes.manifest import check_name_version, check_platform
 from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeVersion
 from apps.themes.package import digest, read_package, sha256
-from apps.themes.signing import verify
+from apps.themes.signing import key_tier, verify
 from apps.themes.store import get_store
 
 PREVIEW_SESSION_KEY = 'theme_preview'
@@ -50,15 +51,28 @@ def _current_tenant():
 def install(name, version, *, user):
     """Fetch a published version from the theme store, verify it and register it as `installed`."""
     _require_superuser(user, 'install', name, version)
+    try:
+        theme_version = _install(name, version, user)
+    except ThemeError:
+        audit('install', theme=name, version=version, user=user, result='error')
+        raise
+    audit('install', theme=name, version=version, user=user)
+    return theme_version
+
+
+def _install(name, version, user):
     check_name_version(name, version)
     if ThemeVersion.objects.filter(theme__name=name, version=version).exists():
         raise VersionExists(f'{name}@{version} is already installed.')
     package, signature = get_store().get(name, version)
+    # The signature is checked before the untrusted archive is opened at all.
+    key_id = verify(signature, digest(package), expected_tier=None)
     manifest, _ = read_package(package)
+    if manifest.tier != key_tier(key_id):
+        raise SignatureInvalid(f'Signing key {key_id!r} may not sign {manifest.tier} themes.')
     if (manifest.name, manifest.version) != (name, version):
         raise ManifestInvalid('The package theme.json does not match the requested name and version.')
     check_platform(manifest)
-    key_id = verify(signature, digest(package), expected_tier=manifest.tier)
 
     with transaction.atomic():
         theme, created = Theme.objects.select_for_update().get_or_create(
@@ -73,7 +87,6 @@ def install(name, version, *, user):
             installed_by_id=user.pk)
         folder = get_cache().ensure(theme_version)  # fails the install, and rolls it back, if unusable
         get_asset_target().publish(name, version, folder / 'static')
-    audit('install', theme=name, version=version, user=user)
     return theme_version
 
 
