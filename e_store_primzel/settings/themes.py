@@ -19,6 +19,10 @@ THEME_SERVE_ASSETS = os.getenv('THEME_SERVE_ASSETS', str(DEBUG)).lower() in ('1'
 THEME_TRUSTED_KEYS = json.loads(os.getenv('THEME_TRUSTED_KEYS', '{}') or '{}')
 
 # Template tag libraries a theme may {% load %}. A theme declares the ones it uses in theme.json.
+# Dev loop only (manage.py theme dev): a per-machine key, created on first use, trusted only when this is on.
+THEME_DEV_KEY_FILE = os.getenv('THEME_DEV_KEY_FILE', '~/.config/primzel/theme-dev-key')
+THEME_TRUST_DEV_KEY = DEBUG and os.getenv('THEME_TRUST_DEV_KEY', 'true').lower() in ('1', 'true', 'yes')
+
 THEME_ALLOWED_TAG_LIBRARIES = frozenset({
     'i18n', 'l10n', 'tz', 'static', 'theme_tags', 'announcement_tags',
     'basket_tags', 'banner_tags', 'category_tags', 'currency_filters', 'dashboard_tags', 'display_tags',

@@ -38,6 +38,7 @@ class ThemeTestMixin:
             THEME_ASSET_TARGET='cache',
             THEME_ASSET_URL='/theme-assets/',
             THEME_TRUSTED_KEYS=trusted,
+            THEME_TRUST_DEV_KEY=False,
         )
         cls._theme_settings.enable()
         super().setUpClass()
@@ -125,6 +126,7 @@ class ThemeAwareTestRunner(DiscoverRunner):
         settings.THEME_ASSET_URL = '/theme-assets/'
         settings.THEME_TRUSTED_KEYS = {'acme-test-key-run': {'public_key': public, 'tier': 'platform'}}
         settings.THEME_TEST_SIGNING_KEY = ('acme-test-key-run', private)
+        settings.THEME_TRUST_DEV_KEY = False
 
     def setup_databases(self, **kwargs):
         config = super().setup_databases(**kwargs)

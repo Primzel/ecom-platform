@@ -29,16 +29,13 @@ class LocalThemeCache:
     def __init__(self, root, store):
         self.root = Path(root)
         self.store = store
-        self._ready = set()
 
     def path(self, name, version):
         """The folder of a complete cached version, or None."""
         check_name_version(name, version)
         folder = self.root / name / version
-        if folder in self._ready or (folder / READY_MARKER).is_file():
-            self._ready.add(folder)
-            return folder
-        return None
+        # Checked on disk every time (one stat): the cache folder may be cleared under a running process.
+        return folder if (folder / READY_MARKER).is_file() else None
 
     def ensure(self, theme_version):
         """Return the cached folder of a ThemeVersion, fetching and verifying it first if needed."""
@@ -56,7 +53,6 @@ class LocalThemeCache:
                 if ready is not None:
                     return ready
                 self._fill(theme_version, folder)
-                self._ready.add(folder)
                 return folder
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)

@@ -7,6 +7,8 @@ verification.
 import base64
 import binascii
 import json
+import os
+from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -43,6 +45,36 @@ def sign(private_pem, key_id, digest):
                       sort_keys=True).encode('utf-8')
 
 
+DEV_KEY_IDS = {'platform': 'dev-local-platform', 'partner': 'dev-local-partner'}
+
+
+def dev_key_path():
+    return Path(os.path.expanduser(settings.THEME_DEV_KEY_FILE))
+
+
+def ensure_dev_key():
+    """Create this machine's dev signing key on first use (0600, outside the repository). Returns the PEM bytes."""
+    path = dev_key_path()
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_pem, _ = generate_keypair()
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(private_pem)
+    return path.read_bytes()
+
+
+def trusted_keys():
+    """settings.THEME_TRUSTED_KEYS, plus this machine's dev key when THEME_TRUST_DEV_KEY is on (dev only; it
+    defaults to DEBUG). The dev key file is read on each call, so a new dev key needs no server restart."""
+    keys = dict(settings.THEME_TRUSTED_KEYS)
+    if settings.THEME_TRUST_DEV_KEY and dev_key_path().is_file():
+        public = public_key_of(dev_key_path().read_bytes())
+        for tier, key_id in DEV_KEY_IDS.items():
+            keys[key_id] = {'public_key': public, 'tier': tier}
+    return keys
+
+
 def verify(signature_file, digest, *, expected_tier):
     """Check a signature file against a digest. Returns the key id; raises SignatureInvalid otherwise."""
     try:
@@ -54,7 +86,7 @@ def verify(signature_file, digest, *, expected_tier):
         raise SignatureInvalid('The signature file is malformed.')
     if algorithm != ALGORITHM:
         raise SignatureInvalid('Unsupported signature algorithm.')
-    trusted = settings.THEME_TRUSTED_KEYS.get(key_id) if isinstance(key_id, str) else None
+    trusted = trusted_keys().get(key_id) if isinstance(key_id, str) else None
     if not trusted:
         raise SignatureInvalid(f'Signing key {key_id!r} is not trusted.')
     if trusted.get('tier') != expected_tier:

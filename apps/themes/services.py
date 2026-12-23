@@ -207,3 +207,58 @@ def start_preview(request, theme_version):
 def end_preview(request):
     if request.session.pop(PREVIEW_SESSION_KEY, None) is not None:
         audit('preview_end', user=request.user)
+
+
+# --- operations (management commands, platform admin) ----------------------------------------------------------
+
+def admin_pin(tenant, theme_version, *, user):
+    """A platform admin points a store at an approved version (allowing the theme for it). Used by migrate-legacy,
+    the dev loop and the platform admin screens."""
+    name, version = theme_version.theme.name, theme_version.version
+    _require_superuser(user, 'admin_pin', name, version)
+    if not theme_version.is_approved:
+        raise NotAllowed('Only approved versions can be pinned.')
+    get_cache().ensure(theme_version)
+    with transaction.atomic():
+        TenantThemeAllowance.objects.get_or_create(tenant=tenant, theme=theme_version.theme)
+        current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
+        if current is None:
+            current = TenantThemePin.objects.create(tenant=tenant, version=theme_version, changed_by_id=user.pk)
+        elif current.version_id != theme_version.pk:
+            current.previous_version_id = current.version_id
+            current.version = theme_version
+            current.changed_by_id = user.pk
+            current.lock_version += 1
+            current.save()
+    audit('admin_pin', theme=name, version=version, user=user, schema=tenant.schema_name)
+    return current
+
+
+def migrate_legacy(*, user):
+    """Give every store that still relies on Tenant.template_dir_name an allowance and an exact pin to the newest
+    approved version of that theme. Idempotent. Returns counts only: (pinned, already_pinned, no_version)."""
+    from multitenancy.models import Tenant
+    from apps.themes.resolver import newest_approved
+    _require_superuser(user, 'migrate_legacy')
+    pinned = already = missing = 0
+    tenants = Tenant.objects.exclude(schema_name=get_public_schema_name()).exclude(
+        template_dir_name__isnull=True).exclude(template_dir_name='')
+    for tenant in tenants:
+        if TenantThemePin.objects.filter(tenant=tenant).exists():
+            already += 1
+            continue
+        version = newest_approved(tenant.template_dir_name)
+        if version is None:
+            missing += 1
+            continue
+        admin_pin(tenant, version, user=user)
+        pinned += 1
+    audit('migrate_legacy', user=user, result=f'ok:pinned={pinned},already={already},missing={missing}')
+    return pinned, already, missing
+
+
+def system_actor():
+    """The actor for management commands, which only operators with shell access can run. Audit lines show
+    user_id=None for these."""
+    from types import SimpleNamespace
+    return SimpleNamespace(pk=None, is_authenticated=True, is_active=True, is_superuser=True, is_staff=True)

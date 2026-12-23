@@ -30,11 +30,14 @@ def _lookup_pinned(tenant):
     if pin is not None:
         return pin.version
     legacy_name = getattr(tenant, 'template_dir_name', None)
-    if legacy_name:
-        versions = ThemeVersion.objects.select_related('theme').filter(
-            theme__name=legacy_name, status=ThemeVersion.STATUS_APPROVED)
-        return max(versions, key=lambda v: semver_key(v.version), default=None)
-    return None
+    return newest_approved(legacy_name) if legacy_name else None
+
+
+def newest_approved(theme_name):
+    """The newest approved version of a theme by semantic version, or None."""
+    versions = ThemeVersion.objects.select_related('theme').filter(
+        theme__name=theme_name, status=ThemeVersion.STATUS_APPROVED)
+    return max(versions, key=lambda v: semver_key(v.version), default=None)
 
 
 def pinned_theme(tenant=None):
