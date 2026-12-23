@@ -3,6 +3,7 @@ from unittest import mock
 from django.core.cache import cache
 from django.db import connection
 from django.template import Context, Template
+from django_tenants.utils import get_public_schema_name
 
 from apps.dashboard.configurable_menu import services
 from apps.dashboard.configurable_menu.templatetags import menu_tags
@@ -131,6 +132,12 @@ class FooterMenuTreeTagTests(TenantTestCase):
         self.assertEqual(tree['columns'][0]['children'][0]['children'], [])
         self.assertEqual([(l['label'], l['url']) for l in tree['links']],
                          [('ACME-TEST Privacy', '/acme-test/privacy/')])
+
+    def test_public_schema_has_no_footer_menu_and_no_queries(self):
+        self.footer_menu()
+        with mock.patch.object(menu_tags, 'connection', mock.Mock(schema_name=get_public_schema_name())):
+            with self.assertNumQueries(0):
+                self.assertEqual(menu_tags.footer_menu_tree(), {'columns': [], 'links': []})
 
     def test_cache_key_includes_schema_and_version(self):
         menu = self.footer_menu()

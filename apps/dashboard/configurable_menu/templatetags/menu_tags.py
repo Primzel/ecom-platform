@@ -3,6 +3,7 @@
 from django import template
 from django.core.cache import cache
 from django.db import connection
+from django_tenants.utils import get_public_schema_name
 from oscar.core.loading import get_model
 
 from apps.dashboard.configurable_menu.services import build_footer_tree, build_nav_tree
@@ -39,6 +40,8 @@ def footer_menu_cache_key(menu):
 @register.simple_tag(name='footer_menu_tree')
 def footer_menu_tree():
     """The footer menu as {'columns': [...], 'links': [...]}; both empty when the store has no footer menu."""
+    if connection.schema_name == get_public_schema_name():
+        return {'columns': [], 'links': []}  # The public schema has no tenant tables.
     menu = Menu.objects.filter(is_footer=True).first()
     if menu is None:
         return {'columns': [], 'links': []}
