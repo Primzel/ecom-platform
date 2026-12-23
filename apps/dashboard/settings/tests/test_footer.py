@@ -66,6 +66,28 @@ class CopyrightRulesTests(SimpleTestCase):
                     footer.clean_copyright(value)
 
 
+class InvisibleCharacterTests(SimpleTestCase):
+    BAD = ['\u202e', '\u2028', '\u2029', '\u0085', '\u2066', '\u2069', '\u200b']
+
+    def test_text_with_bidi_or_line_separator_characters_is_refused(self):
+        for char in self.BAD:
+            value = 'ACME-TEST {} text'.format(char)
+            with self.subTest(char=repr(char)):
+                with self.assertRaises(ValidationError):
+                    footer.clean_copyright(value)
+                with self.assertRaises(ValidationError):
+                    footer.clean_features([box(title=value)])
+                with self.assertRaises(ValidationError):
+                    footer.clean_features([box(text=value)])
+
+    def test_urls_with_such_characters_are_refused(self):
+        with self.assertRaises(ValidationError):
+            footer.clean_social_links({'x': 'https://example.test/acme-test\u202e'})
+
+    def test_ordinary_unicode_text_is_still_fine(self):
+        self.assertEqual(footer.clean_copyright('ACME-TEST © 日本語'), 'ACME-TEST © 日本語')
+
+
 class FooterSettingsModelTests(TenantTestCase):
     def test_defaults_and_a_single_row(self):
         self.assertIsNone(FooterSettings.current())

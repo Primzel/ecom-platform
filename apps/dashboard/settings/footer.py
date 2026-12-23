@@ -2,6 +2,7 @@
 checked. Every value goes into the eggs footer template, which autoescapes it; these rules keep it to plain,
 bounded text and https links."""
 import re
+import unicodedata
 from urllib.parse import urlparse
 
 from django.core.exceptions import ValidationError
@@ -30,6 +31,12 @@ SOCIAL_KEYS = [key for key, _label, _icon in SOCIAL_NETWORKS]
 
 FEATURE_KEYS = {'icon', 'title', 'text'}
 CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
+# Invisible or direction-changing characters: controls, formats (bidi marks, zero-width), line and paragraph separators.
+HIDDEN_CATEGORIES = {'Cc', 'Cf', 'Zl', 'Zp'}
+
+
+def _has_hidden_chars(value):
+    return bool(CONTROL_CHARS.search(value)) or any(unicodedata.category(char) in HIDDEN_CATEGORIES for char in value)
 
 
 def _line(value, limit):
@@ -37,7 +44,7 @@ def _line(value, limit):
     if not isinstance(value, str):
         raise ValidationError(_('Enter text.'))
     value = value.strip()
-    if CONTROL_CHARS.search(value):
+    if _has_hidden_chars(value):
         raise ValidationError(_('Use a single line of text.'))
     if len(value) > limit:
         raise ValidationError(_('Use at most %(limit)d characters.') % {'limit': limit})
@@ -68,7 +75,7 @@ def clean_features(value):
 
 def _https_url(value):
     if (not isinstance(value, str) or not value or len(value) > URL_MAX or value != value.strip()
-            or ' ' in value or '\\' in value or CONTROL_CHARS.search(value)):
+            or ' ' in value or '\\' in value or _has_hidden_chars(value)):
         return None
     try:
         parsed = urlparse(value)
