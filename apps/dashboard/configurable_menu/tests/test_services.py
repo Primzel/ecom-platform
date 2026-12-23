@@ -189,8 +189,10 @@ class FooterMenuServiceTests(ServiceTestCase):
             services.update_menu(primary.pk, {'make_footer': True}, self.user)
         footer = make_menu(title='ACME-TEST Footer')
         footer.make_footer()
-        with self.assertRaises(services.ActionError):
-            services.update_menu(footer.pk, {'title': 'ACME-TEST Renamed', 'make_primary': True}, self.user)
+        # A refused request must not log a rename that was rolled back.
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            with self.assertRaises(services.ActionError):
+                services.update_menu(footer.pk, {'title': 'ACME-TEST Renamed', 'make_primary': True}, self.user)
         footer.refresh_from_db()
         # The whole request is refused: the rename is rolled back too.
         self.assertEqual((footer.title, footer.is_primary, footer.is_footer), ('ACME-TEST Footer', False, True))
