@@ -115,6 +115,18 @@ def build_nav_tree(menu):
     return roots
 
 
+def build_footer_tree(menu):
+    """The storefront footer's links. Top-level items with visible children become columns (heading and links);
+    top-level items without them go in the bottom link row. Levels below the second are not shown."""
+    columns, links = [], []
+    for node in build_nav_tree(menu):
+        if node['children']:
+            columns.append(dict(node, children=[dict(child, children=[]) for child in node['children']]))
+        else:
+            links.append(node)
+    return {'columns': columns, 'links': links}
+
+
 def create_menu(data, user):
     form = MenuForm({'title': data.get('title', '')})
     if not form.is_valid():

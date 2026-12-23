@@ -171,6 +171,17 @@ def png_bytes():
     Image.new('RGB', (2, 2), 'white').save(buffer, 'PNG')
     return buffer.getvalue()
 
+    def test_editor_explains_the_footer_rule_and_warns_when_too_deep(self):
+        self.menu.make_footer()
+        top = make_item(self.menu, name='ACME-TEST Top')
+        child = make_item(self.menu, name='ACME-TEST Child', parent=top)
+        page = self.client.get(reverse(NS + 'menu-editor', args=(self.menu.pk,)))
+        self.assertContains(page, 'data-role="footer-hint"')
+        self.assertNotContains(page, 'data-role="footer-too-deep"')
+        make_item(self.menu, name='ACME-TEST Grandchild', parent=child)
+        page = self.client.get(reverse(NS + 'menu-editor', args=(self.menu.pk,)))
+        self.assertContains(page, 'data-role="footer-too-deep"')
+
 
 class ImageUploadTests(ViewTestCase):
     def setUp(self):

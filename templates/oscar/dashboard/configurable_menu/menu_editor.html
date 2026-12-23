@@ -21,6 +21,7 @@
 {% block headertext %}
     {{ menu.title }}
     {% if menu.is_primary %}<span class="badge badge-success align-middle">{% trans "Primary" %}</span>{% endif %}
+    {% if menu.is_footer %}<span class="badge badge-info align-middle">{% trans "Footer" %}</span>{% endif %}
 {% endblock %}
 
 {% block dashboard_content %}
@@ -34,6 +35,16 @@
      data-targets-url="{% url 'dashboard:configurable_menu:link-targets' %}"
      data-preview-url="{% url 'dashboard:configurable_menu:menu-preview' menu.pk %}">
     {% csrf_token %}
+    {% if menu.is_footer %}
+        <div class="alert alert-info" data-role="footer-hint">
+            {% trans "This is the footer menu. Items with sub-items become footer columns; items without sub-items appear in the bottom row (for example Privacy or Terms)." %}
+        </div>
+        {% if footer_too_deep %}
+            <div class="alert alert-warning" data-role="footer-too-deep">
+                {% trans "The footer shows two levels. Items below the second level are not shown in the footer." %}
+            </div>
+        {% endif %}
+    {% endif %}
 
     <div class="d-flex flex-wrap align-items-center mb-3">
         <div class="btn-group mr-auto" role="group" aria-label="{% trans 'Tree view' %}">

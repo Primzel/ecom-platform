@@ -92,6 +92,8 @@ class MenuEditorView(StaffRequiredMixin, DetailView):
                 'more': _('More actions'), 'expand': _('Expand'), 'collapse': _('Collapse'),
             },
         }
+        menu = self.object
+        ctx['footer_too_deep'] = menu.is_footer and MenuItem.objects.filter(patner_menu=menu, depth__gt=2).exists()
         return ctx
 
 
