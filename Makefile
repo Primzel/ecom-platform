@@ -18,13 +18,15 @@ PG_HOST_PORT    := $(or $(PG_HOST_PORT),$(if $(call port_busy,5432),5433,5432))
 LOCALSTACK_PORT := $(or $(LOCALSTACK_PORT),$(if $(call port_busy,4566),4566,4566))
 export PG_HOST_PORT LOCALSTACK_PORT LOCAL_STORAGE LOCALSTACK_AUTH_TOKEN
 
-.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup dev.seed
+.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup dev.seed dev.themes dev.theme
 
 help:
 	@echo "make dev.setup                                  # One-shot local setup: build, start, wait for DB, migrate"
 	@echo "make dev.setup schema=<schema> email=<email>    # ...plus countries, collectstatic and superuser for a tenant"
 	@echo "make dev.up / dev.down                          # Start / stop the docker-compose stack"
 	@echo "make dev.collectstatic.all                      # Re-upload static files for all tenants (after LocalStack restarts)"
+	@echo "make dev.themes                                 # Publish, install and pin the themes in themes/ (dev key)"
+	@echo "make dev.theme name=<theme> [schema=<schema>]   # Theme dev loop: save a file, reload the page"
 	@echo "make dev.seed schema=<schema> [profile=minimal] [only=payments,shipping] [args=--reset]  # ACME-TEST sandbox data"
 
 ## ---------------------------------------------------------------------------
@@ -32,6 +34,7 @@ help:
 ## ---------------------------------------------------------------------------
 dev.setup: dev.check dev.env dev.up dev.wait_for_db
 	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py migrate_schemas
+	$(MAKE) --no-print-directory dev.themes
 	@if [ -n "$(schema)" ]; then $(MAKE) --no-print-directory dev.tenant_setup schema=$(schema) email=$(email); \
 	else echo "Skipping tenant setup (pass schema=<schema> [email=<email>] to run it)."; fi
 	@echo "Setup complete. App is available at http://localhost:8081"
@@ -113,6 +116,19 @@ dev.tenant_setup:
 	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py tenant_command oscar_populate_countries --schema=$(schema)
 	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py collectstatic_schemas --noinput --schema=$(schema)
 	@if [ -n "$(email)" ]; then $(MAKE) --no-print-directory dev.create_superuser schema=$(schema) email=$(email); fi
+
+# Storefront themes (apps.themes). Publishes every theme in themes/ to the local store, signed with this machine's
+# dev key (created on first use), installs and approves it, then pins stores that still use template_dir_name.
+dev.themes:
+	@for t in $$(ls themes); do \
+		docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py theme dev $$t --once || exit 1; \
+	done
+	docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py theme migrate-legacy
+
+# Theme dev loop: edit themes/<name>, save, reload the page. Ctrl-C to stop.
+dev.theme:
+	@[ -n "$(name)" ] || { echo "Usage: make dev.theme name=<theme> [schema=<schema>]"; exit 1; }
+	docker exec -it -w /src/backend/ $(WEB_CONTAINER) python3 manage.py theme dev $(name) $(if $(schema),--schema=$(schema))
 
 # Seed one store with ACME-TEST sandbox data (products, stock, payments, shipping, users). Dev/sandbox only:
 # the command refuses without DEBUG or SANDBOX_SEED_ALLOWED, on the public schema and on unlisted DB hosts.

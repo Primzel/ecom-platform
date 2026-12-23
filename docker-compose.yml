@@ -1,7 +1,8 @@
 version: '3'
 services:
   web:
-    command: bash -c 'while true; do gunicorn --workers=4 --bind=0.0.0.0:8080 e_store_primzel.wsgi --chdir /src/backend/ --log-level debug ; sleep 2; done'
+    # Warm the theme cache with every pinned version before serving (a failure only logs: first requests fetch).
+    command: bash -c 'cd /src/backend && python3 manage.py theme warm; while true; do gunicorn --workers=4 --bind=0.0.0.0:8080 e_store_primzel.wsgi --chdir /src/backend/ --log-level debug ; sleep 2; done'
     container_name: com.oscar.store
     hostname: store.oscar.com
     build: .
