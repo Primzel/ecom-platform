@@ -3,6 +3,11 @@
 
 {% block title %}{% trans "Storefront footer" %} | {{ block.super }}{% endblock %}
 
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'settings/footer-settings.css' %}">
+{% endblock %}
+
 {% block breadcrumbs %}
     <nav aria-label="breadcrumb">
         <ol class="breadcrumb">
@@ -15,7 +20,7 @@
 {% block headertext %}{% trans "Storefront footer" %}{% endblock %}
 
 {% block dashboard_content %}
-<div id="footer-settings"
+<div id="footer-settings" class="footer-settings"
      data-data-url="{% url 'dashboard:store_settings:store-settings-footer-data' %}"
      data-save-url="{% url 'dashboard:store_settings:store-settings-footer' %}">
     {% csrf_token %}

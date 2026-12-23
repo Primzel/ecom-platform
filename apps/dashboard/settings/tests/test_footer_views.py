@@ -36,6 +36,12 @@ class FooterPageTests(ViewTestCase):
         self.assertContains(page, '<option value="security-check">')
         self.assertContains(page, reverse('dashboard:configurable_menu:menu-list'))
 
+    def test_page_loads_the_stylesheet_that_lets_hidden_beat_d_flex(self):
+        # Without it the conflict banner (.d-flex) shows on every load, despite its hidden attribute.
+        page = self.client.get(reverse(NS + 'store-settings-footer'))
+        self.assertContains(page, 'settings/footer-settings.css')
+        self.assertContains(page, 'id="footer-settings" class="footer-settings"')
+
     def test_data_save_conflict_and_errors(self):
         data = self.client.get(reverse(NS + 'store-settings-footer-data')).json()
         self.assertIsNone(data['version'])
