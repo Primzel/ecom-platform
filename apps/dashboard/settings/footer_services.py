@@ -1,8 +1,8 @@
 """Reads and writes for the storefront footer settings. Same rules as the store settings: staff only, every
 write sends the version the page last saw (409 on mismatch), and the audit line names fields, never values.
 
-The storefront reads the footer through storefront_footer(): a plain dict cached per store and dropped from the
-cache when a save commits.
+The storefront reads the footer through storefront_footer(): a plain dict cached per store and row version. The version
+is in the cache key, so a save is seen at once by every worker (each has its own local cache) without any delete.
 """
 import copy
 import logging
@@ -33,8 +33,9 @@ class StaleFooterError(ConflictError):
                            'your changes have not been saved.')
 
 
-def cache_key():
-    return 'store-footer:{}'.format(connection.schema_name)
+def cache_key(version=None):
+    # The schema keeps stores apart; the version changes on every save, so other workers never serve stale data.
+    return 'store-footer:{}:{}'.format(connection.schema_name, version or 'none')
 
 
 def serialize_footer(row):
@@ -92,7 +93,6 @@ def save_footer(data, user):
         except IntegrityError:
             # Another staff user created the footer settings at the same moment.
             raise StaleFooterError()
-        transaction.on_commit(lambda: cache.delete(cache_key()))
     audit(action, user, changed)
     return row
 
@@ -100,7 +100,9 @@ def save_footer(data, user):
 def storefront_footer():
     """The footer settings for templates, with `social` as [{key, label, icon, url}] in display order. Stored
     JSON that fails the rules (for example after a manual database edit) drops only that block, with a warning."""
-    key = cache_key()
+    updated_at = (FooterSettings.objects.filter(pk=FooterSettings.SINGLETON_PK)
+                  .values_list('updated_at', flat=True).first())
+    key = cache_key(updated_at.isoformat() if updated_at is not None else None)
     data = cache.get(key)
     if data is not None:
         return data

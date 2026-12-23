@@ -67,8 +67,19 @@ class FooterServiceTests(TenantTestCase):
             same = footer_services.save_footer({'version': row.version, 'show_contact': True}, self.user)
         self.assertEqual(same.version, row.version)
 
-    def test_cache_key_is_per_store(self):
-        self.assertEqual(footer_services.cache_key(), 'store-footer:{}'.format(connection.schema_name))
+    def test_cache_key_has_the_store_and_the_version(self):
+        self.assertEqual(footer_services.cache_key(), 'store-footer:{}:none'.format(connection.schema_name))
+        self.assertEqual(footer_services.cache_key('v1'), 'store-footer:{}:v1'.format(connection.schema_name))
+
+    def test_a_save_shows_even_when_the_old_cache_entry_is_never_deleted(self):
+        # Another worker's cache is never cleared by this worker's save; the version in the key covers that.
+        row = footer_services.save_footer({'version': None, 'copyright_text': 'ACME-TEST old'}, self.user)
+        self.assertEqual(footer_services.storefront_footer()['copyright_text'], 'ACME-TEST old')
+        old_key = footer_services.cache_key(row.version)
+        with self.captureOnCommitCallbacks(execute=False):
+            footer_services.save_footer({'version': row.version, 'copyright_text': 'ACME-TEST new'}, self.user)
+        self.assertIsNotNone(cache.get(old_key))
+        self.assertEqual(footer_services.storefront_footer()['copyright_text'], 'ACME-TEST new')
 
     def test_storefront_footer_is_cached_and_refreshed_after_a_save(self):
         self.assertEqual(footer_services.storefront_footer(), dict(DEFAULTS, social=[]))
