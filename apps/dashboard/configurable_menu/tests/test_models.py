@@ -148,3 +148,28 @@ class MenuItemSlugTests(TenantTestCase):
 
     def test_short_label_slug_is_unchanged(self):
         self.assertEqual(make_item(self.menu, name='ACME-TEST Short label').slug, 'acme-test-short-label')
+
+
+class FooterMenuModelTests(TenantTestCase):
+    def test_make_footer_moves_the_flag(self):
+        first = make_menu(title='ACME-TEST Footer A')
+        second = make_menu(title='ACME-TEST Footer B')
+        first.make_footer()
+        second.make_footer()
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual((first.is_footer, second.is_footer), (False, True))
+
+    def test_database_allows_one_footer_menu(self):
+        make_menu(title='ACME-TEST Footer A').make_footer()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Menu.objects.create(title='ACME-TEST Footer B', is_footer=True)
+
+    def test_database_refuses_a_menu_that_is_primary_and_footer(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Menu.objects.create(title='ACME-TEST Both', is_primary=True, is_footer=True)
+
+    def test_str_marks_the_footer_menu(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        menu.make_footer()
+        self.assertEqual(str(menu), 'ACME-TEST Footer (footer)')

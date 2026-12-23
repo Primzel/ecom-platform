@@ -14,15 +14,24 @@ from apps.dashboard.configurable_menu.links import URL_ERROR, LinkTargetMixin, v
 class PartnerConfigurableMenu(models.Model):
     title = models.CharField(max_length=250)
     is_primary = models.BooleanField(default=False)
+    # The storefront footer's links. At most one menu, and never the primary menu.
+    is_footer = models.BooleanField(_('Footer menu'), default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['is_primary'], condition=Q(is_primary=True),
-                                               name='configurable_menu_single_primary')]
+        constraints = [
+            models.UniqueConstraint(fields=['is_primary'], condition=Q(is_primary=True),
+                                    name='configurable_menu_single_primary'),
+            models.UniqueConstraint(fields=['is_footer'], condition=Q(is_footer=True),
+                                    name='configurable_menu_single_footer'),
+            models.CheckConstraint(condition=~(Q(is_primary=True) & Q(is_footer=True)),
+                                   name='configurable_menu_not_primary_and_footer'),
+        ]
 
     def __str__(self):
-        return "{title}{status}".format(title=self.title, status=' (primary)' if self.is_primary else '')
+        status = ' (primary)' if self.is_primary else ' (footer)' if self.is_footer else ''
+        return '{title}{status}'.format(title=self.title, status=status)
 
     def get_absolute_url(self):
         return reverse('dashboard:configurable_menu:menu-editor', args=(self.pk,))
@@ -41,6 +50,13 @@ class PartnerConfigurableMenu(models.Model):
             type(self).objects.filter(is_primary=True).exclude(pk=self.pk).update(is_primary=False)
             self.is_primary = True
             self.save(update_fields=['is_primary', 'updated_at'])
+
+    def make_footer(self):
+        with transaction.atomic():
+            # Unset the others first: the database allows only one footer menu.
+            type(self).objects.filter(is_footer=True).exclude(pk=self.pk).update(is_footer=False)
+            self.is_footer = True
+            self.save(update_fields=['is_footer', 'updated_at'])
 
 
 class PartnerConfigurableMenuItem(FittedSlugMixin, LinkTargetMixin, AbstractCategory):
