@@ -1,6 +1,12 @@
 # Configurable storefront footer (eggs theme): design
 
-**Status:** approved; implementation plan in `docs/superpowers/plans/2026-12-23-eggs-configurable-footer.md`.
+**Status:** implemented; plan in `docs/superpowers/plans/2026-12-23-eggs-configurable-footer.md`.
+
+**Changes made during implementation:**
+- The sandbox footer seeder also skips a store that has its own footer menu but has not saved footer settings yet, so it never overlays a real footer.
+- The copyright line uses an if/elif on the store name instead of `blocktrans … |default:shop_name`, which raised `VariableDoesNotExist` when there is no store context.
+- The dashboard page loads `settings/footer-settings.css` so the hidden conflict banner stays hidden (Bootstrap's `.d-flex` otherwise wins).
+- The sandbox does not seed store contact details (phone and sender email live in Store settings), so the seeded footer shows no contact block.
 **Date:** 2026-12-23
 **Branch:** `eggs-configurable-footer` (from `master`)
 
