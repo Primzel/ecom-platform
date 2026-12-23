@@ -1,6 +1,7 @@
 """Seeders in dependency order. ``resolve`` picks a subset and pulls in what it depends on."""
 from django.core.management import CommandError
 
+from apps.sandbox.seeders.announcements import AnnouncementsSeeder
 from apps.sandbox.seeders.banners import BannersSeeder
 from apps.sandbox.seeders.catalogue import CatalogueSeeder
 from apps.sandbox.seeders.customers import CustomersSeeder
@@ -12,7 +13,7 @@ from apps.sandbox.seeders.site import SiteSeeder
 from apps.sandbox.seeders.stock import StockSeeder
 
 SEEDERS = [SiteSeeder(), PlanSeeder(), CatalogueSeeder(), StockSeeder(), PaymentsSeeder(), ShippingSeeder(), CustomersSeeder(),
-           MenusSeeder(), BannersSeeder()]
+           MenusSeeder(), BannersSeeder(), AnnouncementsSeeder()]
 BY_NAME = {seeder.name: seeder for seeder in SEEDERS}
 
 
