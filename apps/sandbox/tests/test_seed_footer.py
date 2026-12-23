@@ -5,6 +5,8 @@ from apps.dashboard.configurable_menu.services import build_footer_tree
 from apps.dashboard.settings import footer
 from apps.dashboard.settings.models import FooterSettings
 from apps.sandbox.seeders import resolve
+from apps.sandbox.seeders.base import Context
+from apps.sandbox.seeders.footer import FooterSeeder
 from apps.sandbox.tests.test_seed_command import SandboxTestCase, seed
 
 Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
@@ -51,7 +53,15 @@ class FooterSeedTests(SandboxTestCase):
         self.assertTrue(FooterSettings.current().copyright_text.startswith('ACME-TEST'))  # re-seeded after reset
         FooterSettings.objects.all().delete()
         FooterSettings.objects.create(pk=1, copyright_text='Own copyright (test)')
-        from apps.sandbox.seeders.base import Context
-        from apps.sandbox.seeders.footer import FooterSeeder
         FooterSeeder().reset(Context())
         self.assertEqual(FooterSettings.current().copyright_text, 'Own copyright (test)')
+
+    def test_own_footer_menu_without_settings_row_is_left_alone(self):
+        own = Menu.objects.create(title='Own footer (test)')
+        own.make_footer()
+        self.assertIsNone(FooterSettings.current())
+        seed('--only', 'menus,footer')
+        own.refresh_from_db()
+        self.assertTrue(own.is_footer)
+        self.assertFalse(Menu.objects.get(title=FOOTER_MENU).is_footer)
+        self.assertIsNone(FooterSettings.current())
