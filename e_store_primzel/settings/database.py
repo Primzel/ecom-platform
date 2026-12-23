@@ -14,5 +14,7 @@ DATABASES = {
         'PASSWORD': os.getenv('POSTGRES_PASSWORD', 'primzel_store'),
         'HOST': os.getenv('POSTGRES_HOST', 'psql.primzel.com'),
         'PORT': os.getenv('POSTGRES_PORT', '5432'),
+        # Lets parallel checkouts (git worktrees) run tests without sharing one test database.
+        'TEST': {'NAME': os.getenv('POSTGRES_TEST_DB_NAME') or None},
     }
 }
