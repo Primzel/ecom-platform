@@ -1,0 +1,24 @@
+/* Top bar messages (dashboard: Settings > Announcement bar). Shown on every screen size, one line, truncated. */
+.topbar-messages { flex: 1 1 auto; min-width: 0; padding: 0 2.5rem; text-align: center; }
+.topbar-messages .topbar-text,
+.topbar-messages .cz-carousel .tns-item { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Compact and centred, so the theme's arrows (2.2rem outside the carousel, inside the padding above) stay next to
+   the text. */
+.topbar-messages .cz-carousel { max-width: 32rem; margin: 0 auto; }
+/* Phones: no arrows (the messages still rotate), so the text gets the room. */
+@media (max-width: 767.98px) {
+  .topbar-messages { padding: 0 0 0 .75rem; }
+  .topbar-messages .cz-carousel [data-controls] { display: none; }
+}
+
+/* "Light" style: theme colours on the pale grey background. */
+.topbar-light .cz-carousel [data-controls] { color: rgba(75, 86, 107, .9); }
+
+/* "Brand colour" style: white text on the theme accent (#4e54c8), at least 4.5:1 contrast. */
+.topbar-brand .topbar-text,
+.topbar-brand .topbar-link,
+.topbar-brand .topbar-text > i,
+.topbar-brand .topbar-link > i,
+.topbar-brand .topbar-text > .text-muted,
+.topbar-brand .cz-carousel [data-controls] { color: #fff !important; }
+.topbar-brand .topbar-link:hover { color: #fff; text-decoration: underline; }

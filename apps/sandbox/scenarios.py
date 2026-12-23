@@ -270,3 +270,28 @@ BANNERS = [
      'purpose': 'No placement: dashboard shows no badge, theme never renders it', 'slides': [
          slide('Unplaced slide', 'Live but on a banner no theme shows')]},
 ]
+
+
+# Announcement bar (eggs top bar). Messages are keyed by their text, which always starts with ACME-TEST, so reset
+# can tell them from the store's own. ``expect_live``: shown on the storefront right after seeding (used by the
+# tests). Seven messages: with the three the theme starts with, the bar is exactly at its limit of ten.
+def announcement(text, purpose, expect_live=True, minimal=False, **extra):
+    return dict({'text': text, 'purpose': purpose, 'expect_live': expect_live, 'minimal': minimal, 'link': None,
+                 'visible': True}, **extra)
+
+
+ANNOUNCEMENT_BAR = {'show_messages': True, 'autoplay': True, 'interval_seconds': 5, 'style': 'dark',
+                    'purpose': 'Rotating messages on, 5 seconds each, dark style'}
+ANNOUNCEMENTS = [
+    announcement('ACME-TEST free delivery on eggs', 'Happy path: links to a category', minimal=True,
+                 link=('category', 'Eggs')),
+    announcement('ACME-TEST external link to example.test', 'Links to an external URL (rel=noopener)',
+                 link=('url', 'https://example.test/')),
+    announcement(XSS_TEXT[:120], 'Text is escaped, never run'),
+    announcement(LONG_TEXT[:120], 'Long, unicode and RTL text: one line, truncated on phones'),
+    announcement('ACME-TEST hidden message', 'Switched off: not shown', expect_live=False, visible=False),
+    announcement('ACME-TEST scheduled message', 'Starts in 30 days: not shown yet', expect_live=False,
+                 starts_in_days=30),
+    announcement('ACME-TEST ended message', 'Ended yesterday: not shown any more', expect_live=False,
+                 starts_in_days=-30, ends_in_days=-1),
+]

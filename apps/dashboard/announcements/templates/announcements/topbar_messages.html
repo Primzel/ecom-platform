@@ -1,0 +1,16 @@
+{% load static %}{% if announcement_bar.messages %}
+<div class="topbar-messages" data-announcement-messages aria-live="off">
+    {% if announcement_bar.rotating %}
+    <div class="cz-carousel cz-controls-static">
+        <div class="cz-carousel-inner" data-carousel-options="{{ announcement_bar.carousel_options }}" data-announcement-carousel>
+            {% for message in announcement_bar.messages %}
+            <div class="topbar-text">{% include "announcements/topbar_message.html" %}</div>
+            {% endfor %}
+        </div>
+    </div>
+    <script src="{% static 'announcements/topbar.js' %}"></script>
+    {% else %}
+    {% with message=announcement_bar.messages.0 %}<div class="topbar-text">{% include "announcements/topbar_message.html" %}</div>{% endwith %}
+    {% endif %}
+</div>
+{% endif %}

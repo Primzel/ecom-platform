@@ -1,0 +1,198 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n static %}
+
+{% block title %}{% trans "Announcement bar" %} | {{ block.super }}{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'announcements/announcement-bar.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Announcement bar" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Announcement bar" %}{% endblock %}
+
+{% block dashboard_content %}
+<div id="announcement-bar" class="announcement-bar"
+     data-data-url="{% url 'dashboard:announcements:announcement-bar-data' %}"
+     data-save-url="{% url 'dashboard:announcements:announcement-bar' %}"
+     data-targets-url="{% url 'dashboard:configurable_menu:link-targets' %}">
+    {% csrf_token %}
+
+    <p class="text-muted">{% trans "Short messages that rotate in the bar at the very top of every storefront page, next to the support phone number." %}</p>
+
+    <div class="alert ab-toast" data-role="toast" role="status" aria-live="polite"></div>
+    <div class="alert alert-warning d-flex align-items-center" data-role="stale" role="alert" hidden>
+        <span class="mr-auto">{% trans "The announcement bar was changed by someone else. Reload to see it; your changes have not been saved." %}</span>
+        <button type="button" class="btn btn-sm btn-warning ml-3" data-action="reload">{% trans "Reload" %}</button>
+    </div>
+    <div class="alert alert-info d-flex align-items-center" data-role="review" role="status" hidden>
+        <span class="mr-auto">{% trans "These messages came with the store theme. Check they are true for your store: edit or delete any that are not, then save." %}</span>
+        <button type="button" class="btn btn-sm btn-info ml-3" data-action="mark-reviewed">{% trans "They are correct" %}</button>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-7 mb-3">
+            <div class="card">
+                <div class="card-header d-flex align-items-center">
+                    <span class="mr-auto">{% trans "Messages" %} <small class="text-muted" data-role="count"></small></span>
+                    <button type="button" class="btn btn-sm btn-primary" data-action="add">+ {% trans "Add message" %}</button>
+                </div>
+                <div class="card-body">
+                    <p class="text-muted mb-0" data-role="empty" hidden></p>
+                    <ol class="ab-messages" data-role="messages" aria-label="{% trans 'Messages' %}"></ol>
+                    <p class="small text-muted mt-3 mb-0">{% blocktrans %}Shown in this order. Drag ☰ or use the arrows to reorder. Plain text only, one line, up to 120 characters. Times use the server time zone ({{ time_zone }}).{% endblocktrans %}</p>
+                    <div class="invalid-feedback d-block" data-error-for="messages"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-5 mb-3">
+            <form class="card mb-3" data-role="settings" novalidate>
+                <div class="card-header">{% trans "Settings" %}</div>
+                <div class="card-body">
+                    <div class="custom-control custom-switch mb-2">
+                        <input type="checkbox" class="custom-control-input" id="ab-show" name="show_messages">
+                        <label class="custom-control-label" for="ab-show">{% trans "Show messages in the top bar" %}</label>
+                    </div>
+                    <div class="custom-control custom-switch mb-3">
+                        <input type="checkbox" class="custom-control-input" id="ab-autoplay" name="autoplay" aria-describedby="ab-autoplay-help">
+                        <label class="custom-control-label" for="ab-autoplay">{% trans "Rotate automatically" %}</label>
+                        <small id="ab-autoplay-help" class="form-text text-muted">{% trans "Only when two or more messages are live. Shoppers who ask their browser for reduced motion never see it rotate." %}</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="ab-interval">{% trans "Seconds per message" %}</label>
+                        <input type="number" class="form-control w-auto" id="ab-interval" name="interval_seconds" min="3" max="15" step="1">
+                        <div class="invalid-feedback d-block" data-error-for="interval_seconds"></div>
+                    </div>
+                    <fieldset class="form-group mb-0">
+                        <legend class="col-form-label pt-0">{% trans "Style" %}</legend>
+                        {% for value, label in styles %}
+                            <div class="custom-control custom-radio custom-control-inline">
+                                <input type="radio" id="ab-style-{{ value }}" name="style" value="{{ value }}" class="custom-control-input">
+                                <label class="custom-control-label" for="ab-style-{{ value }}"><span class="ab-swatch ab-style-{{ value }}" aria-hidden="true"></span>{{ label }}</label>
+                            </div>
+                        {% endfor %}
+                        <div class="invalid-feedback d-block" data-error-for="style"></div>
+                    </fieldset>
+                    <div class="invalid-feedback d-block" data-error-for="show_messages"></div>
+                    <div class="invalid-feedback d-block" data-error-for="autoplay"></div>
+                </div>
+            </form>
+
+            <div class="card">
+                <div class="card-header d-flex align-items-center">
+                    <span class="mr-auto">{% trans "Preview" %} <small class="text-muted">{% trans "(live messages only)" %}</small></span>
+                    <div class="btn-group btn-group-sm" role="group" aria-label="{% trans 'Preview size' %}">
+                        <button type="button" class="btn btn-outline-secondary active" data-preview-mode="desktop" aria-pressed="true">{% trans "Desktop" %}</button>
+                        <button type="button" class="btn btn-outline-secondary" data-preview-mode="mobile" aria-pressed="false">{% trans "Mobile" %}</button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="ab-preview" data-role="preview" aria-label="{% trans 'Storefront top bar preview' %}">
+                        <div class="ab-preview-bar" data-role="preview-bar">
+                            <span class="ab-preview-side ab-preview-desktop">{% if setting.store_phone_number %}<span class="ab-preview-muted">{% trans "Support" %}</span> {{ setting.store_phone_number }}{% endif %}</span>
+                            <span class="ab-preview-side ab-preview-mobile">{% trans "Useful links" %} ▾</span>
+                            <span class="ab-preview-messages">
+                                <span class="ab-preview-arrow" data-role="preview-prev" aria-hidden="true">‹</span>
+                                <span class="ab-preview-text" data-role="preview-text"></span>
+                                <span class="ab-preview-arrow" data-role="preview-next" aria-hidden="true">›</span>
+                            </span>
+                            <span class="ab-preview-side ab-preview-desktop text-right">{% trans "Order tracking" %}</span>
+                        </div>
+                        <div class="ab-preview-header">{{ setting.store_name|default:_("Your store") }}</div>
+                    </div>
+                    <p class="small text-muted mt-2 mb-0" data-role="preview-note"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="ab-bar" data-role="unsaved" hidden>
+        <span class="mr-auto">{% trans "Unsaved changes" %}</span>
+        <button type="button" class="btn btn-link" data-action="discard">{% trans "Discard" %}</button>
+        <button type="button" class="btn btn-primary" data-action="save">{% trans "Save" %}</button>
+    </div>
+
+    <template data-role="message-template">
+        <li class="ab-message">
+            <div class="ab-row">
+                <span class="ab-handle" title="{% trans 'Drag to reorder' %}" aria-hidden="true">☰</span>
+                <div class="ab-main">
+                    <input type="text" class="form-control form-control-sm" data-field="text" maxlength="120" aria-label="{% trans 'Message text' %}" placeholder="{% trans 'e.g. Free delivery this weekend' %}">
+                    <div class="invalid-feedback d-block" data-error-for="text"></div>
+                    <div class="ab-meta">
+                        <span class="badge" data-role="status"></span>
+                        <span class="small text-muted" data-role="summary"></span>
+                        <span class="small text-danger" data-role="broken" hidden></span>
+                    </div>
+                </div>
+                <div class="custom-control custom-switch ab-visible">
+                    <input type="checkbox" class="custom-control-input" data-field="is_visible">
+                    <label class="custom-control-label small">{% trans "Visible" %}</label>
+                </div>
+                <div class="btn-group btn-group-sm ab-actions">
+                    <button type="button" class="btn btn-outline-secondary" data-action="up">↑</button>
+                    <button type="button" class="btn btn-outline-secondary" data-action="down">↓</button>
+                    <button type="button" class="btn btn-outline-secondary" data-action="details" aria-expanded="false">⚙</button>
+                    <button type="button" class="btn btn-outline-danger" data-action="delete">✕</button>
+                </div>
+            </div>
+            <div class="ab-details" data-role="details" hidden>
+                <fieldset class="form-group mb-2">
+                    <legend class="col-form-label col-form-label-sm pt-0">{% trans "Links to" %}</legend>
+                    <div class="custom-control custom-radio custom-control-inline">
+                        <input type="radio" value="" class="custom-control-input" data-field="link_type">
+                        <label class="custom-control-label small">{% trans "No link" %}</label>
+                    </div>
+                    {% for value, label in link_types %}
+                        <div class="custom-control custom-radio custom-control-inline">
+                            <input type="radio" value="{{ value }}" class="custom-control-input" data-field="link_type">
+                            <label class="custom-control-label small">{{ label }}</label>
+                        </div>
+                    {% endfor %}
+                    <div class="invalid-feedback d-block" data-error-for="link_type"></div>
+                </fieldset>
+                {% for value, label in target_types %}
+                    <div class="form-group mb-2" data-link-field="{{ value }}" hidden>
+                        <select class="form-control form-control-sm" data-target-type="{{ value }}" aria-label="{{ label }}"></select>
+                        <div class="invalid-feedback d-block" data-error-for="link_{{ value }}"></div>
+                    </div>
+                {% endfor %}
+                <div class="form-group mb-2" data-link-field="url" hidden>
+                    <input type="text" class="form-control form-control-sm" data-field="link_url" maxlength="500" placeholder="https://… or /path" aria-label="{% trans 'URL' %}">
+                    <small class="form-text text-muted">{% trans "Starts with https://, http:// or /" %}</small>
+                    <div class="invalid-feedback d-block" data-error-for="link_url"></div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group col-sm mb-0">
+                        <label class="small mb-1">{% trans "Show from" %} <span class="text-muted">{% trans "(optional)" %}</span></label>
+                        <input type="datetime-local" class="form-control form-control-sm" data-field="starts_at">
+                        <div class="invalid-feedback d-block" data-error-for="starts_at"></div>
+                    </div>
+                    <div class="form-group col-sm mb-0">
+                        <label class="small mb-1">{% trans "Show until" %} <span class="text-muted">{% trans "(optional)" %}</span></label>
+                        <input type="datetime-local" class="form-control form-control-sm" data-field="ends_at">
+                        <div class="invalid-feedback d-block" data-error-for="ends_at"></div>
+                    </div>
+                </div>
+                <div class="invalid-feedback d-block" data-error-for="__all__"></div>
+                <div class="invalid-feedback d-block" data-error-for="id"></div>
+            </div>
+        </li>
+    </template>
+</div>
+{{ strings|json_script:"announcement-bar-strings" }}
+{% endblock %}
+
+{% block extrascripts %}
+    {{ block.super }}
+    <script src="{% static 'announcements/announcement-bar.js' %}"></script>
+{% endblock %}

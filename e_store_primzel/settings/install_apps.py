@@ -50,6 +50,7 @@ PRIMZEL_APPS = [
     'apps.partner',
     'apps.catalogue',
     'apps.dashboard.banners.apps.BannersConfig',
+    'apps.dashboard.announcements.apps.AnnouncementsConfig',
     'apps.dashboard.integrations.apps.IntegrationsConfig',
     'apps.customer',
     'apps.sandbox.apps.SandboxConfig',

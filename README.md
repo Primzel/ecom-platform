@@ -88,6 +88,7 @@ make dev.seed schema=<schema> args="--reset --yes"   # delete seeded rows only, 
 | Payments | COD, COD with fee, Stripe (USD), Stripe JPY (zero-decimal, inactive), PayPal, Easypaisa (inactive unless `EASYPAISA_ENDPOINT_URL` points at the provider sandbox, see #72), an inactive method |
 | Shipping | Free, flat, per item, order + item, free over 50.00, domestic-only and international-only |
 | Users | `customer@example.test` (two addresses), `customer-noaddr@example.test`, `staff@example.test` (payment dashboard permissions) |
+| Announcement bar | Top bar messages (`only=announcements`): a category link, an external link, an XSS text (checks escaping), long unicode/RTL text, and hidden, scheduled and ended messages; placed before the store's own messages, which are never removed |
 
 - **Idempotent.** Everything is matched on its `ACME-TEST` key, so re-running restores the scenario state
   and creates no duplicates. A table of what was seeded and what each item tests is printed at the end.
