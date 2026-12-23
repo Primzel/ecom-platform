@@ -1,0 +1,77 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n %}
+
+{% block title %}{% trans "Storefront theme" %} | {{ block.super }}{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Storefront theme" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Storefront theme" %}{% endblock %}
+
+{% block dashboard_content %}
+    {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+
+    <div class="card card-body mb-4">
+        <h3 class="h5">{% trans "Live now" %}</h3>
+        {% if pin %}
+            <p class="mb-2">{{ pin.version.theme.display_name }} <code>{{ pin.version.version }}</code></p>
+            {% if pin.previous_version %}
+                <form method="post" class="d-inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="rollback">
+                    <input type="hidden" name="lock_version" value="{{ pin.lock_version }}">
+                    <button type="submit" class="btn btn-outline-secondary btn-sm">
+                        {% blocktrans with version=pin.previous_version.version %}Go back to {{ version }}{% endblocktrans %}
+                    </button>
+                </form>
+            {% endif %}
+        {% else %}
+            <p class="mb-0 text-muted">{% trans "The platform's default theme." %}</p>
+        {% endif %}
+    </div>
+
+    {% if previewing_id %}
+        <div class="alert alert-info d-flex justify-content-between align-items-center" role="status">
+            <span>{% trans "You are previewing a theme. Only you can see it." %}</span>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="exit_preview">
+                <button type="submit" class="btn btn-sm btn-outline-dark">{% trans "Exit preview" %}</button>
+            </form>
+        </div>
+    {% endif %}
+
+    <table class="table table-striped table-bordered">
+        <caption>{% trans "Themes available to your store" %}</caption>
+        <thead>
+            <tr><th scope="col">{% trans "Theme" %}</th><th scope="col">{% trans "Version" %}</th><th scope="col">{% trans "Actions" %}</th></tr>
+        </thead>
+        <tbody>
+        {% for version in versions %}
+            <tr>
+                <td>{{ version.theme.display_name }}</td>
+                <td><code>{{ version.version }}</code>{% if pin and pin.version_id == version.pk %} <span class="badge badge-success">{% trans "Live" %}</span>{% endif %}</td>
+                <td>
+                    <form method="post" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="version_id" value="{{ version.pk }}">
+                        <input type="hidden" name="lock_version" value="{{ pin.lock_version|default_if_none:'' }}">
+                        <button type="submit" name="action" value="preview" class="btn btn-sm btn-outline-primary">{% trans "Preview" %}</button>
+                        {% if not pin or pin.version_id != version.pk %}
+                            <button type="submit" name="action" value="apply" class="btn btn-sm btn-primary">{% trans "Make live" %}</button>
+                        {% endif %}
+                    </form>
+                </td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="3" class="text-muted">{% trans "No themes are available to your store yet." %}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+{% endblock %}

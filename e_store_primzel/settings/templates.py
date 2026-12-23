@@ -25,6 +25,7 @@ TEMPLATES = [
                 'oscar.apps.checkout.context_processors.checkout',
                 'oscar.core.context_processors.metadata',
                 'apps.dashboard.settings.context_processors.store',
+                'apps.themes.views.preview_context',
             ],
         },
     },

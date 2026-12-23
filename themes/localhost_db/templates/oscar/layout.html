@@ -25,7 +25,7 @@
     {% endif %}
 {% endblock %}
 
-{% block layout %}
+{% block layout %}{% include "themes/preview_banner.html" %}
     {# Top-horizontal bar with account, notifictions, dashboard links #}
     {% include "oscar/partials/nav_accounts.html" %}
 

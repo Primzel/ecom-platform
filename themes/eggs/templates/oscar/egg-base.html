@@ -57,6 +57,7 @@
 </head>
 <!-- Body-->
 <body id="{% block body_id %}default{% endblock %}" class="toolbar-enabled {% block body_class %}default{% endblock %}">
+{% include "themes/preview_banner.html" %}
 {# Main content goes in this 'layout' block #}
 {% block layout %}{% endblock %}
 
