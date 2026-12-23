@@ -63,6 +63,7 @@ SHARED_APPS = [
     'django_tenants',
     'multitenancy',
     'apps.subscriptions',
+    'apps.themes',
     # Platform admins sign in at the public domain's /admin/ with public-schema users. These apps are
     # also in TENANT_APPS, so each store schema keeps its own users and sessions.
     'django.contrib.contenttypes',
