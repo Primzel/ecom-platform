@@ -16,3 +16,8 @@ class StoreContextProcessorTests(TenantTestCase):
         connection.set_schema_to_public()
         self.addCleanup(connection.set_tenant, self.tenant)
         self.assertEqual(store(RequestFactory().get('/')), {})
+
+    def test_store_schema_gets_the_footer(self):
+        context = store(RequestFactory().get('/'))
+        self.assertEqual(context['footer']['features'], [])
+        self.assertEqual(context['footer']['social'], [])
