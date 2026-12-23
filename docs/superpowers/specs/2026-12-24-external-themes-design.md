@@ -80,7 +80,7 @@ theme_static tag    → <THEME_ASSET_URL><name>/<version>/<path>
 | `store/` | `ThemeStore` interface, `FileSystemStore`, `S3Store`, `get_store()` built from `THEME_STORE` |
 | `assets/` | `AssetTarget` interface, `FileSystemAssetTarget`, `S3AssetTarget`, `theme_asset_url()` |
 | `cache.py` | `LocalThemeCache.ensure(name, version) -> Path`: locks, checks, unpacks, renames into place |
-| `resolver.py` | `active_theme(request)`: the preview pin, then the tenant pin, then the legacy fallback. Uses the shared Django cache. |
+| `resolver.py` | `active_theme(request)`: the preview pin, then the tenant pin, then the legacy fallback. Resolved once per request by `ActiveThemeMiddleware`. |
 | `loader.py` | `ThemeTemplateLoader`, which replaces `multitenancy.template_loaders.PrimzelTemplateLoader` |
 | `services.py` | install, approve, revoke, allow and disallow, pin, rollback, preview. The only code that writes, and it writes the audit events. |
 | `templatetags/theme_tags.py` | `{% theme_static %}` |
@@ -178,9 +178,11 @@ Warm-up:
 1. `resolver.active_theme(request)` returns `(name, version)`:
    1. If the user is an authenticated, active staff user of this tenant and their session has a `theme_preview` entry
       for a version that is approved and allowed for this tenant, use that version.
-   2. Otherwise use the tenant's `TenantThemePin`. Its lookup is cached in the shared Django cache under
-      `themes:pin:<schema_name>`, and the cache entry is deleted whenever the pin changes, so every instance sees the
-      change at once.
+   2. Otherwise use the tenant's `TenantThemePin`, read with one indexed query per request and **not cached**. The
+      platform has no shared cache (`CACHES` is unset, so each process would have its own), and a per-process cache
+      would let some workers serve an old theme after a change. Every worker and instance sees a change on its next
+      request. `ActiveThemeMiddleware` resolves once per request and keeps the result in a context variable for the
+      loader and `{% theme_static %}`; outside a request (Celery emails, commands) the pin is used, never a preview.
    3. Otherwise, during the transition only, use the **legacy fallback**: if `Tenant.template_dir_name` is set, the
       newest approved version of a theme with that name.
    4. Otherwise, no theme, and lookup goes straight to the platform templates.
@@ -250,7 +252,7 @@ project doesn't change them.
 - **Supply chain (SR-3, SR-4):** tier-bound signing keys, and the manifest declares the tag libraries a theme uses.
 - **Untrusted input:** archive entries, manifests and SVGs are validated. Paths are joined with `safe_join` and checked
   for zip-slip. Templates autoescape, and themes can't load tag libraries outside the allow-list.
-- **Tenant isolation:** pin cache keys include `schema_name`; assets contain no tenant data (they're per theme
+- **Tenant isolation:** the pin is read for the current tenant only (no shared cache keys); assets contain no tenant data (they're per theme
   version, not per tenant); preview checks the tenant and staff membership; template caching follows the rule above.
 - **New dependency:** `packaging` (PyPA, widely used, already pulled in by other packages). It gets an explicit pin
   for version-specifier checks. No other new dependencies: file watching uses polling, and locking uses `fcntl`.
