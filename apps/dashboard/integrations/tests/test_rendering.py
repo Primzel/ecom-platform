@@ -126,6 +126,10 @@ class RenderingTests(TenantTestCase):
                 self.assertEqual(html.count('id="integrations-config"'), 1)
                 self.assertEqual(html.count('wait_for_update'), 1)
                 self.assertEqual(html.count('integrations/integrations.js'), 1)
+                # Tag managers load only through integrations (consent-gated), never hardcoded in a theme.
+                # No GTM integration is set up here, so no GTM container or its noscript iframe may appear.
+                self.assertNotIn('googletagmanager.com/ns.html', html)
+                self.assertNotIn('GTM-', html)
 
     def product_page(self, product):
         path = reverse('catalogue:detail', kwargs={'product_slug': 'acme-test', 'pk': product.pk})
