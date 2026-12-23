@@ -149,17 +149,17 @@ OSCAR_DASHBOARD_NAVIGATION += [
                 'url_name': 'dashboard:store_settings:store-settings',
             },
             {
-                'label': _('Storefront theme'),
-                'url_name': 'dashboard:themes:chooser',
-                'access_fn': theme_nav_access,
-            },
-            {
                 'label': _('Banners'),
                 'url_name': 'dashboard:dashboard_banners:banner-list',
             },
             {
                 'label': _('Announcement bar'),
                 'url_name': 'dashboard:announcements:announcement-bar',
+            },
+            {
+                'label': _('Storefront theme'),
+                'url_name': 'dashboard:themes:chooser',
+                'access_fn': theme_nav_access,
             },
             {
                 'label': _('Integrations'),
