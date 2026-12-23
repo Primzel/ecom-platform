@@ -170,3 +170,39 @@ class LongLabelTests(ServiceTestCase):
         item.refresh_from_db()
         self.assertEqual(item.name, name)
         self.assertLessEqual(len(item.slug), MenuItem._meta.get_field('slug').max_length)
+
+
+class FooterMenuServiceTests(ServiceTestCase):
+    def test_set_and_clear_the_footer_menu(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        menu.refresh_from_db()
+        self.assertTrue(menu.is_footer)
+        services.update_menu(menu.pk, {'make_footer': False}, self.user)
+        menu.refresh_from_db()
+        self.assertFalse(menu.is_footer)
+
+    def test_primary_and_footer_stay_separate(self):
+        primary = make_menu(title='ACME-TEST Primary')
+        primary.make_primary()
+        with self.assertRaises(services.ActionError):
+            services.update_menu(primary.pk, {'make_footer': True}, self.user)
+        footer = make_menu(title='ACME-TEST Footer')
+        footer.make_footer()
+        with self.assertRaises(services.ActionError):
+            services.update_menu(footer.pk, {'title': 'ACME-TEST Renamed', 'make_primary': True}, self.user)
+        footer.refresh_from_db()
+        # The whole request is refused: the rename is rolled back too.
+        self.assertEqual((footer.title, footer.is_primary, footer.is_footer), ('ACME-TEST Footer', False, True))
+
+    def test_make_footer_must_be_true_or_false(self):
+        with self.assertRaises(services.InvalidData) as ctx:
+            services.update_menu(self.menu.pk, {'make_footer': 'yes'}, self.user)
+        self.assertIn('make_footer', ctx.exception.errors)
+
+    def test_footer_changes_are_audited_with_ids_only(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        self.assertIn('action=menu_set_footer menu_id={}'.format(menu.pk), logs.output[0])
+        self.assertNotIn('ACME-TEST Footer', logs.output[0])

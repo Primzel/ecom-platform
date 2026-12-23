@@ -18,7 +18,7 @@
 <div id="menu-list" data-create-url="{% url 'dashboard:configurable_menu:menu-create' %}">
     {% csrf_token %}
     <div class="d-flex justify-content-between align-items-center mb-3">
-        <p class="text-muted mb-0">{% trans "The primary menu is shown in the store's navigation bar." %}</p>
+        <p class="text-muted mb-0">{% trans "The primary menu is shown in the store's navigation bar. The footer menu gives the links in the store's footer." %}</p>
         <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#new-menu-modal">{% trans "New menu" %}</button>
     </div>
     <div class="alert alert-danger d-none" data-role="message" role="alert"></div>
@@ -37,11 +37,12 @@
             {% for menu in menus %}
                 <tr data-update-url="{% url 'dashboard:configurable_menu:menu-update' menu.pk %}"
                     data-delete-url="{% url 'dashboard:configurable_menu:menu-delete' menu.pk %}"
-                    data-title="{{ menu.title }}" data-primary="{{ menu.is_primary|yesno:'1,0' }}">
+                    data-title="{{ menu.title }}" data-primary="{{ menu.is_primary|yesno:'1,0' }}" data-footer="{{ menu.is_footer|yesno:'1,0' }}">
                     <td>
                         <span data-role="title">
                             <a href="{{ menu.get_absolute_url }}">{{ menu.title }}</a>
                             {% if menu.is_primary %}<span class="badge badge-success ml-1">{% trans "Primary" %}</span>{% endif %}
+                            {% if menu.is_footer %}<span class="badge badge-info ml-1">{% trans "Footer" %}</span>{% endif %}
                         </span>
                         <form class="form-inline d-none" data-role="rename-form">
                             <label class="sr-only" for="rename-{{ menu.pk }}">{% trans "Menu title" %}</label>
@@ -55,8 +56,11 @@
                     <td>{{ menu.updated_at|date:"SHORT_DATETIME_FORMAT" }}</td>
                     <td class="text-right text-nowrap">
                         <a class="btn btn-sm btn-primary" href="{{ menu.get_absolute_url }}">{% trans "Edit" %}</a>
-                        {% if not menu.is_primary %}
+                        {% if not menu.is_primary and not menu.is_footer %}
                             <button type="button" class="btn btn-sm btn-outline-success" data-action="make-primary">{% trans "Set as primary" %}</button>
+                            <button type="button" class="btn btn-sm btn-outline-info" data-action="make-footer">{% trans "Use in footer" %}</button>
+                        {% elif menu.is_footer %}
+                            <button type="button" class="btn btn-sm btn-outline-info" data-action="unset-footer">{% trans "Remove from footer" %}</button>
                         {% endif %}
                         <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename">{% trans "Rename" %}</button>
                         <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete">{% trans "Delete" %}</button>

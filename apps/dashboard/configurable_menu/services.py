@@ -134,8 +134,23 @@ def update_menu(menu_id, data, user):
             form.save()
             audit('menu_renamed', user, menu.pk)
         if data.get('make_primary') is True and not menu.is_primary:
+            if menu.is_footer:
+                raise ActionError(_('This menu is the footer menu. Remove it from the footer first.'))
             menu.make_primary()
             audit('menu_set_primary', user, menu.pk)
+        if 'make_footer' in data:
+            make_footer = data['make_footer']
+            if not isinstance(make_footer, bool):
+                raise InvalidData({'make_footer': [_('Send true or false.')]})
+            if make_footer and not menu.is_footer:
+                if menu.is_primary:
+                    raise ActionError(_('The primary menu cannot also be the footer menu.'))
+                menu.make_footer()
+                audit('menu_set_footer', user, menu.pk)
+            elif not make_footer and menu.is_footer:
+                menu.is_footer = False
+                menu.save(update_fields=['is_footer', 'updated_at'])
+                audit('menu_unset_footer', user, menu.pk)
     return menu
 
 
