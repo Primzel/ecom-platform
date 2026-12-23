@@ -165,12 +165,6 @@ class ApiTests(ViewTestCase):
         response = self.client.get('/dashboard/partner-configurable-menu/{}/menuitems'.format(self.menu.pk))
         self.assertRedirects(response, reverse(NS + 'menu-editor', args=(self.menu.pk,)), status_code=301)
 
-
-def png_bytes():
-    buffer = BytesIO()
-    Image.new('RGB', (2, 2), 'white').save(buffer, 'PNG')
-    return buffer.getvalue()
-
     def test_editor_explains_the_footer_rule_and_warns_when_too_deep(self):
         self.menu.make_footer()
         top = make_item(self.menu, name='ACME-TEST Top')
@@ -181,6 +175,12 @@ def png_bytes():
         make_item(self.menu, name='ACME-TEST Grandchild', parent=child)
         page = self.client.get(reverse(NS + 'menu-editor', args=(self.menu.pk,)))
         self.assertContains(page, 'data-role="footer-too-deep"')
+
+
+def png_bytes():
+    buffer = BytesIO()
+    Image.new('RGB', (2, 2), 'white').save(buffer, 'PNG')
+    return buffer.getvalue()
 
 
 class ImageUploadTests(ViewTestCase):
