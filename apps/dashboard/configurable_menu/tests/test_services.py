@@ -268,11 +268,10 @@ class MenuStaffCheckTests(ServiceTestCase):
 class MenuAuditAndConflictTests(ServiceTestCase):
     def test_update_menu_audits_only_after_commit(self):
         menu = make_menu(title='ACME-TEST Footer')
-        with self.captureOnCommitCallbacks(execute=False) as callbacks:
-            services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        with self.assertNoLogs('primzel.audit', 'INFO'):  # nothing is logged while the transaction is open
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                services.update_menu(menu.pk, {'make_footer': True}, self.user)
         self.assertEqual(len(callbacks), 1)
-        with self.assertNoLogs('primzel.audit', 'INFO'):
-            pass  # nothing was logged while the transaction was still open
         with self.assertLogs('primzel.audit', 'INFO') as logs:
             callbacks[0]()
         self.assertIn('action=menu_set_footer', logs.output[0])

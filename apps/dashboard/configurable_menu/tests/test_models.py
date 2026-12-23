@@ -2,7 +2,7 @@ import importlib
 
 from django.apps import apps as django_apps
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import SimpleTestCase
 
 from apps.dashboard.configurable_menu.models import validate_menu_url
@@ -173,3 +173,18 @@ class FooterMenuModelTests(TenantTestCase):
         menu = make_menu(title='ACME-TEST Footer')
         menu.make_footer()
         self.assertEqual(str(menu), 'ACME-TEST Footer (footer)')
+
+    def test_old_code_that_leaves_out_is_footer_can_still_insert_a_menu(self):
+        # During a deploy (or after a code rollback) code without the field inserts menus; the database
+        # default keeps that insert from failing on the NOT NULL column.
+        menu = Menu(title='ACME-TEST Old code')
+        fields = [f for f in Menu._meta.concrete_fields if not f.primary_key and f.name != 'is_footer']
+        for field in fields:
+            field.pre_save(menu, add=True)
+        columns = ', '.join(connection.ops.quote_name(f.column) for f in fields)
+        placeholders = ', '.join(['%s'] * len(fields))
+        values = [f.get_db_prep_save(f.value_from_object(menu), connection) for f in fields]
+        with connection.cursor() as cursor:
+            cursor.execute('INSERT INTO {} ({}) VALUES ({})'.format(
+                connection.ops.quote_name(Menu._meta.db_table), columns, placeholders), values)
+        self.assertFalse(Menu.objects.get(title='ACME-TEST Old code').is_footer)
