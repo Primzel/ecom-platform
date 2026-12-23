@@ -1,6 +1,6 @@
 # Configurable storefront footer (eggs theme): design
 
-**Status:** draft, awaiting review.
+**Status:** approved; implementation plan in `docs/superpowers/plans/2026-12-23-eggs-configurable-footer.md`.
 **Date:** 2026-12-23
 **Branch:** `eggs-configurable-footer` (from `master`)
 
@@ -37,7 +37,7 @@ The demo newsletter form (which posted shopper emails to the Cartzilla demo's Ma
 | Copyright | "© All rights reserved." | `© {year} {store_name}` or staff text |
 | Contact details | Not shown | `Setting.store_phone_number` / `store_from_email`, toggle |
 | GTM noscript | Hardcoded demo container | **Removed** (done) |
-| `layout.html` include of `oscar/partials/footer.html` | Outside any block, so never renders | Removed; replaced by the eggs footer partial |
+| `layout.html` include of `oscar/partials/footer.html` | Renders Oscar's empty `<footer>`, so eggs pages have two footers | Removed; `egg-base.html` includes the eggs footer partial once |
 
 ## Approaches considered
 
@@ -63,30 +63,30 @@ The demo newsletter form (which posted shopper emails to the Cartzilla demo's Ma
 
 ### 2. `FooterSettings` (settings app)
 
-A new model in `apps/dashboard/settings`, one active row per store (same `is_active` + partial-unique pattern as `Setting`), so the existing staff check, version lock and audit helpers are reused.
+A new model in `apps/dashboard/settings`: a single row per store (`pk = 1`, enforced by a check constraint, the same pattern as the integrations `ConsentSettings`), so the existing staff check, version lock and audit helpers are reused.
 
 | Field | Type / limits | Rendering |
 |---|---|---|
 | `show_account_links` | bool, default `True` | Account block for signed-in shoppers |
 | `features` | JSON list, max 4 items: `{icon, title ≤ 60, text ≤ 120}` | Promise boxes; hidden when empty |
-| `social_links` | JSON object, keys from a code registry (`facebook`, `instagram`, `x`, `youtube`, `tiktok`, `pinterest`, `linkedin`); values `https://` URLs ≤ 500 | One button per set key, in registry order |
+| `social_links` | JSON object, keys from a code registry (`facebook`, `instagram`, `x`, `youtube`, `pinterest`, `linkedin`; no TikTok, the theme has no icon for it); values `https://` URLs ≤ 500 | One button per set key, in registry order |
 | `show_contact` | bool, default `False` | Phone (`tel:`) and email (`mailto:`) from `Setting` |
-| `show_payment_methods` | bool, default `True` | Icons/labels of `allowed_payment_methods()` |
+| `show_payment_methods` | bool, default `True` | Names of `allowed_payment_methods()` as labels |
 | `copyright_text` | char ≤ 200, blank | Blank → `© {year} {store_name}. All rights reserved.` |
 | `updated_at` | auto | `version` token for the version lock |
 
 Validation (`validators.py`, in the service, the only write path):
 
-- `features[].icon` must be in an allow-list in code (a few Cartzilla `czi-*` names: rocket, delivery, currency-exchange, support, card, security-check, gift, store). Never a free class string.
+- `features[].icon` must be in an allow-list in code (Cartzilla `czi-*` names the theme ships: rocket, delivery, truck, currency-exchange, support, card, security-check, gift, store, discount). Never a free class string.
 - Social URLs: `https` scheme, a host, no credentials, no control characters. No host-matching per network (short links such as `fb.me` are common).
 - Text fields: length limits, stripped, plain text only. Templates autoescape; no `|safe` anywhere in the footer.
 - Unknown keys in either JSON field are rejected, not dropped.
 
-Payment icons: each payment gateway registration declares an optional static icon path; methods without one render their name as text. Icons are served from the platform's static files, never a third-party host.
+Payment methods: v1 shows each active method's name as a small label (no icons, so no per-gateway icon registry). The static Visa/Mastercard picture is removed.
 
 ### 3. Dashboard
 
-A **Footer** section on the Store settings page (same JSON API view style as `StoreSettingsView`): features editor (add/remove/reorder, up to 4), social link fields, toggles, copyright text, and a link to the menu editor for links. Saves send the `version` and get a conflict message if someone else saved first.
+A separate **Storefront footer** page in the settings app (`/dashboard/settings/footer/`, listed under Settings right after Store settings), in the same JSON API view style as `StoreSettingsView`. It is its own page because the footer row has its own version token, and the store settings script stays unchanged. It holds: features editor (add/remove/reorder, up to 4), social link fields, toggles, copyright text, and a link to the menu editor for links. Saves send the `version` and get a conflict message if someone else saved first.
 
 Authorisation: active staff only, checked in the view and again in the service (`_require_staff`), deny by default. No new entitlement: basic footer content is available on every tier. The "Powered by" credit stays controlled only by `branding.remove_powered_by`.
 
@@ -95,7 +95,7 @@ Audit: `settings_audit action=footer_saved fields=<names> user_id=… schema=…
 ### 4. Storefront rendering
 
 - New partial `templates/eggs/templates/oscar/partials/footer.html`, included from `egg-base.html` where the inline footer is today. The dead include in `eggs/.../layout.html` is removed.
-- Context comes from the `store` context processor (add `footer`: the active `FooterSettings` or `None`) plus `{% footer_menu_tree %}`. No queries when the footer row is cached; cache key `footer:<schema>:<version>`.
+- Context comes from the `store` context processor (adds `footer`: a plain dict of the footer settings, defaults when none are saved) plus `{% footer_menu_tree %}`. The dict is cached under `store-footer:<schema>` and the cache entry is deleted when a save commits, so pages make no footer query while it is cached.
 - Every block renders only when it has content. With nothing configured, the footer shows the logo/store name, the account block (signed-in), the default copyright and "Powered by".
 - Social links: `target="_blank" rel="noopener noreferrer"`. No embedded social widgets, pixels or iframes.
 - Public schema: the context processor already returns nothing there; the partial must render without `setting`/`footer`.
@@ -146,7 +146,11 @@ Extend `seed_sandbox` (menus and settings seeders): an `ACME-TEST Footer` menu w
 - Newsletter signup (separate design, see above).
 - Layout choices (column count, colours): the eggs layout stays as is.
 
-## Open questions for review
+## Decisions
 
-1. Is a single footer menu with the "children → column, leaf → bottom row" rule acceptable, or do you want two menus (columns and legal links)?
-2. Footer settings on the existing Store settings page, or a separate "Footer" page in the dashboard?
+| Question | Decision |
+|---|---|
+| One footer menu or two | One menu: items with children become columns, items without children go in the bottom row. |
+| Where the footer settings live | Their own dashboard page, "Storefront footer", under Settings. |
+| Payment methods | Names as labels in v1; no icon registry. |
+| Removing the footer menu | "Remove from footer" on the menu list, so a store can have no footer links. |
