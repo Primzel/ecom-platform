@@ -133,7 +133,8 @@ def update_menu(menu_id, data, user):
         if 'make_footer' in data:
             if not isinstance(data['make_footer'], bool):
                 raise InvalidData({'make_footer': [_('Send true or false.')]})
-            if data['make_footer'] is True and not menu.is_footer and menu.is_primary:
+            asks_primary = data.get('make_primary') is True and not menu.is_primary
+            if data['make_footer'] is True and not menu.is_footer and (menu.is_primary or asks_primary):
                 raise ActionError(_('The primary menu cannot also be the footer menu.'))
         if 'title' in data:
             form = MenuForm({'title': data.get('title') or ''}, instance=menu)
