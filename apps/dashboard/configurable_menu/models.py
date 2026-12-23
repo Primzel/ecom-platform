@@ -15,7 +15,7 @@ class PartnerConfigurableMenu(models.Model):
     title = models.CharField(max_length=250)
     is_primary = models.BooleanField(default=False)
     # The storefront footer's links. At most one menu, and never the primary menu.
-    is_footer = models.BooleanField(_('Footer menu'), default=False)
+    is_footer = models.BooleanField(_('Footer menu'), default=False, db_default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

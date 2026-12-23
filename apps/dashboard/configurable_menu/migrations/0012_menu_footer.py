@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='partnerconfigurablemenu',
             name='is_footer',
-            field=models.BooleanField(default=False, verbose_name='Footer menu'),
+            field=models.BooleanField(db_default=False, default=False, verbose_name='Footer menu'),
         ),
         migrations.AddConstraint(
             model_name='partnerconfigurablemenu',
