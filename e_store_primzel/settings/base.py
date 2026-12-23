@@ -155,6 +155,10 @@ OSCAR_DASHBOARD_NAVIGATION += [
                 'url_name': 'dashboard:dashboard_banners:banner-list',
             },
             {
+                'label': _('Announcement bar'),
+                'url_name': 'dashboard:announcements:announcement-bar',
+            },
+            {
                 'label': _('Integrations'),
                 'url_name': 'dashboard:integrations:integration-list',
             },

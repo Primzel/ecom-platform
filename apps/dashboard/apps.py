@@ -11,6 +11,7 @@ class DashboardConfig(apps.DashboardConfig):
         self.configurable_menu_app = django_apps.get_app_config('configurable_menu')
         self.dashboard_payment_app = django_apps.get_app_config('dashboard_payment')
         self.dashboard_banners_app = django_apps.get_app_config('banners')
+        self.announcements_app = django_apps.get_app_config('announcements')
         self.store_settings_app = django_apps.get_app_config('settings')
         self.plan_app = django_apps.get_app_config('plan')
         self.integrations_app = django_apps.get_app_config('integrations')
@@ -48,6 +49,8 @@ class DashboardConfig(apps.DashboardConfig):
             path('logout/$', auth_views.LogoutView.as_view(next_page='/'), name='logout'),
             path('banners/',
                  include((self.dashboard_banners_app.urls[0], 'dashboard_banners'), namespace='dashboard_banners')),
+            path('announcement-bar/',
+                 include((self.announcements_app.urls[0], 'announcements'), namespace='announcements')),
             path('settings/',
                  include((self.store_settings_app.urls[0], 'store_settings'), namespace='store_settings')),
             path('plan/', include((self.plan_app.urls[0], 'plan'), namespace='plan')),
