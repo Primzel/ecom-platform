@@ -100,3 +100,33 @@ class Setting(models.Model):
     def current(cls):
         """The store's settings, or None when none have been saved yet."""
         return cls.effective_settings.get()
+
+
+class FooterSettings(models.Model):
+    """What the storefront footer shows apart from its links (those come from the footer menu). One row per
+    store (pk 1). Values are checked by apps.dashboard.settings.footer before they are saved."""
+    SINGLETON_PK = 1
+
+    show_account_links = models.BooleanField(_('Show account links'), default=True)
+    features = models.JSONField(_('Promise boxes'), default=list, blank=True)
+    social_links = models.JSONField(_('Social links'), default=dict, blank=True)
+    show_contact = models.BooleanField(_('Show contact details'), default=False)
+    show_payment_methods = models.BooleanField(_('Show payment methods'), default=True)
+    copyright_text = models.CharField(_('Copyright text'), max_length=200, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(pk=1), name='settings_footer_singleton')]
+
+    def __str__(self):
+        return 'Footer settings'
+
+    @property
+    def version(self):
+        """Opaque token the footer page sends back to detect concurrent changes."""
+        return self.updated_at.isoformat()
+
+    @classmethod
+    def current(cls):
+        """The store's footer settings, or None when none have been saved yet."""
+        return cls.objects.filter(pk=cls.SINGLETON_PK).first()
