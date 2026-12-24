@@ -9,7 +9,7 @@ Pages rendered with a store-tier theme (store-uploaded code, SC-18, AC-6) get tw
   the nonce only admits platform inline script.
 """
 import secrets
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -50,9 +50,10 @@ def _is_payment(zone):
     return zone not in (zones.GENERAL, zones.CHECKOUT)  # PAYMENT, and any unknown zone
 
 
-def build_policy(nonce, zone, tags, script_base=None):
+def build_policy(nonce, zone, tags, script_base=None, form_action=None):
     """`script_base` replaces the default base script sources ('self', nonce, base sources); payment and integration
-    sources are then added by the zone rules as usual. None keeps the default (platform and partner pages)."""
+    sources are then added by the zone rules as usual. `form_action` adds a form-action directive. None (both) keeps
+    the policy platform and partner pages have always had."""
     if script_base is None:
         base = list(settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES)
         script = ["'self'", "'nonce-{}'".format(nonce)] + base
@@ -75,6 +76,8 @@ def build_policy(nonce, zone, tags, script_base=None):
                 script, connect, frame = script + hosts, connect + hosts, frame + hosts
     directives = [('script-src', script), ('connect-src', connect), ('frame-src', frame),
                   ('object-src', ["'none'"]), ('base-uri', ["'self'"]), ('report-uri', [reverse('csp-report')])]
+    if form_action is not None:
+        directives.append(('form-action', form_action))
     return '; '.join('{} {}'.format(name, ' '.join(_unique(values))) for name, values in directives)
 
 
@@ -85,9 +88,12 @@ def _origin(request):
 
 
 def _absolute_prefix(request, base):
-    """A path source for `base` (STATIC_URL, THEME_ASSET_URL), absolute (CDN) or relative to this site. It always ends
-    in '/', so CSP matches it as a path prefix rather than one exact file."""
-    if not base.startswith(('http://', 'https://')):
+    """A path source for `base` (STATIC_URL, THEME_ASSET_URL), absolute (CDN), protocol-relative (`//cdn…`, given the
+    request's scheme) or relative to this site. It always ends in '/', so CSP matches it as a path prefix rather than
+    one exact file."""
+    if base.startswith('//'):
+        base = request.scheme + ':' + base
+    elif not base.startswith(('http://', 'https://')):
         base = _origin(request) + ('' if base.startswith('/') else '/') + base
     return base if base.endswith('/') else base + '/'
 
@@ -95,6 +101,8 @@ def _absolute_prefix(request, base):
 def assets_overlap_static(origin='http://acme-test.invalid'):
     """True when THEME_ASSET_URL lies under STATIC_URL: the STATIC_URL source would then admit store theme files."""
     def absolute(base):
+        if base.startswith('//'):
+            base = 'http:' + base
         base = base if base.startswith(('http://', 'https://')) else origin + '/' + base.lstrip('/')
         return base if base.endswith('/') else base + '/'
     return absolute(settings.THEME_ASSET_URL).startswith(absolute(settings.STATIC_URL))
@@ -130,6 +138,21 @@ def _uploader_prefix(request):
         return _asset_prefix(request, version.theme.name, version.version)
     except ManifestInvalid:
         return None  # fail closed: no theme JS
+
+
+def store_form_action(zone):
+    """form-action for every store-tier page: store markup (no JS needed) could otherwise wrap the page in a form that
+    posts payment fields, tokens and the CSRF token off-site. 'self', plus on payment pages the Easypaisa endpoint,
+    the one gateway that posts the shopper's browser cross-origin (auto_post_form.html). Stripe and PayPal post to
+    checkout:preview (same origin); their SDKs use frames and popups, not form posts."""
+    sources = ["'self'"]
+    if _is_payment(zone):
+        from primzel.payment_gateways.gateway.easypaisa.client import endpoint_url
+        endpoint = endpoint_url()
+        if endpoint:
+            parts = urlsplit(endpoint)
+            sources.append('{}://{}'.format(parts.scheme, parts.netloc))
+    return sources
 
 
 def store_theme_script_policy(request, nonce, zone, verified=True):

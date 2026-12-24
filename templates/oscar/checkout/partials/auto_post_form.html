@@ -1,0 +1,11 @@
+{% load integrations_tags %}
+{# Easypaisa redirect (primzel.payment_gateways.gateway.easypaisa.client): posts the shopper's browser to the gateway. #}
+{# A platform template (THEME_STORE_PLATFORM_TEMPLATES on store-tier stores); csp.store_form_action admits its target. #}
+<form id="auto-post" action="{{ form_action }}" method="post">
+    {% for key, value in form_data.items %}
+        <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
+</form>
+<script nonce="{% csp_nonce %}">
+    document.getElementById('auto-post').submit();
+</script>

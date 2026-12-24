@@ -27,6 +27,11 @@
     <input type="hidden" name="stripe_token" value="{{stripe_token}}"/>
 {% elif paypal_object_str %}
     <input type="hidden" name="paypal_object_str" value="{{paypal_object_str}}"/>
+{% endif %}
+{# Auto-submit only when the view saw a PayPal capture: the flag is read from the request, not from a template #}
+{# variable a (store) parent template could rebind with {% with %}. #}
+{% paypal_auto_submit as auto_submit %}
+{% if auto_submit %}
 <script type="text/javascript" nonce="{% csp_nonce %}">
     document.getElementById('place_order_form').submit();
 </script>

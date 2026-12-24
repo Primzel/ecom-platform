@@ -17,6 +17,9 @@ class IntegrationsCspMiddleware:
     so its served version is unverified: it is treated as store-tier (enforcing header), and a dashboard-capable
     session or the PAYMENT zone gets the restricted script-src with no store prefix.
 
+    Every store-tier policy also carries form-action (csp.store_form_action), with base-uri 'self' and object-src
+    'none' as every policy does.
+
     Reviewer sandbox renders also get `Referrer-Policy: no-referrer`, so signed review links never leak in Referer.
     """
 
@@ -43,5 +46,6 @@ class IntegrationsCspMiddleware:
             response[csp.header_name()] = csp.build_policy(request.csp_nonce, zone, tags)
             return response
         script_base = csp.store_theme_script_policy(request, request.csp_nonce, zone, verified=verified)
-        response[csp.header_name(store_tier=True)] = csp.build_policy(request.csp_nonce, zone, tags, script_base)
+        response[csp.header_name(store_tier=True)] = csp.build_policy(request.csp_nonce, zone, tags, script_base,
+                                                                      form_action=csp.store_form_action(zone))
         return response

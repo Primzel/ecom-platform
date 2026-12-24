@@ -139,3 +139,12 @@ def do_scriptblock(parser, token):
     nodelist = parser.parse(('endscriptblock',))
     parser.delete_first_token()
     return ScriptBlockNode(name, nodelist)
+
+
+@register.simple_tag(takes_context=True)
+def paypal_auto_submit(context):
+    """True when the checkout view saw a PayPal capture (request.checkout_paypal_auto_submit, set by
+    apps.checkout.views): gates preview.html's nonced auto-submit script on view data, not on a template variable a
+    parent template could rebind with {% with %}."""
+    request = getattr(context, 'request', None)
+    return getattr(request, 'checkout_paypal_auto_submit', False) is True

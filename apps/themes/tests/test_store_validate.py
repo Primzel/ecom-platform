@@ -34,7 +34,7 @@ HOSTILE_CASES = {
     'inline-script.html': ('inline-script', 3),
     'inline-onerror.html': ('inline-script', 3),
     'inline-javascript-url.html': ('inline-script', 3),
-    'inline-csp-nonce.html': ('inline-script', 3),
+    'inline-csp-nonce.html': ({'inline-script', 'variable'}, 3),  # csp_nonce is a denied name too
     'filter-pprint.html': ('forbidden-filter', 3),
     'filter-stringformat.html': ('forbidden-filter', 3),
     'filter-dictsort-dotted.html': ('forbidden-filter', 3),
@@ -147,6 +147,11 @@ HOSTILE_CASES = {
     'element-embed.html': ('forbidden-markup', 3),
     'script-block-onbodyload.html': ('script-block', 3),
     'script-block-extratracking.html': ('script-block', 3),
+    'form-action-absolute.html': ('form-action', 3),
+    'form-action-protocol-relative.html': ('form-action', 3),
+    'form-action-backslash.html': ('form-action', 3),
+    'formaction-absolute.html': ('form-action', 3),
+    'meta-http-equiv.html': ('forbidden-element', 3),
 }
 JS_CASES = {
     'js-eval-spaced.js': 3, 'js-bare-function.js': 3, 'js-cookie-spaced.js': 3, 'js-eval.js': 3, 'js-new-function.js': 3, 'js-cookie.js': 3, 'js-importscripts.js': 3,
@@ -188,6 +193,13 @@ class StoreValidateTests(SimpleTestCase):
                 files['static/js/a.js'] = (HOSTILE / name).read_bytes()
                 errors = validate_store_package(manifest, files)
                 self.assertEqual([(e.path, e.rule, e.line) for e in errors], [('static/js/a.js', 'js-pattern', line)])
+
+    def test_relative_form_actions_are_fine(self):
+        for action in ('', '/search/', '?q=acme-test', '#acme-test', "{% url 'basket:summary' %}"):
+            with self.subTest(action=action):
+                source = ('<form action="%s" method="post"><button formaction="%s">ACME-TEST</button></form>'
+                          % (action, action)).encode()
+                self.assertEqual(lint_one('x', source), [])
 
     def test_platform_only_templates_cannot_be_shipped(self):
         manifest, files = load_package(THEME)

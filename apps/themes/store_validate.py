@@ -77,6 +77,7 @@ TITLE_OPEN_RE = re.compile(r'<title\b', re.I)
 OPENER_RE = re.compile(r'\{[{%#]')
 CLOSERS = {'{{': '}}', '{%': '%}', '{#': '#}'}
 MAX_LINE_LENGTH = 8192
+FORM_ACTION_ATTRS = frozenset({'action', 'formaction'})
 SCHEME_RE = re.compile(r'^(?:[a-z][a-z0-9+.\-]*:|//)')
 CONTROL_RE = re.compile(r'[\x00-\x20\x7f]+')
 # Compacted (whitespace/control stripped, unescaped, lowercase) literal text that is a script scheme or srcdoc attribute.
@@ -676,12 +677,15 @@ class _MarkupScan(HTMLParser):
                 self._add('inline-script', 'srcdoc documents are not allowed.', line)
             if CONTROL_RE.sub('', value).lower().startswith(('javascript:', 'vbscript:')):
                 self._add('inline-script', 'javascript: and vbscript: URLs are not allowed.', line)
+            if name in FORM_ACTION_ATTRS and SCHEME_RE.match(CONTROL_RE.sub('', value).replace('\\', '/').lower()):
+                self._add('form-action', f'{name}= must be relative (/, ?, #, {{% url %}} or empty): a form may not '
+                          'post to another site.', line)
         if tag in FORBIDDEN_MARKUP_ELEMENTS:
             self._add('forbidden-markup', f'<{tag}> is not allowed in store themes.', line)
         if tag in FORBIDDEN_ELEMENTS:
             self._add('forbidden-element', f'<{tag}> is not allowed in store themes.', line)
-        if tag == 'meta' and CONTROL_RE.sub('', values.get('http-equiv', '')).lower() == 'refresh':
-            self._add('forbidden-element', '<meta http-equiv="refresh"> is not allowed in store themes.', line)
+        if tag == 'meta' and 'http-equiv' in values:  # refresh, content-security-policy, set-cookie, …
+            self._add('forbidden-element', '<meta http-equiv> is not allowed in store themes.', line)
         if tag == 'script':
             if SCHEME_RE.match(CONTROL_RE.sub('', values.get('src', '')).lower()):
                 self._add('external-source', '<script> may only load files from the theme or the platform.', line)

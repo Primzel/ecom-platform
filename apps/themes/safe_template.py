@@ -44,7 +44,10 @@ DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META',
                           'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
                           'secret_key', 'signing_secret_key',
                           'GET', 'POST', 'FILES', 'resolver_match', 'get_full_path', 'build_absolute_uri', 'path_info',
-                          'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'user_set'})
+                          'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'user_set',
+                          # The CSP nonce (request.csp_nonce; `nonce` in the integrations templates' context) is for
+                          # platform scripts only: a store template that could print it could nonce its own markup.
+                          'csp_nonce', 'nonce'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the
 # unreduced context, {{ form.renderer.engine.engine }} the template engine.
