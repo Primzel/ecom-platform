@@ -176,6 +176,17 @@ Packages are zip files with a `theme.json` declaring `"tier": "store"`. The plat
 `THEME_MAX_FILES`, `THEME_MAX_UNPACKED_BYTES`), plus a version that is newer than the theme's last one. The upload size
 is the smaller of the plan's `custom_theme_max_bytes` and `THEME_CLAMD_STREAM_MAX_BYTES`.
 
+**Template names.** A store theme may ship only templates matching `THEME_STORE_TEMPLATE_ALLOW` (storefront layouts,
+`oscar/catalogue|basket|checkout|customer|offer|search|promotions|wishlists/**`, the four password-reset pages,
+`flatpages/**`, and the theme's own `theme/**`, `partials/**`, `layout/**`). `THEME_STORE_REFUSED_TEMPLATES` always
+wins: `admin/**`, `dashboard/**`, `oscar/dashboard/**`, `registration/**` and the error pages (400, 403, 403_csrf,
+404, 500, Oscar's error.html). The loader enforces the same lists at render time: a store-tier lookup of any other
+name falls through to the platform template. Dashboard and admin paths (the same `zones.is_dashboard_path` test the CSP
+uses) never get a store-tier theme at all: no pin, preview or sandbox applies there.
+
+**No SVG.** Store packages may not contain `.svg` files (rule `svg`, also refused when publishing assets). Platform and
+partner themes still pass `validate_svg`, which is a filter for known script vectors, not a sanitiser.
+
 Store templates are linted with `apps/themes/store_validate.py`. Errors show the file, line and rule:
 
 | Rule | Refuses |
@@ -192,6 +203,8 @@ Store templates are linted with `apps/themes/store_validate.py`. Errors show the
 | `forbidden-filter` | `pprint`, `stringformat`, and `dictsort`/`dictsortreversed` by a dotted key |
 | `include-target` | `{% include %}` / `{% extends %}` of anything except the theme's own templates and `THEME_STORE_PUBLIC_TEMPLATES` (never `admin/`, `dashboard/`, `oscar/dashboard/`) |
 | `platform-template` | A template matching `THEME_STORE_PLATFORM_TEMPLATES` (payment pages) |
+| `template-path` | A template outside `THEME_STORE_TEMPLATE_ALLOW`, or matching `THEME_STORE_REFUSED_TEMPLATES` |
+| `svg` | Any `static/**.svg` file |
 | `script-block` | Overriding a block in `THEME_STORE_SCRIPT_BLOCKS` (rendered inside a platform `<script>`) |
 | `inline-script` | `<script>` with a body, `on*=` handlers, `javascript:`/`vbscript:` URLs, `srcdoc`, the CSP nonce tag |
 | `external-source` | `<script src>` outside the theme's and the platform's static files |
@@ -215,11 +228,18 @@ The pipeline adds `version-not-newer`, `name-taken`, `malware` (ClamAV found som
    with clamd, sign with the store key, publish to `THEME_STORE`, record the review report. An unreachable scanner is
    retried with backoff for up to an hour, then the job fails. It is never treated as clean. The quarantine file is
    deleted on success; failed uploads are removed by the daily cleanup after 24 hours.
-3. **Preview.** The version is *Ready to preview*. Uploaders preview with its JS; other staff without.
+3. **Preview.** The version is *Ready to preview*. Only the uploader and holders of the publish permission may
+   preview it (re-checked on every request); the uploader with its JS, publishers without. Its static files are
+   **not published** yet: preview and sandbox pages load them from `/theme-preview-assets/<version id>/…`, an
+   authenticated view that serves them only to that uploader's preview or that version's reviewer sandbox, with
+   `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `X-Frame-Options: DENY` and, for anything
+   but JS and CSS, `Content-Security-Policy: sandbox; default-src 'none'`.
 4. **Submit** → *In review*. Reviewers see the store's schema name, version, lint summary, scan result and the diff
    against the last approved version, and preview it on the ACME-TEST sandbox store (`THEME_REVIEW_SANDBOX_SCHEMA`)
    through a 15-minute signed link. No real store data reaches a reviewer.
-5. **Approve** (the version becomes allowed for that store only) or **Reject** with a note.
+5. **Approve** (the version becomes allowed for that store only; its static files are published to
+   `THEME_ASSET_TARGET` after the approval commits, audited `publish_assets`) or **Reject** with a note. Reject and
+   revoke remove published files (`unpublish_assets`).
 6. **Make live** (`publish_store_theme`). **Roll back** moves the pin back. Versions are archived, never deleted.
 
 Every step writes a `themes_audit` line to `primzel.audit`, with names, versions, schema and user id, and never file
@@ -228,14 +248,36 @@ contents or upload filenames.
 ### CSP on store-tier pages
 
 - The policy is **always enforcing** on a store-tier page, whatever `INTEGRATIONS_CSP_MODE` says.
-- **Shoppers:** `script-src 'self'`, the nonce and approved integrations, with no `unsafe-eval`. `connect-src` is
-  `'self'` plus approved integrations. `form-action 'self'`.
-- **Staff** (any session that can reach the dashboard: staff, superuser, partner dashboard access): `script-src` drops
-  `'self'` for `STATIC_URL`, the nonce and the base sources, so store theme JS never runs as staff. Styles, images and
-  fonts still load. The one exception is the uploader previewing their own version, outside payment pages: that
-  version's asset prefix only. To see the live store as shoppers do, use a private window.
+- **No `'self'` in `script-src` or `style-src`.** Both name `STATIC_URL` and the prefix of the one version being served
+  (`<THEME_ASSET_URL><name>/<version>/` when approved, `/theme-preview-assets/<id>/` for an unreviewed preview), so
+  another version's or another store's files under the same origin can't be loaded. `script-src` keeps the nonce and
+  approved integrations, with no `unsafe-eval`.
+- **Store JS runs only on `GENERAL` pages.** Login, register, password reset, checkout and payment pages get no theme
+  prefix in `script-src`. Payment pages also drop it from `style-src` and `font-src`.
+- **Every directive is named:** `default-src 'self'`, `img-src` (`'self'`, `data:`, the static and media origins, the
+  store's own S3 bucket host and `THEME_STORE_CSP_IMG_SOURCES`), `connect-src` (`'self'` plus approved integrations),
+  `font-src`, `frame-src`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` (plus the Easypaisa endpoint on
+  payment pages) and `frame-ancestors 'self'`.
+- **Staff** (any session that can reach the dashboard): no theme prefix in `script-src`, so store theme JS never runs
+  as staff. The one exception is the uploader previewing their own version on `GENERAL` pages. To see the live store as
+  shoppers do, use a private window.
 - **Payment pages** (`PAYMENT` zone): store theme scripts are never allowed, for anyone, and the templates in
-  `THEME_STORE_PLATFORM_TEMPLATES` always come from the platform, whatever the store theme ships (PCI DSS 6.4.3).
+  `THEME_STORE_PLATFORM_TEMPLATES` always come from the platform, whatever the store theme ships (PCI DSS 6.4.3;
+  `apps/themes/tests/test_store_pci_e2e.py` renders them through the real views). A store layout in the page's chain
+  may still *name* its files; the header is what stops them loading.
+- **Dashboard and admin HTML** gets `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
+  `Cross-Origin-Opener-Policy: same-origin` (the banner and menu previews, framed by the dashboard itself, keep
+  `SAMEORIGIN` / `frame-ancestors 'self'`).
+- **What the policy does not stop.** Store JS on a shopper page runs on the store's origin. It can read that page and
+  anything the shopper's session can fetch from `'self'` and send data out through allowed `connect-src`/`img-src`
+  hosts or by navigating the top window (CSP has no navigation control). It can also `window.open` a same-origin page
+  in a new tab and read it if that page isn't isolated: dashboard and admin pages are (COOP `same-origin`), storefront
+  pages are not. Lint, review and the per-version prefix reduce this; they do not remove it.
+- **Follow-up (not implemented): a cookieless asset origin.** Serving `THEME_ASSET_URL` from a separate, cookieless
+  origin would keep uploaded files off the store origin entirely. Until then, `/theme-assets/` responses must carry
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'` and
+  `X-Frame-Options: DENY` (nginx: `nginx/conf.d/default.conf`; S3/CDN: set the same three as response headers in the
+  CDN's response-headers policy, and serve `Content-Type` from the file extension, never from upload metadata).
 
 ### What a store template can reach
 
@@ -244,8 +286,44 @@ the shopper's own order and addresses, store settings, menus, messages, `request
 render empty. Every lookup refuses names starting with `_`, `objects`, `tenant`, `schema_name`, `session`, `META`,
 `COOKIES`, `password`, `site`, `domain_url`, `domains`, methods marked `alters_data`, and any step into or out of a
 model, queryset or manager of a public-schema app (`THEME_SHARED_ONLY_APP_LABELS`). Rows owned by a shopper
-(addresses, wishlists, orders) render only for that shopper. Platform template tags receive real objects. The guard
-adds no database queries.
+(addresses, wishlists, orders) render only for that shopper. Platform template tags receive real objects, but an
+argument a store template passes to a tag (simple and inclusion tags, Oscar's custom tags, `{% url %}`'s view name)
+must be one the guard would print: anything else (another shopper's row, an address, a user) reaches the tag as `''`.
+A `TypeError` or `ValueError` raised while rendering a store-tier template is logged (`primzel.themes`) with the
+exception class and template name only, and re-raised without its message or chained cause. The guard adds no
+database queries.
+
+### Incident takedown (IR-4)
+
+When a live store theme is found to be malicious, a platform operator takes it down on the **public schema**:
+
+```bash
+python3 manage.py theme takedown --version <version id> --reason "<ticket id>"
+```
+
+or **Takedown** on the version's page in the store theme review admin (needs the review permission). Synchronously, in
+one transaction: every store pinned to the version moves back to its previous version if that is an approved platform
+or partner theme it may use, otherwise its pin is cleared (platform templates); the version is revoked (the reason is
+kept in its review note, never in the audit line), and it is dropped from any rollback slot. Then its published files
+are removed and the compiled template cache and the local package cache are cleared. Audited `takedown_repin`,
+`takedown` and `unpublish_assets`. Other web processes keep the old resolution for up to the resolver's 30-second memo
+before they see the change; record the time of the command in the incident ticket. If the file removal fails, the
+command says so: run it again.
+
+### Store offboarding (GDPR / contract end)
+
+Before a store's tenant is deleted, remove its store themes:
+
+```bash
+python3 manage.py theme purge_store --schema <schema> --dry-run   # lists what would go
+python3 manage.py theme purge_store --schema <schema> --yes       # does it
+```
+
+Public schema, platform operator only. It unpins the store, revokes and then deletes every store-tier theme, version
+and upload job the store owns, with their signed packages, published files, local cache folders and quarantined
+uploads. Every step is audited (`purge_unpin`, `purge_version`, `purge_job`, `purge_store`); other stores' rows and
+files are never touched. Audit lines are kept under the normal log retention; they hold names, versions, schema and
+ids only.
 
 ### Known limitations
 
@@ -272,6 +350,9 @@ adds no database queries.
 | `THEME_STORE_PUBLIC_TEMPLATES` | `base.html`, `layout.html`, `oscar/layout.html`, `oscar/partials/*.html` | Platform templates a store template may extend or include |
 | `THEME_STORE_SCRIPT_BLOCKS` | `onbodyload`, `extratracking` | Blocks rendered inside platform `<script>` elements; store themes can't override them |
 | `THEME_STORE_PLATFORM_TEMPLATES` | checkout payment templates | Always rendered from the platform on store-tier stores |
+| `THEME_STORE_TEMPLATE_ALLOW` | storefront globs, in settings | Template names a store theme may ship (lint `template-path`, loader) |
+| `THEME_STORE_REFUSED_TEMPLATES` | admin, dashboard, registration, error pages | Never shipped or overridden by a store theme; wins over the allow-list |
+| `THEME_STORE_CSP_IMG_SOURCES` | empty (env, comma-separated) | Extra `img-src` origins on store-tier pages, e.g. a media CDN. Each one is somewhere theme JS can send data |
 | `THEME_COMPILED_TEMPLATE_CACHE_SIZE` | `512` | Compiled store templates kept per process (LRU, keyed by content digest); 0 keeps none |
 
 ### Deploying store themes

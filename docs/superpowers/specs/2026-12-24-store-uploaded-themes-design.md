@@ -105,7 +105,8 @@ one indexed pin query and a local-disk template read, exactly as today.
    work (emails, orders) is never starved. Steps, all of which fail closed:
    1. Load the job, check that its `tenant_id` matches the quarantine path, and switch to that store's schema to read
       its entitlements.
-   2. Run the existing `validate.py` checks: paths, file types, zip bombs, SVG script, the size cap.
+   2. Run the existing `validate.py` checks: paths, file types, zip bombs, the size cap. Store packages may not
+      contain SVG at all (rule `svg`): `validate_svg` stays for platform and partner themes only.
    3. Run the stricter store-tier checks (see "Template and JS safety"): tag-library allow-list, template lint,
       `{% include %}`/`{% extends %}` targets, and JS/CSS checks (no `eval(`, `new Function(`, `document.cookie`, or
       inline `<script>` in templates without the CSP nonce tag).
@@ -115,8 +116,11 @@ one indexed pin query and a local-disk template read, exactly as today.
       with the store-tier key** using the existing Ed25519 code in `signing.py`. The key comes from the secrets store,
       is registered in `THEME_TRUSTED_KEYS` with tier `store`, and is bound to that tier: it can't sign `platform` or
       `partner` packages, and no other key can sign `store` packages.
-   6. `ThemeStore.put()`, a `ThemeVersion(status='installed')`, publish assets to the asset target under the theme's
-      scoped name, and compute `review_report` (including the diff against the last approved version).
+   6. `ThemeStore.put()`, a `ThemeVersion(status='installed')`, and compute `review_report` (including the diff
+      against the last approved version). Assets are **not** published here: an unreviewed version's files are served
+      only by the authenticated `/theme-preview-assets/<version id>/` view, to its uploader's preview or its reviewer
+      sandbox (nosniff, `private, no-store`, `X-Frame-Options: DENY`, `CSP: sandbox; default-src 'none'` on anything
+      but JS and CSS). `approve_store` publishes them after its transaction commits; reject and revoke remove them.
    7. Delete the quarantine file on success. On failure, keep it for 24 hours for support, then remove it with a daily
       cleanup task.
 3. The dashboard shows the job's progress (it polls every few seconds, or reload the page). The result is
@@ -178,6 +182,12 @@ The defences are layered, so no single one has to be perfect:
    (i18n, static, theme_tags, menu_tags, and the store-facing image and price tags). `debug` stays forbidden, and
    `ssi` is forbidden too. `{% include %}` and `{% extends %}` may only name the theme's own templates or a documented
    list of platform public templates, never `admin/`, `dashboard/` or `oscar/dashboard/`.
+5. **Template-name allow-list.** A store theme may only ship names matching `THEME_STORE_TEMPLATE_ALLOW` (lint rule
+   `template-path`), and never `THEME_STORE_REFUSED_TEMPLATES` (`admin/**`, `dashboard/**`, `oscar/dashboard/**`,
+   `registration/**`, error pages). The loader refuses any other name for a store-tier theme, so the platform template
+   renders. Dashboard and admin paths never get a store-tier pin, preview or sandbox (the CSP zone test decides).
+6. **Tag arguments.** An argument passed to a tag must be printable by the guard, or the tag receives `''`. A
+   `TypeError`/`ValueError` from a store-tier render is logged with its class and template name only.
 
 ### Threat 2: store-uploaded JS acting as staff
 
@@ -195,9 +205,16 @@ is that **store-tier theme JS never runs in a staff session**:
   store-tier theme's asset prefix. CSP path matching blocks the theme's script files, so theme JS can't load. Styles,
   images and fonts still load, so staff see the store's look.
 - **Shopper CSP** for store-tier themes: enforced, not report-only, whatever `INTEGRATIONS_CSP_MODE` says.
-  `script-src` is `'self'`, the nonce and approved integrations; there is no `unsafe-eval`; `connect-src` is `'self'`
-  plus approved integrations, so theme JS can't send shopper data to arbitrary hosts. A shopper's own session is the
-  most theme JS can act as, and every version is reviewed by a person before it reaches shoppers.
+  `script-src` and `style-src` have no `'self'`: `STATIC_URL`, the served version's own asset prefix (scripts on
+  `GENERAL` pages only), the nonce and approved integrations; no `unsafe-eval`. `default-src`, `img-src`,
+  `connect-src`, `font-src`, `frame-src`, `form-action` and `frame-ancestors` are all named.
+- **What this does not stop (corrected).** An earlier draft said the policy meant "theme JS can't send shopper data to
+  arbitrary hosts". That overstated it. CSP limits fetches, not navigation: theme JS can still send what it reads by
+  navigating the top window or a popup to any URL, or encode it in requests to the allowed `img-src`/`connect-src`
+  hosts. It can also open a same-origin storefront page in a new tab and read it (storefront pages are not
+  isolated; dashboard and admin pages are, with `Cross-Origin-Opener-Policy: same-origin` and `frame-ancestors
+  'none'`). A shopper's own session is the most theme JS can act as, and every version is reviewed by a person before
+  it reaches shoppers; a cookieless asset origin is the documented follow-up.
 - **Payment pages:** in the `PAYMENT` CSP zone, store-tier theme scripts are never allowed, for anyone. Payment pages
   render with the platform's payment templates and scripts only (PCI DSS 6.4.3, script authorisation on payment
   pages).
@@ -205,7 +222,17 @@ is that **store-tier theme JS never runs in a staff session**:
   staff-safe CSP is relaxed to allow that one version's asset prefix, with a banner. Other staff preview without
   theme JS. To see the live store exactly as shoppers do, staff use a private window without a staff session.
 - **Follow-up, out of scope:** move the dashboard to its own origin, so storefront JS can never reach staff cookies.
-  That removes the need for the staff-safe CSP.
+  That removes the need for the staff-safe CSP. Likewise, serve theme assets from a separate cookieless origin.
+
+### Operations: takedown and offboarding
+
+- **`theme takedown --version <id> --reason …`** (and a Takedown action in the review admin): public schema, platform
+  operator only, synchronous and audited. Re-pins affected stores to their previous platform/partner version (or
+  clears the pin), revokes, removes published assets and drops caches. Other processes see it within the resolver's
+  30-second memo. This is the IR-4 containment step.
+- **`theme purge_store --schema <name> [--dry-run] --yes`**: the offboarding/GDPR step before a tenant is deleted.
+  Removes the store's store-tier themes, versions, upload jobs, packages, published assets and quarantine files, each
+  step audited; never another store's.
 
 ### Performance budget
 
@@ -291,10 +318,11 @@ TDD per unit. All fixtures use `acme-test-*` names and synthetic data.
   a `store` package are all refused, at install and in the cache.
 - **Authorization:** the permission matrix (no permission, upload only, publish only, both, platform reviewer, store
   superuser on the platform registry) at both the view and service layers.
-- **CSP:** header tests for storefront pages: a staff session on a store-tier theme gets no `'self'` and no
-  store-theme asset prefix in `script-src`; the uploader previewing their own version gets exactly that version's
-  prefix; shoppers get an enforced policy with no `unsafe-eval`; the `PAYMENT` zone never allows store-theme
-  scripts. Lint tests reject inline script, `on*=` and the nonce tag in store-tier templates.
+- **CSP:** header tests for storefront pages: no store-tier page has `'self'` in `script-src` or `style-src`; a
+  staff session on a store-tier theme gets no store-theme asset prefix in `script-src`; the uploader previewing their
+  own version gets exactly that version's prefix; shoppers get an enforced policy with no `unsafe-eval`; the `PAYMENT`
+  zone never allows store-theme scripts. Lint tests reject inline script, `on*=` and the nonce tag in store-tier
+  templates.
 - **Pipeline:** job success and failure paths, the quarantine cleanup, the archive-over-cap rule, the version-must-
   increase rule.
 - **ClamAV:** integration test with the EICAR test string, skipped when clamd isn't reachable. A unit test that an
