@@ -752,3 +752,84 @@ class UserBypassTests(UserRows):
                                      '{% for f in form %}{{ f.name }};{% endfor %}|{{ form.email.name }}|'
                                      '{% for p in products %}{{ p.name }}{% endfor %}', extra=extra),
                          'ACME-TEST Category|ACME-TEST Class|email;name;|email|')
+
+
+class OwnedTrustTests(UserRows):
+    """Fix round 5: trust from a shopper root covers only the root and owned objects one owned-attribute step away;
+    any manager, queryset, index, catalogue or review step drops it for the rest of the chain."""
+
+    def setUp(self):
+        super().setUp()
+        from oscar.core.loading import get_model
+        ProductReview = get_model('reviews', 'ProductReview')
+        Basket = get_model('basket', 'Basket')
+        Line = get_model('basket', 'Line')
+        ShippingAddress = get_model('order', 'ShippingAddress')
+        ProductReview.objects.filter(product=self.product).delete()
+        ProductReview.objects.create(product=self.product, user=None, name='ACME-TEST Reviewer',
+                                     email='acme-test-reviewer@example.test', score=4, title='ACME-TEST anon',
+                                     body='ACME-TEST body', status=ProductReview.APPROVED)
+        self.basket = Basket.objects.create(owner=self.me)
+        from decimal import Decimal
+        partner = get_model('partner', 'Partner').objects.create(name='ACME-TEST Partner')
+        stockrecord = get_model('partner', 'StockRecord').objects.create(
+            product=self.product, partner=partner, partner_sku='ACME-TEST-SKU-001', price=Decimal('1.00'),
+            num_in_stock=5)
+        Line.objects.create(basket=self.basket, product=self.product, stockrecord=stockrecord, quantity=1,
+                            line_reference='acme-test-line')
+        self.address = ShippingAddress(first_name='Ada', last_name='ACME-TEST', line1='1 ACME-TEST Street',
+                                       line4='ACME-TEST City', postcode='AC1 1ME', phone_number='+12025550123')
+        self.order = SimpleNamespace(email='acme-test-me@example.test', user=self.me, shipping_address=self.address,
+                                     lines=[SimpleNamespace(product=self.product)])
+
+    def render_owned(self, source, with_request=True):
+        extra = {'basket': self.basket, 'order': self.order}
+        if with_request:
+            values = self.context()
+            self.request.basket = self.basket
+            values.update(extra)
+            return request_render(source, values, self.request)
+        return store_render(source, dict(extra, product=self.product))
+
+    def assert_no_reviewer(self, rendered):
+        self.assertNotIn('acme-test-reviewer', rendered)
+        self.assertNotIn('ACME-TEST Reviewer', rendered)
+
+    def test_trust_does_not_flow_through_lines_products_or_reviews(self):
+        for source in ('{{ request.basket.lines.first.product.reviews.first.email }}',
+                       '{{ request.basket.lines.first.product.reviews.first.name }}',
+                       '{{ basket.lines.first.product.reviews.first.email }}',
+                       '{{ basket.lines.all.0.product.reviews.all.0.name }}',
+                       '{{ order.lines.0.product.reviews.first.email }}',
+                       '{{ order.lines.0.product.reviews.first.name }}'):
+            for with_request in (True, False):
+                with self.subTest(source=source, with_request=with_request):
+                    rendered = self.render_owned(source, with_request)
+                    self.assert_no_reviewer(rendered)
+                    self.assertEqual(rendered, '')
+
+    def test_owned_objects_still_render(self):
+        rendered = self.render_owned('{{ order.shipping_address.line1 }}|{{ order.shipping_address.postcode }}|'
+                                     '{{ order.shipping_address.first_name }}|{{ order.email }}|'
+                                     '{{ basket.owner.email }}|{{ request.basket.owner.email }}|{{ user.email }}|'
+                                     '{{ order.lines.0.product.title }}|{{ basket.lines.first.product.title }}')
+        self.assertEqual(rendered, '1 ACME-TEST Street|AC1 1ME|Ada|acme-test-me@example.test|'
+                                   'acme-test-me@example.test|acme-test-me@example.test|acme-test-me@example.test|'
+                                   'ACME-TEST Product|ACME-TEST Product')
+        self.assertIn('2025550123', self.render_owned('{{ order.shipping_address.phone_number }}'))
+        self.assertEqual(self.render_owned('{{ order.email }}|{{ order.shipping_address.line1 }}', with_request=False),
+                         'acme-test-me@example.test|1 ACME-TEST Street')
+
+    def test_addresses_off_the_owned_path_render_empty(self):
+        product = SimpleNamespace(something=SimpleNamespace(shipping_address=self.address), title='ACME-TEST')
+        rendered = store_render('{{ product.something.shipping_address.line1 }}|'
+                                '{{ product.something.shipping_address.first_name }}|'
+                                '{{ product.something.shipping_address.postcode }}|'
+                                '{{ product.something.shipping_address.summary }}|'
+                                '{{ product.something.shipping_address.phone_number }}|{{ product.title }}',
+                                {'product': product})
+        self.assertEqual(rendered, '|||||ACME-TEST')
+
+    def test_address_fields_are_personal(self):
+        for name in ('line1', 'line2', 'line3', 'line4', 'postcode', 'state', 'phone_number'):
+            self.assertIn(name, safe_template.PERSONAL_DATA_FIELDS)

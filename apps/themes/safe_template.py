@@ -66,8 +66,14 @@ TRUSTED_ROOTS_ATTR = 'primzel_store_trusted_roots'
 # by identity with what the outermost store render received; `request` only if it is the real request), on a Django
 # form (field access) or, for `name`, on catalogue/checkout display objects (_name_types). Refused anywhere else,
 # including names a template binds itself ({% for r in … %}, {% with o=order %}).
-PERSONAL_DATA_FIELDS = frozenset({'email', 'guest_email', 'phone_number', 'phone', 'mobile', 'name'})
+PERSONAL_DATA_FIELDS = frozenset({'email', 'guest_email', 'phone_number', 'phone', 'mobile', 'name',
+                                  'line1', 'line2', 'line3', 'line4', 'postcode', 'state'})
 PERSONAL_DATA_ROOTS = frozenset({'user', 'request', 'order', 'basket'})
+# Trust is per step: the current object is trusted only if it is a trusted root, or was reached from a trusted object
+# by one of these attribute steps (request.user, request.basket, basket.owner, order.user, *.shipping_address,
+# *.billing_address). Any other step (lines, a manager, queryset, index) drops trust for the rest of the chain, as does
+# reaching a catalogue model or a review. An Oscar address may be read only while trusted.
+OWNED_ATTRIBUTES = frozenset({'user', 'basket', 'owner', 'shipping_address', 'billing_address'})
 _type_cache = {}
 
 # What a store template sees of `payment_methods`: a projection, never PaymentMethod objects (their encrypted
@@ -137,6 +143,42 @@ def _name_types():
     return types
 
 
+def _untrusted_types():
+    """Objects that end trust: catalogue models and reviews. Resolved once per process."""
+    types = _type_cache.get('untrusted')
+    if types is None:
+        from oscar.core.loading import get_model
+        types = _type_cache['untrusted'] = (
+            get_model('catalogue', 'Product'), get_model('catalogue', 'Category'),
+            get_model('catalogue', 'ProductClass'), get_model('catalogue', 'Option'),
+            get_model('catalogue', 'ProductAttribute'), get_model('partner', 'Partner'),
+            get_model('offer', 'Range'), get_model('reviews', 'ProductReview'),
+        )
+    return types
+
+
+def _address_types():
+    types = _type_cache.get('address')
+    if types is None:
+        from oscar.apps.address.abstract_models import AbstractAddress
+        types = _type_cache['address'] = (AbstractAddress,)
+    return types
+
+
+def _form_types():
+    types = _type_cache.get('form')
+    if types is None:
+        from django.forms import BaseForm
+        types = _type_cache['form'] = (BaseForm,)
+    return types
+
+
+def _still_trusted(previous_trusted, part, value):
+    """Whether the object reached by `part` from a (trusted or not) object is itself trusted."""
+    return (previous_trusted and part in OWNED_ATTRIBUTES and not isinstance(value, _QUERYSET_TYPES)
+            and not isinstance(value, _untrusted_types()))
+
+
 def _is_trusted_root(context, name, value):
     if name == 'request':
         return value is not None and value is getattr(context, 'request', None)
@@ -144,9 +186,8 @@ def _is_trusted_root(context, name, value):
     return name in trusted and trusted[name] is value
 
 
-def _personal_lookup_allowed(current, part, trusted_root):
-    from django.forms import BaseForm
-    if trusted_root or isinstance(current, BaseForm):
+def _personal_lookup_allowed(current, part, trusted):
+    if trusted or isinstance(current, _form_types()):
         return True
     return part == 'name' and isinstance(current, _name_types())
 
@@ -248,11 +289,13 @@ class SafeVariable(Variable):
     def _resolve_lookup(self, context):
         current = context
         try:  # catch-all for silent variable failures
-            trusted_root = False
+            trusted = False  # is `current` the shopper's own object? Recomputed at every step.
             for index, bit in enumerate(self.lookups):
                 if is_denied_name(bit):
                     return self._refuse(context, bit)
-                if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted_root):
+                if index and not trusted and isinstance(current, _address_types()):
+                    return self._refuse(context, bit)
+                if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted):
                     return self._refuse(context, bit)
                 if isinstance(current, _QUERYSET_TYPES) and not (bit in QUERYSET_ALLOWED_LOOKUPS or bit.isdigit()):
                     return self._refuse(context, bit)
@@ -278,8 +321,6 @@ class SafeVariable(Variable):
                             raise VariableDoesNotExist('Failed lookup for key [%s] in %r', (bit, current))
                 if _blocked(current, is_root=index == 0):
                     return self._refuse(context, bit)
-                if index == 0:
-                    trusted_root = bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current)
                 if callable(current):
                     if getattr(current, 'do_not_call_in_templates', False):
                         pass
@@ -302,6 +343,10 @@ class SafeVariable(Variable):
                                     raise
                     if _blocked(current, is_root=False):
                         return self._refuse(context, bit)
+                if index == 0:
+                    trusted = bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current)
+                else:
+                    trusted = _still_trusted(trusted, bit, current)
         except Exception as e:
             template_name = getattr(context, 'template_name', None) or 'unknown'
             django_logger.debug("Exception while resolving variable '%s' in template '%s'.", bit, template_name,
