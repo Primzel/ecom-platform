@@ -119,11 +119,16 @@ def revoke(theme_version, *, user):
     return theme_version
 
 
+def _require_store_owner(tenant, theme, action, user):
+    """A store-tier theme may be allowed for, or pinned to, only the store that owns it."""
+    if theme.tier == Theme.TIER_STORE and theme.owner_tenant_id != tenant.pk:
+        audit(action, theme=theme.name, user=user, schema=tenant.schema_name, result='denied')
+        raise NotAllowed('A store theme is available only to the store that owns it.')
+
+
 def allow(tenant, theme, *, user):
     _require_superuser(user, 'allow', theme.name)
-    if theme.tier == Theme.TIER_STORE and theme.owner_tenant_id != tenant.pk:
-        audit('allow', theme=theme.name, user=user, schema=tenant.schema_name, result='denied')
-        raise NotAllowed('A store theme is available only to the store that owns it.')
+    _require_store_owner(tenant, theme, 'allow', user)
     TenantThemeAllowance.objects.get_or_create(tenant=tenant, theme=theme)
     audit('allow', theme=theme.name, user=user, schema=tenant.schema_name)
 
@@ -239,6 +244,7 @@ def admin_pin(tenant, theme_version, *, user):
     _require_superuser(user, 'admin_pin', name, version)
     if not theme_version.is_approved:
         raise NotAllowed('Only approved versions can be pinned.')
+    _require_store_owner(tenant, theme_version.theme, 'admin_pin', user)
     get_cache().ensure(theme_version)
     with transaction.atomic():
         TenantThemeAllowance.objects.get_or_create(tenant=tenant, theme=theme_version.theme)

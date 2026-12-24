@@ -10,7 +10,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from apps.themes.package import digest
-from apps.themes.signing import sign, trusted_keys
+from apps.themes.signing import public_key_of, sign, trusted_keys
 
 STORE_TIER = 'store'
 
@@ -30,7 +30,12 @@ def sign_store_package(package):
             private_pem = handle.read()
     except OSError:
         raise ImproperlyConfigured('The store signing key file cannot be read.') from None
+    package_digest = digest(package)
     try:
-        return sign(private_pem, key_id, digest(package))
+        matches = public_key_of(private_pem) == trusted.get('public_key')
+        signature = sign(private_pem, key_id, package_digest) if matches else None
     except Exception:  # unparsable or non-Ed25519 key: say so without echoing anything from the file
         raise ImproperlyConfigured('The store signing key file does not hold a usable Ed25519 private key.') from None
+    if signature is None:
+        raise ImproperlyConfigured('The store signing key file does not match the trusted public key.')
+    return signature

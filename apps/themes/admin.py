@@ -107,6 +107,13 @@ class AllowanceForm(forms.ModelForm):
         model = TenantThemeAllowance
         fields = ('tenant', 'theme')
 
+    def clean(self):
+        data = super().clean()
+        tenant, theme = data.get('tenant'), data.get('theme')
+        if tenant and theme and theme.tier == Theme.TIER_STORE and theme.owner_tenant_id != tenant.pk:
+            raise forms.ValidationError('A store theme is available only to the store that owns it.')
+        return data
+
 
 @admin.register(TenantThemeAllowance)
 class AllowanceAdmin(PlatformOnlyMixin, admin.ModelAdmin):
@@ -121,7 +128,10 @@ class AllowanceAdmin(PlatformOnlyMixin, admin.ModelAdmin):
         return can_manage(request)
 
     def save_model(self, request, obj, form, change):
-        services.allow(obj.tenant, obj.theme, user=request.user)
+        try:
+            services.allow(obj.tenant, obj.theme, user=request.user)
+        except ThemeError as error:  # backstop; the form already refuses these
+            self.message_user(request, str(error), messages.ERROR)
 
     def delete_model(self, request, obj):
         try:

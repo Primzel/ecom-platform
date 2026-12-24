@@ -17,7 +17,7 @@ from django.db import connection
 from django_tenants.utils import get_public_schema_name
 
 from apps.themes.manifest import semver_key
-from apps.themes.models import ThemeVersion
+from apps.themes.models import Theme, ThemeVersion
 
 _UNSET = object()
 
@@ -34,9 +34,10 @@ def _lookup_pinned(tenant):
 
 
 def newest_approved(theme_name):
-    """The newest approved version of a theme by semantic version, or None."""
+    """The newest approved platform or partner version of a theme by semantic version, or None."""
     versions = ThemeVersion.objects.select_related('theme').filter(
-        theme__name=theme_name, status=ThemeVersion.STATUS_APPROVED)
+        theme__name=theme_name, status=ThemeVersion.STATUS_APPROVED,
+        theme__tier__in=(Theme.TIER_PLATFORM, Theme.TIER_PARTNER))  # a store theme is never a legacy match
     return max(versions, key=lambda v: semver_key(v.version), default=None)
 
 

@@ -49,7 +49,12 @@ class ThemeTestMixin:
             THEME_STORE_SIGNING_KEY_FILE=cls._store_key_file,
         )
         cls._theme_settings.enable()
-        super().setUpClass()
+        try:
+            super().setUpClass()
+        except BaseException:
+            cls._theme_settings.disable()
+            os.unlink(cls._store_key_file)
+            raise
 
     @classmethod
     def tearDownClass(cls):

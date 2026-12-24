@@ -197,6 +197,8 @@ class Command(BaseCommand):
         manifest, _ = build_package(source)
         version = self._next_dev_version(manifest.name, manifest.version.split('-')[0])
         manifest, package = build_package(source, version_override=version)
+        if manifest.tier not in DEV_KEY_IDS:
+            raise ThemeError(f'The dev loop publishes platform and partner themes only, not {manifest.tier}.')
         key_id = DEV_KEY_IDS[manifest.tier]
         get_store().put(manifest.name, version, package, sign(private_pem, key_id, digest(package)))
         actor = services.system_actor()
