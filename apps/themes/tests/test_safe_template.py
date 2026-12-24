@@ -577,3 +577,79 @@ class QuerysetAndPaymentLeakTests(ClearLogOnceMixin, TenantTestCase):
         wrapped = SimpleNamespace(by_tenant={self.tenant: 1})
         self.assertEqual(store_render('{{ product.by_tenant }}|{{ product.by_tenant.keys }}', {'product': wrapped}),
                          '|')
+
+
+class UserLookupTests(ClearLogOnceMixin, TenantTestCase):
+    """Fix round 3: a store template sees only the logged-in shopper's own basic details. Other users: first name
+    and authentication flags only. Real rows: a second user in a group and an Oscar review by that user."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group
+        from oscar.core.loading import get_model
+        User = get_user_model()
+        self.me = User.objects.create_user('acme-test-me', 'acme-test-me@example.test', 'acme-test-pass',
+                                           first_name='Ada', last_name='ACME-TEST')
+        self.other = User.objects.create_user('acme-test-other', 'acme-test-other@example.test', 'acme-test-pass',
+                                              first_name='Bo', last_name='ACME-OTHER')
+        group = Group.objects.create(name='ACME-TEST shoppers')
+        self.me.groups.add(group)
+        self.other.groups.add(group)
+        ProductClass = get_model('catalogue', 'ProductClass')
+        Product = get_model('catalogue', 'Product')
+        ProductReview = get_model('reviews', 'ProductReview')
+        product_class = ProductClass.objects.create(name='ACME-TEST Class')
+        self.product = Product.objects.create(title='ACME-TEST Product', product_class=product_class)
+        ProductReview.objects.create(product=self.product, user=self.other, score=5, title='ACME-TEST review',
+                                     body='ACME-TEST body', status=ProductReview.APPROVED)
+
+    def context(self, user=None):
+        from django.utils.functional import SimpleLazyObject
+        user = self.me if user is None else user
+        lazy = SimpleLazyObject(lambda: user)
+        return {'user': lazy, 'request': SimpleNamespace(user=lazy, GET={}), 'product': self.product}
+
+    def render(self, source, user=None):
+        return store_render(source, self.context(user))
+
+    def test_other_users_details_never_render(self):
+        for source in ('{{ user.groups.first.user_set.all.0.email }}',
+                       '{{ request.user.groups.first.user_set.all.0.email }}',
+                       '{% for r in product.reviews.all %}{{ r.user.email }}{% endfor %}',
+                       '{% for r in product.reviews.all %}{{ r.user.username }}|{{ r.user.last_name }}|'
+                       '{{ r.user.get_full_name }}{% endfor %}',
+                       '{% for r in product.reviews.all %}{{ r.user }}{% endfor %}',
+                       '{% for r in product.reviews.all %}{% with u=r.user %}{{ u.email }}{% endwith %}{% endfor %}',
+                       '{{ user.groups }}', '{{ user.user_set }}', '{{ user.addresses.all }}', '{{ user.orders }}',
+                       '{{ user.reviews.all }}', '{{ user.user_permissions.all }}', '{{ user.last_login }}',
+                       '{{ user.date_joined }}', '{{ user.is_superuser }}'):
+            with self.subTest(source=source):
+                rendered = self.render(source)
+                self.assertNotIn('acme-test-other', rendered)
+                self.assertNotIn('ACME-OTHER', rendered)
+                self.assertEqual(rendered.strip('|'), '')
+
+    def test_the_shopper_sees_their_own_details(self):
+        self.assertEqual(self.render('{{ user.email }}|{{ request.user.email }}|{{ user.username }}|'
+                                     '{{ user.get_full_name }}|{{ user.last_name }}|{{ user.first_name }}|'
+                                     '{{ user.is_authenticated }}|{{ user }}'),
+                         'acme-test-me@example.test|acme-test-me@example.test|acme-test-me|Ada ACME-TEST|ACME-TEST|'
+                         'Ada|True|acme-test-me')
+
+    def test_other_users_first_name_only(self):
+        rendered = self.render('{% for r in product.reviews.all %}{{ r.user.first_name }}|{{ r.user.email }}|'
+                               '{{ r.user.get_short_name }}|{{ r.user.is_authenticated }}{% endfor %}')
+        self.assertEqual(rendered, 'Bo||Bo|True')
+
+    def test_anonymous_user(self):
+        from django.contrib.auth.models import AnonymousUser
+        self.assertEqual(self.render('{{ user.is_authenticated }}|{{ user.is_anonymous }}|{{ user.email }}|'
+                                     '{{ user.username }}', user=AnonymousUser()), 'False|True||')
+
+    def test_is_staff_is_refused(self):
+        self.me.is_staff = True
+        self.assertEqual(self.render('{{ user.is_staff }}|{% if user.is_staff %}staff{% endif %}'), '|')
+
+    def test_user_set_is_a_denied_name(self):
+        self.assertIn('user_set', safe_template.DENIED_NAMES)

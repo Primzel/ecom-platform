@@ -17,7 +17,7 @@ from django.db.models.manager import BaseManager
 from django.db.models.query import ModelIterable, RawQuerySet
 from django.template.base import (
     DebugLexer, FilterExpression, Lexer, Node, NodeList, Origin, Parser, Template, Token, Variable,
-    VariableDoesNotExist,
+    VariableDoesNotExist, VariableNode, render_value_in_context,
 )
 from django.template.base import logger as django_logger
 from django.template.backends.base import BaseEngine
@@ -40,7 +40,7 @@ DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META',
                           'site', 'domain_url', 'domains',
                           'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
                           'secret_key', 'signing_secret_key',
-                          'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk'})
+                          'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'user_set'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the
 # unreduced context, {{ form.renderer.engine.engine }} the template engine.
@@ -50,6 +50,14 @@ _INTERNAL_TYPES = (BaseContext, Node, NodeList, Template, Origin, Engine, BaseEn
 # values()/values_list() would drop .defer() and decrypt secrets, and return dicts the name rules can't see.
 QUERYSET_ALLOWED_LOOKUPS = frozenset({'all', 'count', 'exists', 'first', 'last'})
 _QUERYSET_TYPES = (models.QuerySet, BaseManager, RawQuerySet)
+
+# After an auth user instance (or AnonymousUser) only these lookups are allowed. The shopper rendering the page (same
+# pk as the request's user) may also read USER_SELF_LOOKUPS. Everything else (groups, addresses, orders, is_staff,
+# last_login, reverse relations, …) is refused: a store template sees only the shopper's own basic details.
+USER_ANY_LOOKUPS = frozenset({'is_authenticated', 'is_anonymous', 'first_name', 'get_short_name'})
+USER_SELF_LOOKUPS = frozenset({'last_name', 'email', 'get_full_name', 'username'})
+# The request's user (lazy, not forced) for the store template being rendered, kept on the Context object.
+REQUEST_USER_ATTR = 'primzel_store_request_user'
 
 # What a store template sees of `payment_methods`: a projection, never PaymentMethod objects (their encrypted
 # secret_key / signing_secret_key decrypt on access). Plus payment_gateway as {'slug': …} for the gateway partials.
@@ -91,9 +99,40 @@ def _unsafe_queryset(value):
     return isinstance(value, models.QuerySet) and value._iterable_class is not ModelIterable
 
 
+def _user_types():
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import AnonymousUser
+    return (get_user_model(), AnonymousUser)
+
+
+def _is_request_user(context, user):
+    request_user = getattr(context, REQUEST_USER_ATTR, None)
+    if request_user is None or getattr(user, 'pk', None) is None:
+        return False
+    return isinstance(request_user, type(user)) and request_user.pk == user.pk
+
+
+def _user_lookup_allowed(context, user, part):
+    if part in USER_ANY_LOOKUPS:
+        return True
+    return part in USER_SELF_LOOKUPS and _is_request_user(context, user)
+
+
 def holds_shared(value):
     """True if `value` is shared-schema data or a container holding some, at any depth up to _HOLDS_SHARED_DEPTH.
-    Values and raw querysets count as unsafe too (see _unsafe_queryset).
+    Values and raw querysets count as unsafe too (see _unsafe_queryset)."""
+    return _contains(value, lambda item: touches_shared_schema(item) or _unsafe_queryset(item))
+
+
+def _holds_other_user(context, value):
+    """True if `value` is, or holds, a user other than the shopper rendering the page."""
+    types = _user_types()
+    return _contains(value, lambda item: isinstance(item, types) and not (
+        isinstance(item, types[1]) or _is_request_user(context, item)))
+
+
+def _contains(value, predicate):
+    """True if predicate(item) holds for `value` or anything inside it, at any depth up to _HOLDS_SHARED_DEPTH.
 
     Walks Mapping keys and values, MappingViews, sets, Sequences (lists, tuples, custom sequences; not strings or ranges) and a
     Page's object_list. Querysets, managers and generators are never iterated (no queries, nothing consumed): a
@@ -103,11 +142,11 @@ def holds_shared(value):
     budget = [_HOLDS_SHARED_BUDGET]
 
     def walk(item, depth):
-        if touches_shared_schema(item) or _unsafe_queryset(item):
+        if predicate(item):
             return True
         if isinstance(item, Page):
             item = item.object_list
-            if touches_shared_schema(item):
+            if predicate(item):
                 return True
         if isinstance(item, _NOT_CONTAINERS) or isinstance(item, (models.QuerySet, BaseManager, RawQuerySet)):
             return False
@@ -167,6 +206,8 @@ class SafeVariable(Variable):
                 if is_denied_name(bit):
                     return self._refuse(context, bit)
                 if isinstance(current, _QUERYSET_TYPES) and not (bit in QUERYSET_ALLOWED_LOOKUPS or bit.isdigit()):
+                    return self._refuse(context, bit)
+                if index and isinstance(current, _user_types()) and not _user_lookup_allowed(context, current, bit):
                     return self._refuse(context, bit)
                 try:  # dictionary lookup
                     if not hasattr(type(current), '__getitem__'):
@@ -277,6 +318,20 @@ class SafeFilterExpression(FilterExpression):
         return obj
 
 
+class SafeVariableNode(VariableNode):
+    """{{ … }} output in a store template: printing another user (str() is the username), or a container holding
+    one, renders ''. Tags and filters still receive the real objects."""
+
+    def render(self, context):
+        try:
+            output = self.filter_expression.resolve(context)
+        except UnicodeDecodeError:
+            return ''
+        if _holds_other_user(context, output):
+            return _log_refusal(context, self.filter_expression.token, 'user')
+        return render_value_in_context(output, context)
+
+
 _WALK_MODULES = ('django.template', 'oscar', 'apps.', 'primzel')
 _NO_WALK = (str, bytes, Template, Origin, Engine, Loader, Library, Parser, Token, BaseContext)
 
@@ -304,6 +359,8 @@ def _iter_expressions(nodelist):
         if depth > 12 or id(obj) in seen or isinstance(obj, _NO_WALK):
             return
         seen.add(id(obj))
+        if isinstance(obj, VariableNode):
+            yield obj
         if isinstance(obj, Variable):
             yield obj
         elif isinstance(obj, FilterExpression):
@@ -375,14 +432,21 @@ class StoreTierTemplate(Template):
                 e.template_debug = self.get_exception_info(e, e.token)
             raise
         for obj in _iter_expressions(nodelist):
-            obj.__class__ = SafeVariable if isinstance(obj, Variable) else SafeFilterExpression
+            if isinstance(obj, Variable):
+                obj.__class__ = SafeVariable
+            elif isinstance(obj, FilterExpression):
+                obj.__class__ = SafeFilterExpression
+            elif type(obj) is VariableNode:
+                obj.__class__ = SafeVariableNode
         return nodelist
 
     def _render(self, context):
         allowed = settings.THEME_STORE_CONTEXT_ROOTS
         # Lazy values (user, csrf_token) are not forced here: that could add a query or set the CSRF cookie. If one
         # wraps shared data, SafeVariable refuses it when the template uses it.
-        hidden = {name: '' for name, value in context.flatten().items()
+        flat = context.flatten()
+        request_user = getattr(flat.get('request'), 'user', None)  # a lazy user stays lazy here
+        hidden = {name: '' for name, value in flat.items()
                   if name not in allowed or (not isinstance(value, LazyObject) and holds_shared(value))}
         # One pushed dict shadows every other name ('' renders empty and is falsy), so platform templates this one
         # extends or includes see the reduced context too. render_context and block context are untouched; the
@@ -392,9 +456,12 @@ class StoreTierTemplate(Template):
             # Lazy (identity checks only, so an outer projection isn't forced): no query unless the template uses it.
             hidden['payment_methods'] = SimpleLazyObject(lambda: project_payment_methods(flat_methods))
         previous = getattr(context, STORE_TEMPLATE_ATTR, None)
+        previous_user = getattr(context, REQUEST_USER_ATTR, None)
         setattr(context, STORE_TEMPLATE_ATTR, getattr(self.origin, 'name', None) or self.name)
+        setattr(context, REQUEST_USER_ATTR, request_user)
         try:
             with context.push(hidden):
                 return super()._render(context)
         finally:
             setattr(context, STORE_TEMPLATE_ATTR, previous)
+            setattr(context, REQUEST_USER_ATTR, previous_user)
