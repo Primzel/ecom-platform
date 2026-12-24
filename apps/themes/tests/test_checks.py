@@ -17,3 +17,11 @@ class ReservedStoreNameCheckTests(TestCase):
         Theme.objects.create(name='sx-acme-test', display_name='ACME-TEST', tier=Theme.TIER_PARTNER)
         Theme.objects.create(name='shop-acme-test', display_name='ACME-TEST', tier=Theme.TIER_PLATFORM)
         self.assertEqual(check_reserved_store_names(), [])
+
+    def test_runs_only_with_database_checks(self):
+        # It reads the registry, so it runs at migrate or `check --database default`, never in a plain `check`.
+        from django.core import checks
+        self.assertIn(checks.Tags.database, getattr(check_reserved_store_names, 'tags', ()))
+        Theme.objects.create(name='s9998-acme-test', display_name='ACME-TEST', tier=Theme.TIER_PLATFORM)
+        self.assertNotIn('themes.W003', [m.id for m in checks.run_checks()])
+        self.assertIn('themes.W003', [m.id for m in checks.run_checks(databases=['default'])])

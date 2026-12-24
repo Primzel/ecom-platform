@@ -1,31 +1,79 @@
-{% extends "oscar/base.html" %}
 {% load i18n %}
+{% load static %}
 {% load image_tags %}
 {% load integrations_tags %}
-{% load static %}
+{% comment %}
+    A full copy of django-oscar 4.0's oscar/templates/oscar/base.html (not an extends): its inline scripts sit
+    outside any block, and they must carry the CSP nonce. Changes from upstream:
+    - favicon: the store's logo; tracking: the integrations head tags; cdn_scripts: plus the integrations body tags;
+    - every inline script element carries the csp_nonce tag;
+    - onbodyload is a scriptblock (integrations_tags): store-tier overrides are ignored (settings.THEME_STORE_SCRIPT_BLOCKS).
+    The jQuery build must match apps.dashboard.integrations.csp.JQUERY_CDN_PREFIX (the staff-safe CSP admits only it).
+    UpstreamBaseTemplateTests (apps/dashboard/integrations/tests/test_store_theme_csp.py) fails when the upstream
+    file changes: re-sync this copy, keep the nonces, then update the stored hash.
+{% endcomment %}<!DOCTYPE html>
+<html lang="{{ LANGUAGE_CODE|default:"en-gb" }}" class="{% block html_class %}no-js{% endblock %}">
+    <head>
+        <title>{% block title %}{{ shop_name }} - {{ shop_tagline }}{% endblock %}</title>
 
-{% block favicon %}
-    <!-- Favicon and Touch Icons-->
-    {% if setting.logo %}
-        {% with image=setting.logo %}
-            {% oscar_thumbnail image '180x180' crop='center' quality=99 as thumb %}
-            <link rel="apple-touch-icon" sizes="180x180" href="{{ thumb.url }}">
-            {% oscar_thumbnail image '32x32' crop='center' quality=99 as thumb %}
-            <link rel="icon" type="image/png" sizes="32x32" href="{{ thumb.url }}">
-            {% oscar_thumbnail image '16x16' crop='center' quality=99 as thumb %}
-            <link rel="icon" type="image/png" sizes="16x16" href="{{ thumb.url }}">
-            {% oscar_thumbnail image setting.logo_size crop='center' quality=99 as thumb %}
-            <link rel="shortcut icon" href="{{ thumb.url }}" />
-        {% endwith %}
-    {% endif %}
-{% endblock %}
+        <meta http-equiv="content-type" content="text/html; charset=UTF-8" />
+        <meta name="created" content="{% now "jS M Y h:i" %}" />
+        <meta name="description" content="{% block description %}{% endblock %}" />
+        <meta name="viewport" content="{% block viewport %}width=device-width{% endblock %}" />
 
-{% block tracking %}{% integrations_head %}{% endblock %}
+        {% block favicon %}
+            <!-- Favicon and Touch Icons-->
+            {% if setting.logo %}
+                {% with image=setting.logo %}
+                    {% oscar_thumbnail image '180x180' crop='center' quality=99 as thumb %}
+                    <link rel="apple-touch-icon" sizes="180x180" href="{{ thumb.url }}">
+                    {% oscar_thumbnail image '32x32' crop='center' quality=99 as thumb %}
+                    <link rel="icon" type="image/png" sizes="32x32" href="{{ thumb.url }}">
+                    {% oscar_thumbnail image '16x16' crop='center' quality=99 as thumb %}
+                    <link rel="icon" type="image/png" sizes="16x16" href="{{ thumb.url }}">
+                    {% oscar_thumbnail image setting.logo_size crop='center' quality=99 as thumb %}
+                    <link rel="shortcut icon" href="{{ thumb.url }}" />
+                {% endwith %}
+            {% endif %}
+        {% endblock %}
 
-{# Oscar's jQuery block, with the CSP nonce on the fallback (fixed platform content; a nonce-less inline script is #}
-{# refused wherever the CSP is enforced, which it always is on store-tier pages). #}
-{% block cdn_scripts %}
-    <!-- jQuery -->
-    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
-    <script nonce="{{ request.csp_nonce }}">window.jQuery || document.write('<script src="{% static "oscar/js/jquery/jquery.min.js" %}"><\/script>')</script>
-{% integrations_body %}{% endblock %}
+        {# Block where global CSS will go. #}
+        {% block styles %}{% endblock %}
+
+        {# Additional CSS - specific to certain pages #}
+        {% block extrastyles %}{% endblock %}
+
+        {% block extrahead %}{% endblock %}
+
+        {% block tracking %}{% integrations_head %}{% endblock %}
+    </head>
+
+    <body id="{% block body_id %}default{% endblock %}" class="{% block body_class %}default{% endblock %}">
+        {# Main content goes in this 'layout' block #}
+        {% block layout %}{% endblock %}
+
+        {# Scripts loaded from a CDN. #}
+        {% block cdn_scripts %}
+            <!-- jQuery -->
+            <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+            <script nonce="{% csp_nonce %}">window.jQuery || document.write('<script src="{% static "oscar/js/jquery/jquery.min.js" %}"><\/script>')</script>
+            {% integrations_body %}
+        {% endblock %}
+
+        {# Local scripts #}
+        {% block scripts %}
+        {% endblock %}
+
+        {# Additional JS scripts #}
+        {% block extrascripts %}{% endblock %}
+
+        {# Block for body onload functions #}
+        <script nonce="{% csp_nonce %}">
+            $(function() {
+                {% scriptblock onbodyload %}{% endscriptblock %}
+            });
+        </script>
+
+        {# Page meta-data - this is populated by the 'metadata' template context processor #}
+    </body>
+</html>

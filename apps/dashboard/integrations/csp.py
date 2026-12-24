@@ -4,8 +4,8 @@ Pages rendered with a store-tier theme (store-uploaded code, SC-18, AC-6) get tw
 - the header is always enforcing, whatever INTEGRATIONS_CSP_MODE says;
 - in a staff (dashboard-capable) session, and in the PAYMENT zone for everyone, `script-src` drops `'self'` (which
   admits every same-origin path, including the store theme's asset prefix) for explicit path sources: STATIC_URL,
-  the nonce and the base sources. The one exception is the uploader previewing their own version, outside PAYMENT:
-  that version's asset prefix (and no other) is added. Store templates cannot carry inline script (upload lint), so
+  the nonce and the base sources (ajax.googleapis.com narrowed to JQUERY_CDN_PREFIX). The one exception is the
+  uploader previewing their own version, outside PAYMENT: that version's asset prefix (and no other) is added. Store templates cannot carry inline script (upload lint), so
   the nonce only admits platform inline script.
 """
 import secrets
@@ -20,6 +20,11 @@ from apps.dashboard.integrations import zones
 from apps.themes.errors import ManifestInvalid
 from apps.themes.manifest import check_name_version
 from apps.themes.models import ThemeVersion
+
+# The jQuery build templates/oscar/base.html loads. In the restricted (staff-safe / payment) store list the host-wide
+# base source is narrowed to it: ajax.googleapis.com also serves old AngularJS builds, a known CSP bypass gadget.
+JQUERY_CDN_PREFIX = 'https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/'
+_RESTRICTED_NARROWING = {'https://ajax.googleapis.com': JQUERY_CDN_PREFIX}
 
 MODES = {'report-only': 'Content-Security-Policy-Report-Only', 'enforce': 'Content-Security-Policy'}
 
@@ -138,7 +143,7 @@ def store_theme_script_policy(request, nonce, zone, verified=True):
     if assets_overlap_static():  # also a system check (integrations.E002); never admit store files via STATIC_URL
         raise ImproperlyConfigured('THEME_ASSET_URL must not be under STATIC_URL.')
     sources = [_absolute_prefix(request, settings.STATIC_URL), "'nonce-{}'".format(nonce)]
-    sources += list(settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES)
+    sources += [_RESTRICTED_NARROWING.get(source, source) for source in settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES]
     if verified and not _is_payment(zone):
         prefix = _uploader_prefix(request)
         if prefix is not None:

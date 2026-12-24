@@ -144,6 +144,25 @@ def _check_tokens(path, tokens, errors):
     return found
 
 
+def _check_script_blocks(path, tokens, errors):
+    """A store template may not define a block the platform renders inside a <script> (THEME_STORE_SCRIPT_BLOCKS):
+    its text would become script under the platform's CSP nonce."""
+    for token in tokens:
+        if token.token_type != TokenType.BLOCK:
+            continue
+        bits = token.contents.split()
+        if len(bits) >= 2 and bits[0] == 'block' and bits[1] in settings.THEME_STORE_SCRIPT_BLOCKS:
+            errors.append(LintError(path, token.lineno, 'script-block',
+                                    f'{{% block {bits[1]} %}} is rendered inside a platform <script> and cannot be '
+                                    'overridden. Put theme code in a static .js file.'))
+
+
+def is_platform_template(name):
+    """True for template names that a store-tier store always renders from the platform (payment templates)."""
+    clean = posixpath.normpath(name) if name else ''
+    return any(_glob_match(clean, pattern) for pattern in settings.THEME_STORE_PLATFORM_TEMPLATES)
+
+
 def _glob_match(name, pattern):
     """fnmatch per path segment: `*` never crosses a `/`."""
     parts, pattern_parts = name.split('/'), pattern.split('/')
@@ -803,6 +822,7 @@ def _lint_template(path, data, own, errors):
         errors.append(LintError(path, 1, 'syntax', 'Template could not be tokenised.'))
         return
     _check_markup(path, source, tokens, errors)
+    _check_script_blocks(path, tokens, errors)
     if _check_tokens(path, tokens, errors):
         return  # compiling would only repeat the unknown library as a syntax error
     try:
@@ -839,6 +859,10 @@ def validate_store_package(manifest, files):
         errors.append(LintError('templates', 1, 'package-too-large',
                                 f'Templates may total at most {settings.THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES} bytes.'))
         return errors
+    for path in sorted(own):
+        if is_platform_template(path[len('templates/'):]):
+            errors.append(LintError(path, 1, 'platform-template',
+                                    'Payment templates are always rendered from the platform and cannot be replaced.'))
     for path in sorted(files):
         if path.startswith('templates/') and path.rsplit('.', 1)[-1].lower() in ('html', 'txt'):
             _lint_template(path, files[path], own, errors)

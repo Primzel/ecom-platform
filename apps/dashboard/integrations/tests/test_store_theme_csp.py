@@ -3,9 +3,12 @@
 Store theme JS never runs in a staff (dashboard-capable) session, except the uploader previewing their own version,
 and never in the PAYMENT zone. The header for store-tier pages is always enforcing. All data is obviously fake
 (ACME-TEST)."""
+import hashlib
 import re
+import tempfile
 from contextlib import contextmanager
 from html.parser import HTMLParser
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -13,7 +16,8 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from django.http import HttpResponse, StreamingHttpResponse
-from django.test import RequestFactory, override_settings
+from django.template.loader import get_template, render_to_string
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import resolve, reverse
 from django_tenants.test.client import TenantClient
@@ -26,9 +30,10 @@ from apps.dashboard.integrations.middleware import IntegrationsCspMiddleware
 from apps.dashboard.integrations.tests.test_csp import GA4_TAGS, directives
 from apps.themes import store_services
 from apps.themes.models import TenantThemePin, Theme, ThemeVersion
+from apps.themes.resolver import ActiveThemeMiddleware
 from apps.themes.testing import platform_superuser
 from apps.themes.tests import test_store_services
-from apps.themes.tests.test_store_resolver import StoreResolverTestCase
+from apps.themes.tests.test_store_resolver import StoreResolverTestCase, unavailable
 from apps.themes.tests.test_store_services import as_store, store_user
 from apps.themes.tests.test_views import use_plain_storages
 
@@ -62,6 +67,7 @@ ZONE_PATHS = {
     zones.CHECKOUT: lambda: reverse('customer:login'),
     zones.PAYMENT: lambda: reverse('checkout:payment-details'),
 }
+JQUERY_PREFIX = 'https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/'
 PAYMENT_SOURCES = ['https://js.stripe.com', 'https://api.stripe.com', 'https://www.paypal.com',
                    'https://www.paypalobjects.com']
 
@@ -73,6 +79,10 @@ def data_queries(test, expected):
         yield
     sql = [q['sql'] for q in captured.captured_queries if not q['sql'].startswith('SET search_path')]
     test.assertEqual(len(sql), expected, sql)
+
+
+# sha256 of django-oscar 4.0's oscar/templates/oscar/base.html, which templates/oscar/base.html copies.
+UPSTREAM_OSCAR_BASE_SHA256 = '026bf232453f1b84696b9f587d18a6e9f0cd37604e2841ffe70b72373c2ae02b'
 
 
 def theme_prefix(version):
@@ -120,7 +130,9 @@ class StaffSafeTests(StoreCspTestCase):
         self.assertNotIn("'self'", d['script-src'])
         self.assertIn(ORIGIN + '/static/', d['script-src'])
         self.assertIn("'nonce-{}'".format(NONCE), d['script-src'])
-        self.assertIn('https://ajax.googleapis.com', d['script-src'])
+        # Narrowed to the jQuery build base.html loads; the platform policy keeps the host-wide source.
+        self.assertIn(JQUERY_PREFIX, d['script-src'])
+        self.assertNotIn('https://ajax.googleapis.com', d['script-src'])
         self.assertFalse([s for s in d['script-src'] if '/theme-assets/' in s])
         self.assertNotIn("'unsafe-inline'", d['script-src'])
         self.assertNotIn("'unsafe-eval'", d['script-src'])
@@ -363,11 +375,7 @@ ONBODYLOAD_RE = re.compile(r'^\s*\$\(function\(\)\s*\{')
 class PageTests(StoreCspTestCase):
     """Real requests with a store theme pinned and a staff session: every platform <script> the page renders is
     admitted by the restricted policy (src under a listed source prefix, inline with the nonce), and the store theme's
-    own files are not.
-
-    One platform inline script is refused on purpose: Oscar's `$(function() { {% block onbodyload %} })` wrapper in
-    oscar/base.html. Its body is a block a store template can override, so giving it the nonce would let store code run
-    inline; on store-tier pages it never runs (see the report)."""
+    own files are not. The onbodyload wrapper carries the nonce, so oscar.init() runs for shoppers and staff."""
 
     def setUp(self):
         super().setUp()
@@ -408,13 +416,11 @@ class PageTests(StoreCspTestCase):
         origin = '{}://{}'.format(request.scheme, request.get_host())
         parser = _Scripts()
         parser.feed(response.content.decode())
-        refused, theme_files, wrappers = [], [], []
+        refused, theme_files = [], []
         for attrs in parser.scripts:
             src = attrs.get('src')
             if src is not None and '/theme-assets/' in src:
                 theme_files.append(src)
-            elif src is None and ONBODYLOAD_RE.match(attrs.get('#body', '')):
-                wrappers.append(attrs)
             elif src is None and attrs.get('nonce') != nonce:
                 refused.append(attrs)
             elif not admitted(src, nonce, policy['script-src'], origin):
@@ -423,8 +429,10 @@ class PageTests(StoreCspTestCase):
         self.assertTrue(parser.scripts, path)
         for src in theme_files:
             self.assertFalse(admitted(src, nonce, policy['script-src'], origin), src)
-        for attrs in wrappers:
-            self.assertNotIn('nonce', attrs)  # store-overridable body: never nonced
+        wrappers = [a for a in parser.scripts if ONBODYLOAD_RE.match(a.get('#body', ''))]
+        self.assertEqual(len(wrappers), 1, path)
+        self.assertEqual(wrappers[0].get('nonce'), nonce)
+        self.assertIn('oscar.init();', wrappers[0]['#body'])
         return parser
 
     def test_catalogue(self):
@@ -449,7 +457,6 @@ class PageTests(StoreCspTestCase):
         self.assertEqual(len(theme_srcs), 1)
         self.assertIn('/theme-assets/{}/2.0.0/js/acme-test.js'.format(self.live.theme.name), theme_srcs[0])
 
-
     def test_uploader_preview_end_to_end_admits_only_that_version(self):
         self.client.force_login(self.uploader)
         with self.assertLogs('primzel.audit'):
@@ -468,6 +475,106 @@ class PageTests(StoreCspTestCase):
         self.assertTrue(theme_srcs)
         for src in theme_srcs:
             self.assertTrue(admitted(src, request.csp_nonce, script, origin), src)
+
+
+HOSTILE_STORE_TEMPLATES = {
+    # Store templates the upload lint would refuse (script-block, platform-template): served straight from the cache
+    # here, to prove the render-time guard does not rely on the lint.
+    'oscar/catalogue/browse.html': '{% extends "oscar/layout.html" %}'
+                                   '{% block onbodyload %}{{ block.super }} acme_test_evil();{% endblock %}',
+    'oscar/checkout/partials/stripe.html': '<p>ACME-TEST store stripe</p>',
+    'oscar/checkout/partials/paypal.html': '<p>ACME-TEST store paypal</p>',
+    'oscar/checkout/preview.html': '<p>ACME-TEST store preview</p>',
+    'oscar/checkout/payment_details.html': '<p>ACME-TEST store payment details</p>',
+}
+
+
+class RenderGuardTests(StoreCspTestCase):
+    """Defence in depth: a store version whose templates were never linted cannot put text inside a nonced platform
+    script, and payment templates always come from the platform."""
+
+    def setUp(self):
+        super().setUp()
+        use_plain_storages(self)
+        TenantThemePin.objects.create(tenant=self.tenant, version=self.live)
+        folder = Path(tempfile.mkdtemp(prefix='acme-test-hostile-'))
+        for name, text in HOSTILE_STORE_TEMPLATES.items():
+            target = folder / 'templates' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        self.hostile = unavailable(substitute={self.live.pk: folder})
+        self.hostile.__enter__()
+        self.addCleanup(self.hostile.__exit__, None, None, None)
+
+    def test_store_onbodyload_override_is_ignored_and_platform_init_runs(self):
+        client = TenantClient(self.tenant)
+        for user in (None, self.staff):
+            with self.subTest(staff=user is not None):
+                if user is not None:
+                    client.force_login(user)
+                response = client.get(reverse('catalogue:index'))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.wsgi_request.theme_served_tier, Theme.TIER_STORE)
+                html = response.content.decode()
+                self.assertNotIn('acme_test_evil', html)
+                parser = _Scripts()
+                parser.feed(html)
+                wrappers = [a for a in parser.scripts if ONBODYLOAD_RE.match(a.get('#body', ''))]
+                self.assertEqual(len(wrappers), 1)
+                self.assertEqual(wrappers[0].get('nonce'), response.wsgi_request.csp_nonce)
+                self.assertIn('oscar.init();', wrappers[0]['#body'])
+
+    def render_payment_partial(self, name, context):
+        request = RequestFactory().get(reverse('checkout:payment-details'))
+        request.user = AnonymousUser()
+        request.csp_nonce = NONCE
+        out = []
+
+        def view(req):
+            out.append(render_to_string(name, context, request=req))
+            return HttpResponse('')
+        ActiveThemeMiddleware(view)(request)
+        self.assertEqual(request.theme_served_tier, Theme.TIER_STORE)
+        return out[0]
+
+    def test_payment_partials_render_from_the_platform_with_the_nonce(self):
+        method = {'id': 1, 'title': 'ACME-TEST Card', 'publishable_key': 'pk_test_ACMETEST',
+                  'price_currency': 'USD'}
+        for name, marker in (('oscar/checkout/partials/stripe.html', 'Create a Stripe client'),
+                             ('oscar/checkout/partials/paypal.html', 'paypal.Buttons')):
+            with self.subTest(name):
+                html = self.render_payment_partial(name, {'payment_method': method})
+                self.assertNotIn('ACME-TEST store', html)
+                self.assertIn(marker, html)
+                parser = _Scripts()
+                parser.feed(html)
+                inline = [a for a in parser.scripts if a.get('src') is None]
+                self.assertTrue(inline)
+                self.assertEqual({a.get('nonce') for a in inline}, {NONCE})
+
+    def test_payment_pages_are_platform_templates_on_store_tier(self):
+        out = []
+
+        def view(req):
+            for name in ('oscar/checkout/preview.html', 'oscar/checkout/payment_details.html',
+                         'oscar/checkout/partials/stripe.html'):
+                out.append((name, get_template(name).origin.name))
+            return HttpResponse('')
+        ActiveThemeMiddleware(view)(RequestFactory().get('/'))
+        for name, origin in out:
+            self.assertTrue(origin.endswith('/templates/' + name), (name, origin))
+            self.assertNotIn('acme-test-hostile-', origin)
+
+
+class UpstreamBaseTemplateTests(SimpleTestCase):
+    def test_upstream_oscar_base_is_the_version_templates_oscar_base_was_copied_from(self):
+        import oscar
+        path = Path(oscar.__file__).parent / 'templates' / 'oscar' / 'base.html'
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(digest, UPSTREAM_OSCAR_BASE_SHA256,
+                         "django-oscar's oscar/base.html changed upstream. templates/oscar/base.html is a full copy of "
+                         'it (with the CSP nonce on its inline scripts and {% scriptblock onbodyload %}): re-sync it '
+                         'with the new upstream file, keep the nonces, then update UPSTREAM_OSCAR_BASE_SHA256.')
 
 
 class AssetOverlapCheckTests(StoreCspTestCase):

@@ -20,6 +20,9 @@ not follow it there).
 
 A reviewer sandbox render never falls back: ReviewSandboxUnavailable propagates and the middleware answers 503.
 
+On a store-tier store, payment templates (settings.THEME_STORE_PLATFORM_TEMPLATES) are never looked up in the theme:
+the platform's own are served.
+
 Every resolution is recorded with resolver.record_served(), which becomes `request.theme_served_version_id` and
 `request.theme_served_tier` (the CSP contract; see apps.themes.resolver).
 """
@@ -40,6 +43,7 @@ from apps.themes.errors import ReviewSandboxUnavailable, ThemeError
 from apps.themes.models import Theme
 from apps.themes.resolver import active_theme, is_sandbox_render, record_served, request_fallbacks
 from apps.themes.safe_template import StoreTierTemplate
+from apps.themes.store_validate import is_platform_template
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +145,10 @@ class ThemeTemplateLoader(FileSystemLoader):
         # class chosen always come from the same (served) theme version.
         theme_version, dirs = _serving(active_theme())
         guarded = theme_version is not None and theme_version.theme.tier not in _TRUSTED_TIERS
+        if guarded and is_platform_template(template_name):
+            # Payment templates (THEME_STORE_PLATFORM_TEMPLATES): never from a store theme; the next loader serves the
+            # platform's own (PCI DSS 6.4.3, and they hold nonced inline scripts).
+            raise TemplateDoesNotExist(template_name, tried=[])
         template_class = StoreTierTemplate if guarded else Template
         tried = []
         for origin in self._sources(template_name, dirs):

@@ -3,7 +3,7 @@ import os
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.checks import Error, Warning, register
+from django.core.checks import Error, Tags, Warning, register
 from django.db import DatabaseError
 
 
@@ -55,10 +55,15 @@ def check_quarantine_location(app_configs=None, **kwargs):
     return [Error(f'THEME_QUARANTINE {problem}.', id='themes.E002')]
 
 
-@register()
-def check_reserved_store_names(app_configs=None, **kwargs):
+@register(Tags.database)
+def check_reserved_store_names(app_configs=None, databases=('default',), **kwargs):
     """Names `s<number>-...` belong to store themes. A platform or partner theme registered under one before the
-    prefix was reserved could collide with a store's theme, so it should be renamed (reinstalled)."""
+    prefix was reserved could collide with a store's theme, so it should be renamed (reinstalled).
+
+    A database check: it reads the registry, so it runs at migrate and `manage.py check --database default`, and is
+    skipped by a plain `check` (Django passes databases=None), as Django's own database checks are."""
+    if not databases or 'default' not in databases:
+        return []
     from apps.themes.manifest import STORE_NAME_RE
     from apps.themes.models import Theme
     try:

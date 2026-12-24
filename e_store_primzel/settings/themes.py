@@ -80,6 +80,20 @@ THEME_STORE_PUBLIC_TEMPLATES = (
     'base.html', 'layout.html', 'oscar/layout.html', 'oscar/partials/*.html',
 )
 
+# Blocks that a platform template a store theme can extend renders INSIDE a <script> element (Oscar's onbodyload in
+# oscar/base.html, extratracking in oscar/partials/google_analytics.html). Platform inline scripts carry the CSP nonce,
+# so a store template may never define one (upload lint rule `script-block`), and the platform renders the nonced ones
+# with {% scriptblock %}, which ignores store-tier overrides. apps/themes/tests/test_script_blocks.py fails if a public
+# platform template gains a block inside a <script> that is not listed here.
+THEME_STORE_SCRIPT_BLOCKS = frozenset({'onbodyload', 'extratracking'})
+
+# Platform templates that hold payment forms and payment scripts (PCI DSS 6.4.3). On a store-tier store they are always
+# rendered from the platform's templates, whatever the store theme ships (apps.themes.loader), and the upload lint
+# refuses a store package that contains one (rule `platform-template`). Glob patterns, as THEME_STORE_PUBLIC_TEMPLATES.
+THEME_STORE_PLATFORM_TEMPLATES = (
+    'oscar/checkout/payment_details.html', 'oscar/checkout/preview.html', 'oscar/checkout/partials/*.html',
+)
+
 # Largest store template the upload lint will read, in bytes (rule `file-too-large`).
 THEME_STORE_MAX_TEMPLATE_BYTES = 512 * 1024
 

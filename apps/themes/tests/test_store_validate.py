@@ -145,6 +145,8 @@ HOSTILE_CASES = {
     'element-meta-refresh.html': ('forbidden-element', 3),
     'element-object.html': ('forbidden-markup', 3),
     'element-embed.html': ('forbidden-markup', 3),
+    'script-block-onbodyload.html': ('script-block', 3),
+    'script-block-extratracking.html': ('script-block', 3),
 }
 JS_CASES = {
     'js-eval-spaced.js': 3, 'js-bare-function.js': 3, 'js-cookie-spaced.js': 3, 'js-eval.js': 3, 'js-new-function.js': 3, 'js-cookie.js': 3, 'js-importscripts.js': 3,
@@ -186,6 +188,23 @@ class StoreValidateTests(SimpleTestCase):
                 files['static/js/a.js'] = (HOSTILE / name).read_bytes()
                 errors = validate_store_package(manifest, files)
                 self.assertEqual([(e.path, e.rule, e.line) for e in errors], [('static/js/a.js', 'js-pattern', line)])
+
+    def test_platform_only_templates_cannot_be_shipped(self):
+        manifest, files = load_package(THEME)
+        for name in ('oscar/checkout/partials/stripe.html', 'oscar/checkout/partials/paypal.html',
+                     'oscar/checkout/preview.html', 'oscar/checkout/payment_details.html'):
+            with self.subTest(name):
+                package = dict(files, **{'templates/' + name: b'<p>ACME-TEST</p>'})
+                errors = [e for e in validate_store_package(manifest, package) if e.path == 'templates/' + name]
+                self.assertEqual([(e.rule, e.line) for e in errors], [('platform-template', 1)])
+
+    def test_script_block_list_is_a_setting(self):
+        from django.conf import settings
+        self.assertIn('onbodyload', settings.THEME_STORE_SCRIPT_BLOCKS)
+        self.assertIn('extratracking', settings.THEME_STORE_SCRIPT_BLOCKS)
+        with self.settings(THEME_STORE_SCRIPT_BLOCKS=frozenset({'content'})):
+            errors = lint_one('x', b'{% extends "oscar/layout.html" %}\n{% block content %}<p>ACME-TEST</p>{% endblock %}')
+        self.assertEqual({e.rule for e in errors}, {'script-block'})
 
     def test_collects_every_error_and_never_raises(self):
         manifest, files = load_package(THEME)

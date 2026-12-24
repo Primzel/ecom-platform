@@ -27,6 +27,7 @@ from django.template.defaulttags import DebugNode
 from django.template.engine import Engine
 from django.template.exceptions import TemplateSyntaxError
 from django.template.library import Library
+from django.template.loader_tags import BlockNode
 from django.template.loaders.base import Loader
 from django.utils.functional import LazyObject, SimpleLazyObject
 from django.utils.safestring import SafeData, mark_safe
@@ -564,6 +565,8 @@ class StoreTierTemplate(Template):
             if self.engine.debug and getattr(e, 'token', None) is not None:
                 e.template_debug = self.get_exception_info(e, e.token)
             raise
+        for block in nodelist.get_nodes_by_type(BlockNode):
+            block.store_tier = True  # {% scriptblock %} (integrations_tags) never renders a store-tier block
         for obj in _iter_expressions(nodelist):
             if isinstance(obj, Variable):
                 obj.__class__ = SafeVariable
