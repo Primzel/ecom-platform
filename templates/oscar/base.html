@@ -2,6 +2,7 @@
 {% load i18n %}
 {% load image_tags %}
 {% load integrations_tags %}
+{% load static %}
 
 {% block favicon %}
     <!-- Favicon and Touch Icons-->
@@ -21,4 +22,10 @@
 
 {% block tracking %}{% integrations_head %}{% endblock %}
 
-{% block cdn_scripts %}{{ block.super }}{% integrations_body %}{% endblock %}
+{# Oscar's jQuery block, with the CSP nonce on the fallback (fixed platform content; a nonce-less inline script is #}
+{# refused wherever the CSP is enforced, which it always is on store-tier pages). #}
+{% block cdn_scripts %}
+    <!-- jQuery -->
+    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+    <script nonce="{{ request.csp_nonce }}">window.jQuery || document.write('<script src="{% static "oscar/js/jquery/jquery.min.js" %}"><\/script>')</script>
+{% integrations_body %}{% endblock %}
