@@ -34,7 +34,7 @@ from django.template.base import TokenType
 from django.template.defaulttags import CycleNode, DebugNode, FirstOfNode, URLNode
 from django.template.engine import Engine
 from django.template.exceptions import TemplateSyntaxError
-from django.template.library import Library
+from django.template.library import Library, TagHelperNode
 from django.template.loader_tags import BlockNode
 from django.template.loaders.base import Loader
 from django.templatetags.i18n import BlockTranslateNode, TranslateNode
@@ -1087,6 +1087,36 @@ class SafePrintedFilterExpression(SafeFilterExpression):
         return obj
 
 
+def _tag_argument_allowed(context, value):
+    """May a simple or inclusion tag receive `value`? A tag may turn any argument into text, in its output or in an
+    exception message that ends up in a log (org rule 1): so only printable values (_printable), the request
+    (HttpRequest), and model rows that hold no personal data of their own (not a user, not an address, not an
+    untrusted type, and, for a shopper-owned row, only the shopper's own). Anything else reaches the tag as ''."""
+    # The request: an HttpRequest is only ever the real one (a template can't make one), and a nested store render
+    # ({% render_product %} flattens into a plain Context) has no Context.request to compare it with.
+    if value is None or isinstance(value, HttpRequest) or _printable(context, value):
+        return True
+    if not isinstance(value, models.Model):
+        return False
+    facts = _facts(value)
+    if facts[_F_USER] or facts[_F_ADDRESS] or facts[_F_UNTRUSTED] or _owner_trust(context, value) is False:
+        return False
+    return not _holds_other_user(context, value)
+
+
+class SafeTagArgFilterExpression(SafeFilterExpression):
+    """An argument of a simple or inclusion tag (any library) in a store template: a value _tag_argument_allowed
+    refuses becomes '' before the tag sees it (logged once, without the value)."""
+
+    __slots__ = ()
+
+    def resolve(self, context, ignore_failures=False):
+        obj = super().resolve(context, ignore_failures)
+        if not _tag_argument_allowed(context, obj):
+            return _log_refusal(context, self.token, 'tag-argument')
+        return obj
+
+
 class SafeURLNode(URLNode):
     """{% url %} in a store template: reverse() turns every argument into text, so each must be printable. A refused
     argument renders the whole tag as '' (and `as var` binds ''), never raising: the page still renders. An unknown view
@@ -1105,6 +1135,11 @@ class SafeURLNode(URLNode):
                     context[self.asvar] = ''
                 return ''
         view_name = self.view_name.resolve(context)
+        if not _printable(context, view_name):  # reverse() would put str(view_name) in NoReverseMatch's message
+            _log_refusal(context, 'url', 'view-name')
+            if self.asvar:
+                context[self.asvar] = ''
+            return ''
         try:
             current_app = context.request.current_app
         except AttributeError:
@@ -1159,7 +1194,26 @@ class SafeVariableNode(VariableNode):
         return render_value_in_context(output, context)
 
 
-_PRINTING_TAG_NODES = (FirstOfNode, CycleNode, TranslateNode, BlockTranslateNode, URLNode)
+_PRINTING_TAG_NODES = (FirstOfNode, CycleNode, TranslateNode, BlockTranslateNode, URLNode, TagHelperNode)
+
+
+def _is_custom_tag_node(cls):
+    """A tag node from a library outside Django itself (Oscar's, this project's): its arguments are tag arguments."""
+    return isinstance(cls, type) and issubclass(cls, Node) and not cls.__module__.startswith('django.')
+
+
+def _tag_argument_expressions(node):
+    """FilterExpressions a tag node holds as arguments: TagHelperNode args/kwargs, else the node's own attributes
+    (directly, or in a list, tuple or dict one level down: ThumbnailNode.options is a list of (key, expression))."""
+    if isinstance(node, TagHelperNode):
+        return list(node.args) + list(node.kwargs.values())
+    found = []
+    for value in vars(node).values():
+        items = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else [value]
+        for item in items:
+            parts = item if isinstance(item, tuple) else (item,)
+            found += [part for part in parts if isinstance(part, FilterExpression)]
+    return found
 
 
 def _mark_printing_tags(nodes):
@@ -1181,6 +1235,12 @@ def _mark_printing_tags(nodes):
             node.__class__ = SafeBlockTranslateNode
         elif type(node) is URLNode:
             node.__class__ = SafeURLNode
+        elif isinstance(node, TagHelperNode) or _is_custom_tag_node(type(node)):
+            # simple_tag and inclusion_tag nodes of every library, and every custom tag node outside Django itself
+            # ({% oscar_thumbnail %} logs exceptions with str() of its source): their arguments are tag arguments.
+            for expression in _tag_argument_expressions(node):
+                if type(expression) is SafeFilterExpression:
+                    expression.__class__ = SafeTagArgFilterExpression
     for expression in printed:
         if isinstance(expression, SafeFilterExpression):
             expression.__class__ = SafePrintedFilterExpression
@@ -1220,7 +1280,7 @@ def _walk_class(cls):
     elif issubclass(cls, _NO_WALK):
         answer = (False, _WALK_SKIP)
     else:
-        yield_self = issubclass(cls, (VariableNode,) + _PRINTING_TAG_NODES)
+        yield_self = issubclass(cls, (VariableNode,) + _PRINTING_TAG_NODES) or _is_custom_tag_node(cls)
         if issubclass(cls, Variable):
             how = _WALK_VARIABLE
         elif issubclass(cls, FilterExpression):
@@ -1244,7 +1304,7 @@ def _walk_object(obj):
     """_walk_class for one object, with isinstance (a class that overrides __class__)."""
     if isinstance(obj, _NO_WALK):
         return False, _WALK_SKIP
-    yield_self = isinstance(obj, (VariableNode,) + _PRINTING_TAG_NODES)
+    yield_self = isinstance(obj, (VariableNode,) + _PRINTING_TAG_NODES) or _is_custom_tag_node(type(obj))
     if isinstance(obj, Variable):
         return yield_self, _WALK_VARIABLE
     if isinstance(obj, FilterExpression):
@@ -1338,6 +1398,15 @@ def _store_builtins(engine):
     return cached[0]
 
 
+class StoreRenderError(TypeError, ValueError):
+    """A TypeError or ValueError raised while rendering a store-tier template, without its message: only the class
+    name is kept (the template name is logged once, by StoreTierTemplate._render). Still a TypeError and a ValueError,
+    so code catching either behaves as before."""
+
+    def __init__(self, original):
+        super().__init__(f'A store theme template failed to render ({original.__name__}).')
+
+
 class StoreTierTemplate(Template):
     """A template from a store-tier theme. Its variables are SafeVariables and its filter expressions
     SafeFilterExpressions; it renders with a reduced context.
@@ -1371,7 +1440,7 @@ class StoreTierTemplate(Template):
                 obj.__class__ = SafeFilterExpression
             elif type(obj) is VariableNode:
                 obj.__class__ = SafeVariableNode
-            elif isinstance(obj, _PRINTING_TAG_NODES):
+            elif isinstance(obj, _PRINTING_TAG_NODES) or _is_custom_tag_node(type(obj)):
                 printing.append(obj)
         _mark_printing_tags(printing)
         return nodelist
@@ -1380,11 +1449,21 @@ class StoreTierTemplate(Template):
         # The outermost store render (in this call stack, whatever Context nested renders use: {% render_product %}
         # makes a new one) opens the shared-data memo; nested store renders reuse it; it ends with that render.
         token = _shared_memo.set({}) if _shared_memo.get() is None else None
+        failed = None
         try:
             return self._render_guarded(context)
+        except (TypeError, ValueError) as error:
+            if isinstance(error, StoreRenderError):
+                raise  # already scrubbed by a nested store render
+            failed = type(error)
         finally:
             if token is not None:
                 _shared_memo.reset(token)
+        # Outside the except block, so the original exception (whose message may quote a value the template passed
+        # to a tag or filter: customer data, org rule 1) is not chained to the one raised here.
+        name = getattr(self.origin, 'template_name', None) or self.name or '-'
+        logger.error('store_theme_render_error template=%s error=%s', name, failed.__name__)
+        raise StoreRenderError(failed)
 
     def _render_guarded(self, context):
         allowed = settings.THEME_STORE_CONTEXT_ROOTS
