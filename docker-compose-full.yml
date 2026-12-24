@@ -58,6 +58,8 @@ services:
       primzel-docker-network:
         aliases:
           - store.oscar.com
+      # Only for the ClamAV integration test (EICAR); web itself never scans.
+      clamd-internal: {}
 
   celery_worker:
     command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q celery_app -l debug --workdir /src/backend/; sleep 2; done'
@@ -115,6 +117,7 @@ services:
       AWS_S3_ENDPOINT_URL: http://com.localstack.s3:4566/
     networks:
       - primzel-docker-network
+      - clamd-internal
   celery_beat:
     command: bash -c 'while true; do celery -A e_store_primzel.settings  beat -l debug --workdir /src/backend/; sleep 2; done'
     container_name: com.oscar.celery_beat
@@ -237,8 +240,9 @@ services:
         aliases:
           - com.primzel.apm
   clamd:
-    # Malware scanner for uploaded store themes (apps.themes.scan). Reached only over the internal network:
-    # no published ports. Production deploys pin this image by digest (documented in the Task 15 runbook).
+    # Malware scanner for uploaded store themes (apps.themes.scan). No published ports. On clamd-internal (internal:
+    # no route out), shared only with web and the themes worker, and on clamd-egress (nothing else on it) for freshclam
+    # signature updates. Production pins the image by digest (docs/themes.md, "Deploying store themes").
     image: clamav/clamav:1.4
     container_name: com.primzel.clamd
     hostname: clamd
@@ -246,14 +250,26 @@ services:
     volumes:
       # freshclam signature database, kept across container recreation
       - clamav-db:/var/lib/clamav
-      # Explicit scan limits (see the file header); read-only over the image's own clamd.conf.
+      # Explicit scan limits and `User clamav` (see the file header); read-only over the image's own clamd.conf.
       - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clamdscan --ping 3 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
     networks:
-      primzel-docker-network:
+      clamd-internal:
         aliases:
           - clamd
+      clamd-egress: {}
 volumes:
   clamav-db:
 networks:
   primzel-docker-network:
+    driver: bridge
+  clamd-internal:
+    driver: bridge
+    internal: true
+  clamd-egress:
     driver: bridge
