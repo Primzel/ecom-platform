@@ -14,6 +14,7 @@ from django.conf import settings
 from django.template import Context, Engine, Template, TemplateSyntaxError, engines
 from django.template.loader import get_template, render_to_string
 from django.template.loaders.locmem import Loader as LocMemLoader
+from django.http import HttpRequest
 from django.test import SimpleTestCase
 from django.utils.module_loading import import_string
 
@@ -76,10 +77,20 @@ class DeniedRoutesTests(ClearLogOnceMixin, TenantTestCase):
                        '{{ request.META.HTTP_COOKIE }}', '{{ request.COOKIES.s }}',
                        '{{ user.get_session_auth_hash }}', '{% if request.tenant %}leak{% endif %}',
                        '{% with t=request.tenant %}{{ t.schema_name }}{% endwith %}',
-                       '{{ request.GET.q }}', '{{ request.POST.q }}', '{{ request.FILES.f }}', '{{ request.body }}',
+                       '{{ request.GET.q }}', '{{ request.POST.q }}', '{{ request.FILES.f }}',
                        '{{ request.get_full_path }}', '{{ request.build_absolute_uri }}', '{{ request.path_info }}'):
             with self.subTest(source=source):
                 self.assertEqual(store_render(source, self.context()), '')
+
+    def test_body_is_refused_on_a_request_only(self):
+        context = self.context()
+        context['product'] = SimpleNamespace(body='ACME-TEST article body')
+        self.assertEqual(store_render('{{ request.body }}', context), '')
+        self.assertEqual(store_render('{{ product.body }}', context), 'ACME-TEST article body')
+        real = HttpRequest()
+        real._body = SECRET.encode()
+        self.assertEqual(store_render('{% with r=request %}{{ r.body }}{% endwith %}{{ request.body }}',
+                                      {'request': real}), '')
 
     def test_allowed_lookups_still_render(self):
         self.assertEqual(store_render('{{ user.username }}|{{ basket.num_lines }}|{{ request.path }}|'

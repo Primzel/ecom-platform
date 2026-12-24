@@ -249,3 +249,20 @@ class StoreValidateTests(SimpleTestCase):
             with self.subTest(name):
                 errors = lint_one(None, ('{{ request.%s }}' % name).encode())
                 self.assertEqual({e.rule for e in errors}, {'variable'})
+
+    def test_ordinary_words_containing_script_are_allowed(self):
+        for word in ('Description', 'Subscription', 'Postscript', 'Manuscript', 'Transcript'):
+            with self.subTest(word):
+                source = ('{%% load i18n %%}{%% trans "%s" %%}{{ "%s" }}{{ _("%s") }}' % (word, word, word)).encode()
+                self.assertEqual(lint_one(None, source), [])
+
+    def test_script_schemes_in_literals_are_refused_however_spelled(self):
+        for literal in ('java\tscript:x', 'JaVaScRiPt:x', '&#106;avascript:x', 'vb\tscript:x', 'java&#9;script:x',
+                        'srcdoc=x', '<script', 'a > b'):
+            with self.subTest(literal):
+                errors = lint_one(None, ('{{ "%s" }}' % literal).encode())
+                self.assertIn('literal-markup', {e.rule for e in errors})
+
+    def test_body_is_denied_only_on_the_request(self):
+        self.assertEqual({e.rule for e in lint_one(None, b'{{ request.body }}')}, {'variable'})
+        self.assertEqual(lint_one(None, b'{{ article.body }}{{ product.body|truncatewords:3 }}'), [])

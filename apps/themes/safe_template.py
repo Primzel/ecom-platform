@@ -13,6 +13,7 @@ from types import ModuleType
 from django.conf import LazySettings, Settings, settings
 from django.core.paginator import Page
 from django.db import models
+from django.http import HttpRequest
 from django.db.models.manager import BaseManager
 from django.db.models.query import ModelIterable, RawQuerySet
 from django.template.base import (
@@ -36,12 +37,12 @@ logger = logging.getLogger('primzel.themes')
 # The brief's names, plus request.environ (the WSGI environ: under runserver it copies os.environ, secrets included),
 # request.headers (Cookie, Authorization), the user's session auth hashes (derived from the password hash) and
 # PaymentMethod's encrypted secret_key / signing_secret_key (decrypted on access; `payment_methods` is an allowed root),
-# and request input (GET, POST, FILES, body, paths): a store template must not reflect what the shopper sent.
+# and request input (GET, POST, FILES, paths; `body` only on a request: see is_request_body): a store template must not reflect what the shopper sent.
 DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META', 'COOKIES', 'password',
                           'site', 'domain_url', 'domains',
                           'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
                           'secret_key', 'signing_secret_key',
-                          'GET', 'POST', 'FILES', 'body', 'get_full_path', 'build_absolute_uri', 'path_info',
+                          'GET', 'POST', 'FILES', 'get_full_path', 'build_absolute_uri', 'path_info',
                           'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'user_set'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the
@@ -96,6 +97,11 @@ STORE_TEMPLATE_ATTR = 'primzel_store_template'
 
 def is_denied_name(part):
     return part.startswith('_') or part in DENIED_NAMES
+
+
+def is_request_body(current, bit, index, root):
+    """`body` is refused on a request only: it is a common field name on models (an article's body is fine)."""
+    return bit == 'body' and index > 0 and (isinstance(current, HttpRequest) or (index == 1 and root == 'request'))
 
 
 def touches_shared_schema(value):
@@ -293,7 +299,7 @@ class SafeVariable(Variable):
         try:  # catch-all for silent variable failures
             trusted = False  # is `current` the shopper's own object? Recomputed at every step.
             for index, bit in enumerate(self.lookups):
-                if is_denied_name(bit):
+                if is_denied_name(bit) or is_request_body(current, bit, index, self.lookups[0]):
                     return self._refuse(context, bit)
                 if index and not trusted and isinstance(current, _address_types()):
                     return self._refuse(context, bit)

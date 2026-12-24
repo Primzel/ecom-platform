@@ -4,6 +4,7 @@ render-time guard (apps.themes.safe_template) is the second layer and does not r
 Templates are only compiled, with the store tag libraries, never rendered. All data is untrusted: nothing here raises
 on bad content.
 """
+import html
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
@@ -19,7 +20,7 @@ from django.template.base import DebugLexer, Node, NodeList, Template, TokenType
 from django.template.loader_tags import ExtendsNode as LoaderExtendsNode, IncludeNode
 from django.utils.functional import Promise
 
-from apps.themes.safe_template import is_denied_name, iter_filter_expressions, iter_variables
+from apps.themes.safe_template import is_denied_name, is_request_body, iter_filter_expressions, iter_variables
 
 # Checked on lexer tokens, not nodes: Django 5.x no longer has {% ssi %}, so it never compiles to a node.
 FORBIDDEN_TAGS = frozenset({'debug', 'ssi', 'templatetag'})
@@ -33,7 +34,6 @@ NONCE_RE = re.compile(r'csp_nonce')
 _STR = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""
 # A whole {{ }} that is one string literal, optionally translated: "x", 'x', _("x").
 PURE_LITERAL_RE = re.compile(r'^\s*(?:_\(\s*(' + _STR + r')\s*\)|(' + _STR + r'))\s*$', re.S)
-LITERAL_MARKUP_WORDS = ('script', 'javascript:', 'srcdoc')
 FORBIDDEN_ELEMENTS = frozenset({'base'})
 # Elements whose content a browser parses differently from Python's HTMLParser (or hides), so a scan can't vouch for it.
 FORBIDDEN_MARKUP_ELEMENTS = frozenset({'noscript', 'textarea', 'style', 'xmp', 'plaintext', 'iframe', 'object',
@@ -49,6 +49,8 @@ CLOSERS = {'{{': '}}', '{%': '%}', '{#': '#}'}
 MAX_LINE_LENGTH = 8192
 SCHEME_RE = re.compile(r'^(?:[a-z][a-z0-9+.\-]*:|//)')
 CONTROL_RE = re.compile(r'[\x00-\x20\x7f]+')
+# Compacted (whitespace/control stripped, unescaped, lowercase) literal text that is a script scheme or srcdoc attribute.
+LITERAL_SCHEME_RE = re.compile(r'(?:javascript|vbscript):|srcdoc=')
 WITH_LITERAL_CHARS = frozenset('<>"\'=:')
 
 
@@ -168,11 +170,6 @@ def _check_filter(path, line, expression, errors):
                                             f'|{name} may not sort by a dotted key.'))
 
 
-def _static_like(node):
-    func = getattr(node, 'func', None)
-    return type(node).__name__ == 'StaticNode' or getattr(func, '__name__', '') == 'theme_static'
-
-
 def _literal_of(expression):
     """The string a FilterExpression is made of when it is a plain literal (translated or not), else None."""
     var = expression.var
@@ -188,16 +185,17 @@ def _text_of(value):
     return str(value) if isinstance(value, str) else None
 
 
+def _literal_is_markup(value):
+    text = html.unescape(value)
+    return '<' in text or '>' in text or bool(LITERAL_SCHEME_RE.search(CONTROL_RE.sub('', text).lower()))
+
+
 def _check_literals(path, line, node, values, errors):
-    """String literals (plain or translated, in {{ }}, filter and tag arguments) may not spell out markup."""
-    for value in values:
-        lowered = value.lower()
-        words = () if _static_like(node) else LITERAL_MARKUP_WORDS  # asset paths may be named script.js
-        if '<' in value or '>' in value or any(word in lowered for word in words):
-            errors.append(LintError(path, line, 'literal-markup',
-                                    'String literals may not contain markup or script keywords '
-                                    '(<, >, script, javascript:, srcdoc).'))
-            return
+    """String literals (plain or translated, in {{ }}, filter and tag arguments) may not spell out markup or a script
+    scheme. Plain words such as "Description" are fine."""
+    if any(_literal_is_markup(value) for value in values):
+        errors.append(LintError(path, line, 'literal-markup',
+                                'String literals may not contain < > or script schemes (javascript:, vbscript:, srcdoc=).'))
 
 
 def _check_dynamic(path, line, node, expression, errors):
@@ -226,6 +224,8 @@ def _check_nodes(path, template, own, errors):
         for variable in variables:
             lookups = getattr(variable, 'lookups', None) or ()
             bad = next((part for part in lookups if is_denied_name(part)), None)
+            if bad is None and any(is_request_body(None, part, i, lookups[0]) for i, part in enumerate(lookups)):
+                bad = 'body'
             if bad is not None:
                 errors.append(LintError(path, line, 'variable',
                                         f'Variable lookup {bad!r} is not allowed in store themes.'))
