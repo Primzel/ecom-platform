@@ -11,5 +11,9 @@
   "S3BucketName":              "primzel-stage-media",
   "DBUser":                    "primzel_stage",
   "DBPassword":                "",
-  "PaymentSecretKeysArn":      ""
+  "PaymentSecretKeysArn":      "",
+  "ThemesWorkerCpu":           "1024",
+  "ThemesWorkerMemory":        "4096",
+  "ThemesWorkerConcurrency":   "2",
+  "ThemeReviewSandboxSchema":  "acme_test_sandbox"
 }

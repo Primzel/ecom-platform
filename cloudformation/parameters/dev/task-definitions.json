@@ -11,5 +11,9 @@
   "S3BucketName":              "primzel-dev-media",
   "DBUser":                    "primzel_dev",
   "DBPassword":                "",
-  "PaymentSecretKeysArn":      ""
+  "PaymentSecretKeysArn":      "",
+  "ThemesWorkerCpu":           "1024",
+  "ThemesWorkerMemory":        "3072",
+  "ThemesWorkerConcurrency":   "1",
+  "ThemeReviewSandboxSchema":  "acme_test_sandbox"
 }

@@ -13,6 +13,7 @@ usage() {
   echo "  --tag <tag>           Image tag to deploy (default: last built tag or <version>-<git-sha>)"
   echo "  --stack <target>      infra | app | all  (default: all)"
   echo "  --run-migrations      Run 'manage.py migrate_schemas' as a one-off ECS task"
+  echo "                        (database system checks always run as a one-off task before services update)"
   echo "  --create-db           Create the primzel_store database on RDS (run once after infra deploy)"
   echo "  --force-rds           Provision an RDS instance even for dev/stage (overrides CreateRDS=false)"
   echo "  --dry-run             Print commands without executing"
@@ -210,6 +211,27 @@ deploy_task_defs() {
     exit 1
   fi
 
+  # Store-uploaded themes (docs/themes.md, "Deploying store themes"). Bucket URLs, secret ARNs, the key id and the
+  # clamd image digest come from the environment so none of them is committed. Unset ones keep the stack's previous
+  # value (aws cloudformation deploy reuses it); the first deploy fails on the template's AllowedPattern until all are set.
+  local theme_overrides=()
+  local pair
+  for pair in \
+      "ThemeStoreUrl=${THEME_STORE_URL:-}" \
+      "ThemeQuarantineUrl=${THEME_QUARANTINE_URL:-}" \
+      "ThemeTrustedKeysArn=${THEME_TRUSTED_KEYS_ARN:-}" \
+      "ThemeStoreSigningKeyId=${THEME_STORE_SIGNING_KEY_ID:-}" \
+      "ThemeStoreSigningKeyArn=${THEME_STORE_SIGNING_KEY_ARN:-}" \
+      "ClamdImageUri=${CLAMD_IMAGE_URI:-}" \
+      "ThemeAssetTarget=${THEME_ASSET_TARGET:-}" \
+      "ThemeAssetUrl=${THEME_ASSET_URL:-}"; do
+    if [[ -n "${pair#*=}" ]]; then
+      theme_overrides+=("$pair")
+    else
+      echo "    Note: ${pair%%=*} not set in the environment; keeping the stack's previous value."
+    fi
+  done
+
   deploy_stack \
     "$TASKDEFS_STACK" \
     "$CFN_DIR/task-definitions.yml" \
@@ -218,7 +240,8 @@ deploy_task_defs() {
     "InfraStackName=${INFRA_STACK}" \
     "DBEndpoint=${db_endpoint}" \
     "DBSecretArn=${db_secret_arn}" \
-    "PaymentSecretKeysArn=${payment_keys_arn}"
+    "PaymentSecretKeysArn=${payment_keys_arn}" \
+    "${theme_overrides[@]+"${theme_overrides[@]}"}"
 }
 
 deploy_services() {
@@ -343,6 +366,64 @@ run_migrations() {
   echo "    Migrations completed successfully."
 }
 
+# Deploy gate: database-tagged system checks (themes.W003, reserved store theme names, among them) run only with a
+# database, so plain `check` at image build skips them. Run them against the migrated database as a one-off task and
+# fail the deploy on any warning, before services move to the new image.
+run_release_checks() {
+  echo ""
+  echo "==> Running release checks (check --database default --tag database --fail-level WARNING)..."
+
+  local cluster subnet sg task_def task_arn exit_code
+
+  cluster="$(stack_output "$INFRA_STACK" ECSClusterName)"
+  subnet="$(stack_output "$INFRA_STACK" PrivateSubnet1)"
+  sg="$(stack_output "$INFRA_STACK" ECSSecurityGroup)"
+  task_def="primzel-${ENV}-web"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    echo "[DRY RUN] aws ecs run-task --cluster $cluster --task-definition $task_def --overrides '{...check --database default...}'"
+    return
+  fi
+
+  task_arn="$(aws ecs run-task \
+    --cluster "$cluster" \
+    --task-definition "$task_def" \
+    --launch-type FARGATE \
+    --network-configuration "awsvpcConfiguration={subnets=[$subnet],securityGroups=[$sg],assignPublicIp=DISABLED}" \
+    --overrides '{
+      "containerOverrides": [{
+        "name": "web",
+        "command": ["python", "manage.py", "check", "--database", "default", "--tag", "database", "--fail-level", "WARNING"]
+      }]
+    }' \
+    --region "$AWS_REGION" \
+    --query 'tasks[0].taskArn' \
+    --output text)"
+
+  echo "    Task ARN : $task_arn"
+  echo "    Waiting for release checks to complete..."
+
+  aws ecs wait tasks-stopped \
+    --cluster "$cluster" \
+    --tasks "$task_arn" \
+    --region "$AWS_REGION"
+
+  exit_code="$(aws ecs describe-tasks \
+    --cluster "$cluster" \
+    --tasks "$task_arn" \
+    --region "$AWS_REGION" \
+    --query 'tasks[0].containers[0].exitCode' \
+    --output text)"
+
+  if [[ "$exit_code" != "0" ]]; then
+    echo "ERROR: Release checks failed with exit code $exit_code; services were not updated."
+    echo "       Check CloudWatch logs at /primzel/${ENV}/web"
+    exit 1
+  fi
+
+  echo "    Release checks passed."
+}
+
 wait_for_service() {
   local cluster="$1"
   local service="$2"
@@ -364,6 +445,7 @@ case "$STACK_TARGET" in
     deploy_task_defs
     [[ "$CREATE_DB" == "true" ]] && create_db
     [[ "$RUN_MIGRATIONS" == "true" ]] && run_migrations
+    run_release_checks
     deploy_services
     ;;
   all)
@@ -371,6 +453,7 @@ case "$STACK_TARGET" in
     deploy_task_defs
     [[ "$CREATE_DB" == "true" ]] && create_db
     [[ "$RUN_MIGRATIONS" == "true" ]] && run_migrations
+    run_release_checks
     deploy_services
     ;;
 esac

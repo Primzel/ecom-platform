@@ -587,6 +587,20 @@ Resources:
       LogGroupName: !Sub '/primzel/${Environment}/celery-beat'
       RetentionInDays: !If [IsProduction, 90, 14]
 
+  # Store theme uploads worker and its clamd sidecar (task-definitions.yml, ThemesWorkerTaskDefinition). Same
+  # retention as the other app logs; audit events (primzel.audit) keep flowing through the existing pipeline.
+  ThemesWorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/primzel/${Environment}/celery-worker-themes'
+      RetentionInDays: !If [IsProduction, 90, 14]
+
+  ClamdLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/primzel/${Environment}/clamd'
+      RetentionInDays: !If [IsProduction, 90, 14]
+
 Outputs:
   VpcId:
     Value: !Ref VPC
