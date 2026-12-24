@@ -13,7 +13,8 @@ usage() {
   echo "  --tag <tag>           Image tag to deploy (default: last built tag or <version>-<git-sha>)"
   echo "  --stack <target>      infra | app | all  (default: all)"
   echo "  --run-migrations      Run 'manage.py migrate_schemas' as a one-off ECS task"
-  echo "                        (database system checks always run as a one-off task before services update)"
+  echo "                        (unapplied-migration and database system checks always run as a one-off task"
+  echo "                        before services update)"
   echo "  --create-db           Create the primzel_store database on RDS (run once after infra deploy)"
   echo "  --force-rds           Provision an RDS instance even for dev/stage (overrides CreateRDS=false)"
   echo "  --dry-run             Print commands without executing"
@@ -366,12 +367,13 @@ run_migrations() {
   echo "    Migrations completed successfully."
 }
 
-# Deploy gate: database-tagged system checks (themes.W003, reserved store theme names, among them) run only with a
-# database, so plain `check` at image build skips them. Run them against the migrated database as a one-off task and
-# fail the deploy on any warning, before services move to the new image.
+# Deploy gate, as a one-off task before services move to the new image:
+#  1. `migrate_schemas --check` fails if any schema has unapplied migrations;
+#  2. database-tagged system checks (themes.W003 reserved store theme names; themes.E003 if the registry can't be
+#     read) run only with a database, so plain `check` at image build skips them. Any warning fails the deploy.
 run_release_checks() {
   echo ""
-  echo "==> Running release checks (check --database default --tag database --fail-level WARNING)..."
+  echo "==> Running release checks (migrate_schemas --check; check --database default --tag database --fail-level WARNING)..."
 
   local cluster subnet sg task_def task_arn exit_code
 
@@ -393,7 +395,7 @@ run_release_checks() {
     --overrides '{
       "containerOverrides": [{
         "name": "web",
-        "command": ["python", "manage.py", "check", "--database", "default", "--tag", "database", "--fail-level", "WARNING"]
+        "command": ["bash", "-c", "python manage.py migrate_schemas --check && python manage.py check --database default --tag database --fail-level WARNING"]
       }]
     }' \
     --region "$AWS_REGION" \

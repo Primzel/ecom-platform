@@ -64,13 +64,23 @@ def check_reserved_store_names(app_configs=None, databases=('default',), **kwarg
     skipped by a plain `check` (Django passes databases=None), as Django's own database checks are."""
     if not databases or 'default' not in databases:
         return []
+    from django.db import connection
     from apps.themes.manifest import STORE_NAME_RE
     from apps.themes.models import Theme
     try:
+        if Theme._meta.db_table not in connection.introspection.table_names():
+            # Not migrated yet (the first migrate runs these checks before it creates the table). The release gate
+            # runs `migrate --check` first, so an unmigrated database fails there, not silently here.
+            return []
         names = [name for name in Theme.objects.exclude(tier=Theme.TIER_STORE).filter(
             name__regex=STORE_NAME_RE.pattern).values_list('name', flat=True)]
-    except DatabaseError:  # no database yet (first migrate, image build): nothing to check
-        return []
+    except DatabaseError as error:
+        # Asked to check the database and it can't be read: fail (this is a deploy gate), never pass silently.
+        # Only the exception class is reported: no host, user or other connection details.
+        return [Error(f'The theme registry could not be read to check reserved store theme names '
+                      f'({type(error).__name__}).',
+                      hint='Check the database is reachable and migrated, then run the check again.',
+                      id='themes.E003')]
     if not names:
         return []
     return [Warning(f'Platform or partner themes use names reserved for store themes: {", ".join(sorted(names))}.',

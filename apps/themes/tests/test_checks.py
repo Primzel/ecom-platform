@@ -1,4 +1,7 @@
 """System checks that read the theme registry. All data is obviously fake (ACME-TEST)."""
+from unittest import mock
+
+from django.db import OperationalError
 from django.test import TestCase
 
 from apps.themes.checks import check_reserved_store_names
@@ -25,3 +28,21 @@ class ReservedStoreNameCheckTests(TestCase):
         Theme.objects.create(name='s9998-acme-test', display_name='ACME-TEST', tier=Theme.TIER_PLATFORM)
         self.assertNotIn('themes.W003', [m.id for m in checks.run_checks()])
         self.assertIn('themes.W003', [m.id for m in checks.run_checks(databases=['default'])])
+
+    def test_unreadable_database_is_an_error_when_databases_are_checked(self):
+        # The release gate must fail, not pass, when it can't read the registry; no connection details in the message.
+        with mock.patch('django.db.connection.introspection.table_names',
+                        side_effect=OperationalError('could not connect to server: acme-test-db.example.test')):
+            errors = check_reserved_store_names(databases=['default'])
+        self.assertEqual([e.id for e in errors], ['themes.E003'])
+        self.assertIn('OperationalError', errors[0].msg)
+        self.assertNotIn('example.test', errors[0].msg + (errors[0].hint or ''))
+
+    def test_query_failure_is_an_error_when_databases_are_checked(self):
+        with mock.patch.object(Theme.objects, 'exclude', side_effect=OperationalError('acme-test failure')):
+            errors = check_reserved_store_names(databases=['default'])
+        self.assertEqual([e.id for e in errors], ['themes.E003'])
+
+    def test_without_databases_nothing_is_read(self):
+        with mock.patch('django.db.connection.introspection.table_names', side_effect=OperationalError('x')):
+            self.assertEqual(check_reserved_store_names(databases=None), [])

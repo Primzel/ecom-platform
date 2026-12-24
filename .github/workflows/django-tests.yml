@@ -50,9 +50,11 @@ jobs:
         # The deploy gate (deploy.sh run_release_checks): database-tagged checks such as themes.W003 fail on warnings.
         run: |
           POSTGRES_HOST=localhost python manage.py migrate_schemas
+          POSTGRES_HOST=localhost python manage.py migrate_schemas --check
           POSTGRES_HOST=localhost python manage.py check --database default --tag database --fail-level WARNING
       - name: Run tests
+        # The perf-tagged render budget already runs in themes-validate.yml.
         run: >-
           POSTGRES_HOST=localhost python manage.py test
           apps.themes apps.dashboard.store_themes apps.dashboard.integrations apps.subscriptions
-          --noinput
+          --exclude-tag perf --noinput
