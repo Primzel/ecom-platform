@@ -1,0 +1,359 @@
+"""Store-tier template guard (apps.themes.safe_template) and the loader that applies it.
+
+All data is obviously fake (ACME-TEST). Real public-schema objects (the test Tenant, Theme, ThemeVersion) are put in
+the context under allowed root names to prove they never render.
+"""
+import re
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from django.apps import apps
+from django.conf import settings
+from django.template import Context, Engine, Template, TemplateSyntaxError, engines
+from django.template.loader import get_template, render_to_string
+from django.template.loaders.locmem import Loader as LocMemLoader
+from django.test import SimpleTestCase
+from django.utils.module_loading import import_string
+
+from apps.dashboard.configurable_menu.tests.utils import TenantTestCase
+from apps.themes import safe_template
+from apps.themes.models import Theme
+from apps.themes.safe_template import SafeVariable, StoreTierTemplate, iter_variables, touches_shared_schema
+from apps.themes.tests.helpers import unsaved_version
+from multitenancy.models import Tenant
+
+SECRET = 'ACME-TEST-SECRET-VALUE'
+
+
+def django_engine():
+    return engines['django'].engine
+
+
+def store_render(source, context, engine=None):
+    return StoreTierTemplate(source, engine=engine or django_engine()).render(Context(context))
+
+
+def fake_request(tenant, **extra):
+    values = dict(tenant=tenant, session={'acme_test_key': SECRET}, environ={'ACME_TEST_SECRET': SECRET},
+                  headers={'Cookie': 'sessionid=' + SECRET}, META={'HTTP_COOKIE': SECRET}, COOKIES={'s': SECRET},
+                  GET={'q': 'acme-test-query'}, path='/acme-test/')
+    values.update(extra)
+    return SimpleNamespace(**values)
+
+
+class ClearLogOnceMixin:
+    def setUp(self):
+        super().setUp()
+        safe_template._logged.clear()
+
+
+class DeniedRoutesTests(ClearLogOnceMixin, TenantTestCase):
+    def context(self):
+        return {
+            'request': fake_request(self.tenant),
+            'basket': SimpleNamespace(objects=SimpleNamespace(all=lambda: SECRET), num_lines=2),
+            'user': SimpleNamespace(password=SECRET, username='acme-test-user',
+                                    get_session_auth_hash=lambda: SECRET),
+            'product': SimpleNamespace(title='ACME-TEST product'),
+        }
+
+    def test_denied_names_and_dangerous_attributes_render_empty(self):
+        for source in ('{{ request.tenant }}', '{{ request.tenant.schema_name }}', '{{ basket.objects.all }}',
+                       '{{ user.password }}', '{{ request.session.keys }}', '{{ request.session.acme_test_key }}',
+                       '{{ request.environ.ACME_TEST_SECRET }}', '{{ request.headers.Cookie }}',
+                       '{{ request.META.HTTP_COOKIE }}', '{{ request.COOKIES.s }}',
+                       '{{ user.get_session_auth_hash }}', '{% if request.tenant %}leak{% endif %}',
+                       '{% with t=request.tenant %}{{ t.schema_name }}{% endwith %}'):
+            with self.subTest(source=source):
+                self.assertEqual(store_render(source, self.context()), '')
+
+    def test_allowed_lookups_still_render(self):
+        self.assertEqual(store_render('{{ user.username }}|{{ basket.num_lines }}|{{ request.GET.q }}|'
+                                      '{{ product.title }}', self.context()),
+                         'acme-test-user|2|acme-test-query|ACME-TEST product')
+
+    def test_underscore_names_are_rejected_at_compile_time(self):
+        # Django itself refuses these when parsing, which is stricter than rendering empty.
+        with self.assertRaises(TemplateSyntaxError):
+            store_render('{{ product._meta.db_table }}', self.context())
+
+    def test_alters_data_methods_are_not_called(self):
+        calls = []
+
+        def flush():
+            calls.append(1)
+            return SECRET
+        flush.alters_data = True
+        self.assertEqual(store_render('{{ basket.flush }}', {'basket': SimpleNamespace(flush=flush)}), '')
+        self.assertEqual(calls, [])
+
+    def test_template_internals_are_unreachable(self):
+        engine = Engine(loaders=[('django.template.loaders.locmem.Loader', {
+            'base.html': '{% block body %}{% endblock %}'})])
+        source = ('{% extends "base.html" %}{% block body %}[{{ block.context.dicts }}|{{ block.origin }}|'
+                  '{{ block.nodelist }}|{{ block.context.sandbox_secret }}]{% endblock %}')
+        self.assertEqual(store_render(source, {'sandbox_secret': SECRET}, engine=engine), '[|||]')
+
+    def test_engine_settings_and_modules_are_unreachable(self):
+        from django.conf import settings as django_settings
+        import os
+        form = SimpleNamespace(renderer=SimpleNamespace(engine=engines['django'], raw=django_engine()),
+                               conf=django_settings, os=os)
+        source = ('[{{ form.renderer.engine.dirs }}|{{ form.renderer.raw.dirs }}|{{ form.conf.SECRET_KEY }}|'
+                  '{{ form.os.environ }}]')
+        self.assertEqual(store_render(source, {'form': form}), '[|||]')
+
+    def test_debug_tag_is_refused(self):
+        with self.assertRaises(TemplateSyntaxError):
+            store_render('{% debug %}', {})
+
+    def test_only_store_tag_libraries_can_be_loaded(self):
+        with self.assertRaises(TemplateSyntaxError):
+            store_render('{% load widget_tweaks %}', {})
+        self.assertEqual(store_render('{% load i18n %}ok', {}), 'ok')
+
+
+class SharedSchemaBarrierTests(ClearLogOnceMixin, TenantTestCase):
+    def test_touches_shared_schema(self):
+        self.assertTrue(touches_shared_schema(self.tenant))
+        self.assertTrue(touches_shared_schema(Theme.objects.all()))
+        self.assertTrue(touches_shared_schema(Theme.objects))
+        self.assertTrue(touches_shared_schema(unsaved_version(tier='store')))
+        self.assertTrue(touches_shared_schema(Tenant))
+        self.assertFalse(touches_shared_schema(SimpleNamespace(name='ACME-TEST')))
+        self.assertFalse(touches_shared_schema('ACME-TEST'))
+
+    def test_shared_objects_under_allowed_names_render_empty(self):
+        version = unsaved_version(name='acme-test-store-theme', tier='store')
+        cases = [
+            ('{{ product }}|{{ product.name }}|{{ product.schema_name }}', self.tenant),
+            ('{{ product }}|{{ product.version }}|{{ product.theme.name }}', version),
+            ('{{ product.count }}|{% for t in product %}[{{ t.name }}]{% endfor %}', Theme.objects.all()),
+            ('{{ product.count }}|{{ product.all }}', Theme.objects),
+        ]
+        for source, value in cases:
+            with self.subTest(source=source):
+                self.assertEqual(store_render(source, {'product': value}).strip('|'), '')
+
+    def test_steps_into_shared_objects_render_empty(self):
+        product = SimpleNamespace(owner=self.tenant, title='ACME-TEST', stores=[self.tenant], kind=Tenant,
+                                  themes=Theme.objects, version=unsaved_version(tier='store'))
+        source = ('{{ product.title }}|{{ product.owner }}|{{ product.owner.name }}|{{ product.owner.domains }}|'
+                  '{{ product.stores }}|{{ product.stores.0.name }}|{% for s in product.stores %}[{{ s.name }}]'
+                  '{% endfor %}|{{ product.kind }}|{{ product.themes.count }}|{{ product.version.theme.name }}|'
+                  '{% with o=product.owner %}{{ o.name }}{% endwith %}')
+        self.assertEqual(store_render(source, {'product': product}), 'ACME-TEST' + '|' * 10)
+
+    def test_containers_of_shared_objects_render_empty(self):
+        product = SimpleNamespace(by_key={'a': self.tenant}, pair=(self.tenant,), title='ACME-TEST')
+        self.assertEqual(store_render('{{ product.by_key }}|{{ product.by_key.a.name }}|{{ product.pair }}|'
+                                      '{{ product.title }}', {'product': product}), '|||ACME-TEST')
+
+    def test_root_value_that_is_shared_is_refused(self):
+        # Names bound inside the template ({% for %}, {% with %}) bypass the context filter, so the variable itself
+        # must refuse a shared root.
+        variable = SafeVariable('t.name')
+        self.assertEqual(variable.resolve(Context({'t': self.tenant})), '')
+        self.assertEqual(SafeVariable('t').resolve(Context({'t': self.tenant})), '')
+
+
+class ContextReductionTests(ClearLogOnceMixin, SimpleTestCase):
+    def test_bound_names_work(self):
+        products = [SimpleNamespace(title='ACME-TEST-1'), SimpleNamespace(title='ACME-TEST-2')]
+        source = ('{% for p in products %}{{ p.title }};{% endfor %}'
+                  '{% with t=product.title %}{{ t }}{% endwith %}{% if True and not False %}!{% endif %}')
+        self.assertEqual(store_render(source, {'products': products, 'product': products[0]}),
+                         'ACME-TEST-1;ACME-TEST-2;ACME-TEST-1!')
+
+    def test_root_names_outside_the_allow_list_render_empty(self):
+        context = {'settings': SECRET, 'perms': SECRET, 'sandbox_secret': SECRET, 'product': 'ACME-TEST'}
+        source = ('[{{ settings }}|{{ perms }}|{{ sandbox_secret }}|{% if sandbox_secret %}leak{% endif %}|'
+                  '{{ sandbox_secret|default:"empty" }}|{{ product }}]')
+        self.assertEqual(store_render(source, context), '[||||empty|ACME-TEST]')
+
+    def test_platform_templates_render_the_full_context(self):
+        context = Context({'sandbox_secret': SECRET, 'request': SimpleNamespace(tenant=SimpleNamespace(
+            schema_name='acme_test'))})
+        rendered = Template('{{ sandbox_secret }}|{{ request.tenant.schema_name }}').render(context)
+        self.assertEqual(rendered, SECRET + '|acme_test')
+
+    def test_extends_and_include_see_the_reduced_context(self):
+        engine = Engine(loaders=[('django.template.loaders.locmem.Loader', {
+            'base.html': '<{{ sandbox_secret }}>{% block body %}P{{ product }}{% endblock %}{% include "inc.html" %}',
+            'inc.html': '({{ sandbox_secret }}{{ product }})',
+        })])
+        source = ('{% extends "base.html" %}{% block body %}[{{ product }}|{{ sandbox_secret }}|{{ block.super }}]'
+                  '{% endblock %}')
+        self.assertEqual(store_render(source, {'product': 'ACME-TEST', 'sandbox_secret': SECRET}, engine=engine),
+                         '<>[ACME-TEST||PACME-TEST](ACME-TEST)')
+
+    def test_platform_page_including_a_store_template_keeps_its_own_context(self):
+        engine = Engine()
+        engine.template_loaders = [StoreAwareLocMem(engine, {
+            'page.html': '{{ sandbox_secret }}|{% include "store/part.html" %}|{{ sandbox_secret }}',
+            'store/part.html': '[{{ sandbox_secret }}{{ product }}]',
+        })]
+        context = Context({'sandbox_secret': 'ACME-TEST-PLATFORM', 'product': 'ACME-TEST'})
+        depth = len(context.dicts)
+        self.assertEqual(engine.get_template('page.html').render(context),
+                         'ACME-TEST-PLATFORM|[ACME-TEST]|ACME-TEST-PLATFORM')
+        self.assertEqual(len(context.dicts), depth)
+
+
+class StoreAwareLocMem(LocMemLoader):
+    """Builds templates under store/ as store-tier ones, like ThemeTemplateLoader does for a store theme."""
+
+    def get_template(self, template_name, skip=None):
+        template = super().get_template(template_name, skip)
+        if template_name.startswith('store/'):
+            return StoreTierTemplate(template.source, template.origin, template_name, self.engine)
+        return template
+
+
+STORE_LIBRARY_FIXTURES = {
+    'i18n': ('{% load i18n %}{% translate product.i18n_a %}{% blocktranslate with t=product.i18n_b %}{{ t }}'
+             '{% endblocktranslate %}{% get_language_info for product.i18n_c as info %}'
+             '{{ product.i18n_d|language_name }}'),
+    'l10n': '{% load l10n %}{% localize on %}{{ product.l10n_a|localize }}{% endlocalize %}',
+    'static': '{% load static %}{% static product.static_a %}{% static product.static_b as url %}',
+    'theme_tags': '{% load theme_tags %}{% theme_static product.theme_a %}',
+    'menu_tags': '{% load menu_tags %}{% menu_tree as menu %}{{ menu|menu_rows:product.menu_a }}',
+    'banner_tags': '{% load banner_tags %}{% render_banner product.banner_a %}',
+    'category_tags': ('{% load category_tags %}{% category_tree depth=product.category_a '
+                      'parent=product.category_b as tree %}'),
+    'currency_filters': '{% load currency_filters %}{{ product.currency_a|currency:product.currency_b }}',
+    'image_tags': ('{% load image_tags %}{% oscar_thumbnail product.image_a product.image_b crop=product.image_c '
+                   'as thumb %}{% image "acme-test.jpg" width=product.image_d %}'),
+    'product_tags': '{% load product_tags %}{% render_product product.product_a %}',
+    'purchase_info_tags': ('{% load purchase_info_tags %}{% purchase_info_for_product request product.purchase_a '
+                           'as session %}'),
+    'basket_tags': '{% load basket_tags %}{% basket_form request product.basket_a as form %}',
+    'display_tags': ('{% load display_tags %}{% get_parameters product.display_a %}{% iffeature "reviews" %}'
+                     '{{ product.display_b }}{% endiffeature %}'),
+    'string_filters': '{% load string_filters %}{{ product.string_a|split:product.string_b }}',
+}
+
+BUILTIN_FIXTURE = (
+    '{% if product.if_a and not product.if_b %}{{ product.if_c }}{% elif product.if_d %}{% endif %}'
+    '{% for x in product.for_a %}{{ x|default:product.filter_a }}{% empty %}{{ product.for_b }}{% endfor %}'
+    '{% with w=product.with_a %}{{ w }}{% endwith %}'
+    '{% include "acme_test/missing.html" with i=product.include_a %}'
+    '{% cycle product.cycle_a product.cycle_b as c silent %}'
+    '{% url "acme-test" product.url_a k=product.url_b as u %}'
+    '{% firstof product.firstof_a "z" %}'
+    '{% widthratio product.width_a product.width_b 100 %}'
+    '{% ifchanged product.ifchanged_a %}{% endifchanged %}'
+    '{% regroup product.regroup_a by key as groups %}'
+    '{% filter lower %}{{ product.filterblock_a }}{% endfilter %}'
+)
+
+
+def compiled_variables(source):
+    template = StoreTierTemplate(source, engine=django_engine())
+    return [v for v in iter_variables(template.nodelist) if v.lookups is not None]
+
+
+class IterVariablesTests(SimpleTestCase):
+    def assert_all_found_and_safe(self, source, also=()):
+        variables = compiled_variables(source)
+        found = {v.var for v in variables}
+        expected = set(re.findall(r'\bproduct\.\w+', source)) | set(also)
+        self.assertEqual(expected - found, set(), 'variables missed by iter_variables')
+        self.assertTrue(all(isinstance(v, SafeVariable) for v in variables))
+
+    def test_builtin_tags_and_filter_arguments(self):
+        self.assert_all_found_and_safe(BUILTIN_FIXTURE, also={'groups.key'})
+
+    def test_every_store_tag_library_has_a_fixture(self):
+        self.assertEqual(set(STORE_LIBRARY_FIXTURES), set(settings.THEME_STORE_ALLOWED_TAG_LIBRARIES))
+
+    def test_tags_from_every_store_library(self):
+        for library in sorted(settings.THEME_STORE_ALLOWED_TAG_LIBRARIES):
+            with self.subTest(library=library):
+                self.assert_all_found_and_safe(STORE_LIBRARY_FIXTURES[library])
+
+
+class LoggingTests(ClearLogOnceMixin, SimpleTestCase):
+    def test_refusal_logged_once_per_template_and_variable(self):
+        source = '{{ request.tenant }}{{ request.session }}'
+        context = {'request': SimpleNamespace(tenant='x', session='y')}
+        with self.assertLogs('primzel.themes', 'WARNING') as logs:
+            for _ in range(3):
+                store_render(source, context)
+        self.assertEqual(len(logs.records), 2)
+        self.assertNotIn('x', ' '.join(r.getMessage() for r in logs.records).replace('request', ''))
+
+
+class SettingsTests(SimpleTestCase):
+    def test_shared_only_labels_cover_every_shared_only_app(self):
+        def module_name(entry):
+            try:
+                target = import_string(entry)
+            except ImportError:
+                return entry
+            return target.name if isinstance(target, type) else entry
+
+        tenant_names = {module_name(entry) for entry in settings.TENANT_APPS}
+        shared_only = {module_name(entry) for entry in settings.SHARED_APPS} - tenant_names
+        labels = {config.label for config in apps.get_app_configs() if config.name in shared_only}
+        self.assertEqual(len(labels), len(shared_only))
+        self.assertEqual(labels - settings.THEME_SHARED_ONLY_APP_LABELS, set())
+
+    def test_store_libraries_are_a_subset_of_theme_libraries(self):
+        self.assertLessEqual(settings.THEME_STORE_ALLOWED_TAG_LIBRARIES, settings.THEME_ALLOWED_TAG_LIBRARIES)
+
+    def test_theme_loader_is_never_cached(self):
+        loaders = settings.TEMPLATES[0]['OPTIONS']['loaders']
+        self.assertEqual(loaders[0], 'apps.themes.loader.ThemeTemplateLoader')
+        self.assertFalse(any(isinstance(entry, (tuple, list)) for entry in loaders))
+
+
+class LoaderTierTests(ClearLogOnceMixin, TenantTestCase):
+    """A store-tier install needs the store signing key (Task 5), so the active theme and its cached folder are
+    patched here: an unsaved store-tier ThemeVersion and a temporary templates folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = Path(tempfile.mkdtemp(prefix='acme-test-guard-'))
+        (self.folder / 'templates/acme_test').mkdir(parents=True)
+        (self.folder / 'templates/acme_test/guard.html').write_text(
+            '[{{ sandbox_secret }}|{{ request.tenant.schema_name }}|{{ product }}]')
+        cache = SimpleNamespace(ensure=lambda version: self.folder)
+        self.cache_patch = mock.patch('apps.themes.loader.get_cache', return_value=cache)
+        self.cache_patch.start()
+        self.addCleanup(self.cache_patch.stop)
+
+    def activate(self, tier):
+        patcher = mock.patch('apps.themes.loader.active_theme', return_value=unsaved_version(tier=tier))
+        active = patcher.start()
+        self.addCleanup(patcher.stop)
+        return active
+
+    def context(self):
+        return {'sandbox_secret': SECRET, 'request': SimpleNamespace(tenant=self.tenant), 'product': 'ACME-TEST'}
+
+    def test_store_theme_templates_are_guarded(self):
+        active = self.activate('store')
+        template = get_template('acme_test/guard.html')
+        self.assertIsInstance(template.template, StoreTierTemplate)
+        self.assertEqual(active.call_count, 1)
+        self.assertEqual(render_to_string('acme_test/guard.html', self.context()), '[||ACME-TEST]')
+
+    def test_platform_templates_stay_plain_under_a_store_theme(self):
+        self.activate('store')
+        template = get_template('registration/logged_out.html')
+        self.assertIs(type(template.template), Template)
+
+    def test_platform_and_partner_themes_are_unaffected(self):
+        for tier in ('platform', 'partner'):
+            with self.subTest(tier=tier):
+                self.activate(tier)
+                self.assertIs(type(get_template('acme_test/guard.html').template), Template)
+                self.assertEqual(render_to_string('acme_test/guard.html', self.context()),
+                                 f'[{SECRET}|{self.tenant.schema_name}|ACME-TEST]')
+
+    def test_unknown_tier_fails_closed(self):
+        self.activate('acme-test-unknown')
+        self.assertIsInstance(get_template('acme_test/guard.html').template, StoreTierTemplate)

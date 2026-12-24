@@ -36,3 +36,28 @@ THEME_MAX_UNPACKED_BYTES = int(os.getenv('THEME_MAX_UNPACKED_BYTES', str(100 * 1
 
 # Tests run against a temporary theme store holding the real themes, signed with a key made for that run only.
 TEST_RUNNER = 'apps.themes.testing.ThemeAwareTestRunner'
+
+# --- store-tier themes (docs/superpowers/specs/2026-12-24-store-uploaded-themes-design.md) -------------------------
+
+# Template tag libraries a store-tier theme may {% load %}: a subset of THEME_ALLOWED_TAG_LIBRARIES. Store templates
+# are compiled with only these libraries available (apps.themes.safe_template), whatever the upload lint says.
+THEME_STORE_ALLOWED_TAG_LIBRARIES = frozenset({
+    'i18n', 'l10n', 'static', 'theme_tags', 'menu_tags', 'banner_tags', 'category_tags', 'currency_filters',
+    'image_tags', 'product_tags', 'purchase_info_tags', 'basket_tags', 'display_tags', 'string_filters',
+})
+
+# Apps whose models live only in the public schema. A store-tier template may never step into or out of their model
+# instances, classes, querysets or managers. A test asserts this covers every app in SHARED_APPS that is not also in
+# TENANT_APPS (apps without models are listed too, so a model added to one later is covered).
+THEME_SHARED_ONLY_APP_LABELS = frozenset({
+    'multitenancy', 'themes', 'subscriptions', 'sites', 'django_tenants', 'payment_gateways',
+    'widget_tweaks', 'haystack', 'treebeard', 'django_tables2', 'storages',
+})
+
+# The only context root names a store-tier template (and the platform templates it extends or includes) can see.
+# Names the template binds itself ({% for %}, {% with %}, `as`) work as usual. Tuned against every storefront page.
+THEME_STORE_CONTEXT_ROOTS = frozenset({
+    'True', 'False', 'None', 'product', 'products', 'category', 'page_obj', 'paginator', 'basket', 'order',
+    'store_settings', 'menus', 'banners', 'messages', 'csrf_token', 'LANGUAGE_CODE', 'request', 'user', 'form',
+    'view', 'block', 'theme_preview',
+})
