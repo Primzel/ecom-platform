@@ -1,0 +1,58 @@
+name: Django tests
+on:
+  pull_request:
+    branches: [ "master" ]
+  push:
+    branches: [ "master" ]
+
+# Runs the Django test suites for store themes and the apps they touch against Postgres. No Celery broker (the upload
+# pipeline runs inline in tests), no clamd (a fake scanner; the EICAR integration test skips itself when no clamd is
+# reachable), and signing keys are made per run by the theme-aware test runner. Nothing here uses real data or secrets.
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: primzel_store
+          POSTGRES_PASSWORD: primzel_store
+          POSTGRES_DB: primzel_store
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U primzel_store"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout the latest code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Set up Python
+        # The same interpreter as the app image (Dockerfile: FROM python, currently 3.15). 3.15.x is a stable entry
+        # in actions/python-versions with Ubuntu 24.04 x64 builds.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements
+      - name: Generate throwaway payment encryption key
+        # Per-run key; never printed, never committed.
+        run: |
+          key="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          echo "::add-mask::${key}"
+          echo "PAYMENT_SECRET_KEYS=${key}" >> "$GITHUB_ENV"
+      - name: Database system checks
+        # The deploy gate (deploy.sh run_release_checks): database-tagged checks such as themes.W003 fail on warnings.
+        run: |
+          POSTGRES_HOST=localhost python manage.py migrate_schemas
+          POSTGRES_HOST=localhost python manage.py check --database default --tag database --fail-level WARNING
+      - name: Run tests
+        run: >-
+          POSTGRES_HOST=localhost python manage.py test
+          apps.themes apps.dashboard.store_themes apps.dashboard.integrations apps.subscriptions
+          --noinput
