@@ -24,6 +24,7 @@ services:
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
       PRIMZEL_DEBUG: 'True'
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
       # Same port inside the network and on the host, so URLs the app generates for the
       # browser (via an /etc/hosts entry for com.localstack.s3) reach this LocalStack.
       AWS_S3_ENDPOINT_URL: http://com.localstack.s3:${LOCALSTACK_PORT:-4566}/
@@ -35,6 +36,7 @@ services:
       - redis
       - postgres
       - stripe-cli
+      - clamd
     networks:
       primzel-docker-network:
         aliases:
@@ -107,7 +109,22 @@ services:
       primzel-docker-network:
         aliases:
           - com.stripe.cli
+  clamd:
+    # Malware scanner for uploaded store themes (apps.themes.scan). Reached only over the internal network:
+    # no published ports. Production deploys pin this image by digest (documented in the Task 15 runbook).
+    image: clamav/clamav:1.4
+    container_name: com.primzel.clamd
+    hostname: clamd
+    restart: unless-stopped
+    volumes:
+      # freshclam signature database, kept across container recreation
+      - clamav-db:/var/lib/clamav
+    networks:
+      primzel-docker-network:
+        aliases:
+          - clamd
 volumes:
+  clamav-db:
   postgres-data:
   localstack-data:
 networks:

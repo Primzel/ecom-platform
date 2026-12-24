@@ -39,3 +39,7 @@ class PinConflict(ThemeError):
 
 class NotAllowed(ThemeError):
     """The version is not approved, or the theme is not allowed for this tenant."""
+
+
+class ScannerUnavailable(ThemeError):
+    """The malware scanner could not give a verdict (unreachable, timed out, misconfigured or an unreadable reply)."""

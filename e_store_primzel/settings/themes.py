@@ -84,3 +84,8 @@ THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES = 5 * 1024 * 1024
 # material here or in the repository. Both empty means store uploads cannot be signed (apps.themes.store_signing).
 THEME_STORE_SIGNING_KEY_ID = os.getenv('THEME_STORE_SIGNING_KEY_ID', '')
 THEME_STORE_SIGNING_KEY_FILE = os.getenv('THEME_STORE_SIGNING_KEY_FILE', '')
+
+# The malware scanner: a self-hosted clamd, reached as tcp://host:port or unix:///path. Uploads are never signed
+# unless this scanner says clean; if it cannot answer, the upload fails (apps.themes.scan).
+THEME_CLAMD_ADDRESS = os.getenv('THEME_CLAMD_ADDRESS', 'tcp://clamd:3310')
+THEME_CLAMD_TIMEOUT = int(os.getenv('THEME_CLAMD_TIMEOUT', '30'))

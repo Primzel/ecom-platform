@@ -37,6 +37,7 @@ services:
       POSTGRES_DB: primzel_store
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
       PRIMZEL_DEBUG: 'True'
       AWS_S3_ENDPOINT_URL: http://com.localstack.s3:4566/
     links:
@@ -77,6 +78,7 @@ services:
       POSTGRES_DB: primzel_store
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
     networks:
       - primzel-docker-network
   celery_beat:
@@ -99,6 +101,7 @@ services:
       POSTGRES_DB: primzel_store
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
     networks:
       - primzel-docker-network
   redis:
@@ -199,6 +202,22 @@ services:
       primzel-docker-network:
         aliases:
           - com.primzel.apm
+  clamd:
+    # Malware scanner for uploaded store themes (apps.themes.scan). Reached only over the internal network:
+    # no published ports. Production deploys pin this image by digest (documented in the Task 15 runbook).
+    image: clamav/clamav:1.4
+    container_name: com.primzel.clamd
+    hostname: clamd
+    restart: unless-stopped
+    volumes:
+      # freshclam signature database, kept across container recreation
+      - clamav-db:/var/lib/clamav
+    networks:
+      primzel-docker-network:
+        aliases:
+          - clamd
+volumes:
+  clamav-db:
 networks:
   primzel-docker-network:
     driver: bridge
