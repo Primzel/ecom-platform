@@ -119,3 +119,199 @@ python3 manage.py theme migrate-legacy     # one-off at cutover: pin stores stil
 4. Add the nginx `location /theme-assets/` (see `nginx/conf.d/default.conf`) or set up the CDN.
 
 To roll back, redeploy the previous image: it still contains the themes, and `template_dir_name` is unchanged.
+
+## Store themes
+
+Stores on a tier with the `themes.custom_themes` feature can upload their own themes. Every upload is linted, scanned
+for malware, signed by the platform with the store-tier key, previewed by the store and approved by a platform
+reviewer before it can go live. Design: `docs/superpowers/specs/2026-12-24-store-uploaded-themes-design.md`.
+
+### Permissions
+
+Store side (Dashboard → Settings → Storefront theme → **My themes**). Each action is checked in the view and again in
+`apps.themes.store_services`:
+
+| Permission | Allows |
+|---|---|
+| `store_themes.upload_store_theme` | Upload a version, preview it (with its JS, for the uploader only), submit it for review |
+| `store_themes.publish_store_theme` | Make an approved version live, roll back to the previous pin |
+
+Either permission can read the store's own themes and upload jobs. The tier must also have `themes.custom_themes`;
+the limits `custom_themes_max`, `custom_theme_versions_kept`, `custom_theme_max_bytes` and
+`custom_theme_uploads_per_hour` apply. All of them default to off or 0.
+
+Platform side (Django admin, public schema, platform admin host only): active superusers or staff with
+`themes.review_store_theme` see the review queue and can approve, reject (a note is required) or revoke. A store's own
+superuser can never act on the platform registry.
+
+### Tier keys
+
+| Tier | Signed by | May sign |
+|---|---|---|
+| `platform` | Platform key, in CI | Platform themes |
+| `partner` | A partner's key | That partner's themes |
+| `store` | The platform's **store key**, server-side in the `themes_uploads` worker | Store uploads only |
+
+The store key is the only key trusted with tier `store`, and it can't sign platform or partner packages. Signature
+checks are always on. Create it once per environment:
+
+```bash
+python3 manage.py theme keygen --key-id acme-test-key-store-2027 --tier store --out /secure/store.pem
+```
+
+Put the private PEM in the secrets store (`primzel/<env>/theme-store-signing-key`), never in git or a parameter file,
+and delete the local copy. Add the printed JSON line to `THEME_TRUSTED_KEYS` (`primzel/<env>/theme-trusted-keys`) next
+to the platform key, and set `THEME_STORE_SIGNING_KEY_ID` to the key id.
+
+### Upload rules
+
+Packages are zip files with a `theme.json` declaring `"tier": "store"`. The platform overwrites `name` (it becomes
+`s<store id>-<slug>`) and `tier`. The usual package rules apply (paths, file types, sizes, zip bombs, SVG script,
+`THEME_MAX_FILES`, `THEME_MAX_UNPACKED_BYTES`), plus a version that is newer than the theme's last one. The upload size
+is the smaller of the plan's `custom_theme_max_bytes` and `THEME_CLAMD_STREAM_MAX_BYTES`.
+
+Store templates are linted with `apps/themes/store_validate.py`. Errors show the file, line and rule:
+
+| Rule | Refuses |
+|---|---|
+| `manifest-tier` | A `theme.json` without `"tier": "store"` |
+| `package-too-large` | Templates totalling more than `THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES` (5 MiB) |
+| `file-too-large` | A template over `THEME_STORE_MAX_TEMPLATE_BYTES` (512 KiB) |
+| `line-too-long` | Lines over 8192 characters |
+| `encoding` | Templates that are not UTF-8 |
+| `syntax` | Templates that don't compile with the store tag libraries |
+| `variable` | Variable lookups the render guard would refuse (`_private`, `objects`, `tenant`, `session`, `META`, `password`, …) |
+| `tag-library` | `{% load %}` of a library outside `THEME_STORE_ALLOWED_TAG_LIBRARIES` |
+| `forbidden-tag` | `{% debug %}`, `{% ssi %}`, `{% templatetag %}`, `{% querystring %}` |
+| `forbidden-filter` | `pprint`, `stringformat`, and `dictsort`/`dictsortreversed` by a dotted key |
+| `include-target` | `{% include %}` / `{% extends %}` of anything except the theme's own templates and `THEME_STORE_PUBLIC_TEMPLATES` (never `admin/`, `dashboard/`, `oscar/dashboard/`) |
+| `platform-template` | A template matching `THEME_STORE_PLATFORM_TEMPLATES` (payment pages) |
+| `script-block` | Overriding a block in `THEME_STORE_SCRIPT_BLOCKS` (rendered inside a platform `<script>`) |
+| `inline-script` | `<script>` with a body, `on*=` handlers, `javascript:`/`vbscript:` URLs, `srcdoc`, the CSP nonce tag |
+| `external-source` | `<script src>` outside the theme's and the platform's static files |
+| `js-pattern` | `eval(`, `new Function(`, `Function(`, `document.cookie`, `importScripts(` in static `.js` files |
+| `unsafe-output` | `\|safe` in attributes or `<title>`, `\|safeseq`, `{% autoescape off %}` |
+| `dynamic-markup` | Tag or attribute names built from template output, `{% filter %}`, template output in `<script>`, URL attributes not starting with `{% url %}`, `{% static %}` or a trusted URL |
+| `literal-markup` | String literals containing `<`, `>` or script schemes (`javascript:`, `vbscript:`, `srcdoc=`) |
+| `forbidden-markup` | HTML comments, `<!DOCTYPE>` anywhere but the start, CDATA, processing instructions, `<noscript>`, `<textarea>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<template>`, … |
+| `forbidden-element` | `<base>`, `<meta http-equiv>` |
+| `form-action` | Form `action=` that is not relative (`/`, `?`, `#`, `{% url %}` or empty) |
+| `unclosed-tag` | A `{%`, `{{` or `{#` not closed on the same line |
+
+The pipeline adds `version-not-newer`, `name-taken`, `malware` (ClamAV found something, or a scan limit was hit),
+`quarantine-tenant`, `too-many-errors` and `internal-error`.
+
+### Review flow
+
+1. **Upload.** The request checks size, zip magic and rate, streams the file to `THEME_QUARANTINE`
+   (`<tenant id>/<uuid>.zip`, never served), creates a job and returns `202`.
+2. **Process** (`themes.process_store_upload`, queue `themes_uploads`): validate, lint, scan the zip and every entry
+   with clamd, sign with the store key, publish to `THEME_STORE`, record the review report. An unreachable scanner is
+   retried with backoff for up to an hour, then the job fails. It is never treated as clean. The quarantine file is
+   deleted on success; failed uploads are removed by the daily cleanup after 24 hours.
+3. **Preview.** The version is *Ready to preview*. Uploaders preview with its JS; other staff without.
+4. **Submit** → *In review*. Reviewers see the store's schema name, version, lint summary, scan result and the diff
+   against the last approved version, and preview it on the ACME-TEST sandbox store (`THEME_REVIEW_SANDBOX_SCHEMA`)
+   through a 15-minute signed link. No real store data reaches a reviewer.
+5. **Approve** (the version becomes allowed for that store only) or **Reject** with a note.
+6. **Make live** (`publish_store_theme`). **Roll back** moves the pin back. Versions are archived, never deleted.
+
+Every step writes a `themes_audit` line to `primzel.audit`, with names, versions, schema and user id, and never file
+contents or upload filenames.
+
+### CSP on store-tier pages
+
+- The policy is **always enforcing** on a store-tier page, whatever `INTEGRATIONS_CSP_MODE` says.
+- **Shoppers:** `script-src 'self'`, the nonce and approved integrations, with no `unsafe-eval`. `connect-src` is
+  `'self'` plus approved integrations. `form-action 'self'`.
+- **Staff** (any session that can reach the dashboard: staff, superuser, partner dashboard access): `script-src` drops
+  `'self'` for `STATIC_URL`, the nonce and the base sources, so store theme JS never runs as staff. Styles, images and
+  fonts still load. The one exception is the uploader previewing their own version, outside payment pages: that
+  version's asset prefix only. To see the live store as shoppers do, use a private window.
+- **Payment pages** (`PAYMENT` zone): store theme scripts are never allowed, for anyone, and the templates in
+  `THEME_STORE_PLATFORM_TEMPLATES` always come from the platform, whatever the store theme ships (PCI DSS 6.4.3).
+
+### What a store template can reach
+
+A store template renders with only the context names in `THEME_STORE_CONTEXT_ROOTS` (catalogue objects, basket,
+the shopper's own order and addresses, store settings, menus, messages, `request`, `user`, `form`, …). Other names
+render empty. Every lookup refuses names starting with `_`, `objects`, `tenant`, `schema_name`, `session`, `META`,
+`COOKIES`, `password`, `site`, `domain_url`, `domains`, methods marked `alters_data`, and any step into or out of a
+model, queryset or manager of a public-schema app (`THEME_SHARED_ONLY_APP_LABELS`). Rows owned by a shopper
+(addresses, wishlists, orders) render only for that shopper. Platform template tags receive real objects. The guard
+adds no database queries.
+
+### Known limitations
+
+- Most `eggs` pages don't compile at store tier: they load tag libraries outside `THEME_STORE_ALLOWED_TAG_LIBRARIES`.
+  Start a store theme from the public templates, not by copying `eggs`.
+- The wishlist button can't be used: `wishlist_tags` isn't a store library.
+- `upsell_messages` isn't a context root and must stay out: it reaches offers, then vouchers, then voucher codes.
+- `subscriptions/powered_by.html` can't be included: it isn't a public template.
+- `reviewer_name` renders on approved product reviews, as on Oscar's own product page.
+
+### Store theme settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `THEME_STORE_SIGNING_KEY_ID` | empty | Key id of the store key; must be in `THEME_TRUSTED_KEYS` with tier `store` |
+| `THEME_STORE_SIGNING_KEY_FILE` | empty | Path to the store key's private PEM, mounted from the secrets store. Both empty: uploads can't be signed |
+| `THEME_QUARANTINE` | `file://<repo>/.theme-quarantine` | Where uploads wait. `file://` or `s3://`; must not overlap `THEME_STORE`, the cache or served paths (check `themes.E002`). `s3://` wherever web and the worker don't share a disk |
+| `THEME_CLAMD_ADDRESS` | `tcp://clamd:3310` | Self-hosted clamd, `tcp://host:port` or `unix:///path` |
+| `THEME_CLAMD_TIMEOUT` | `30` | Socket timeout in seconds. clamd's `MaxScanTime` (25 s) stays below it |
+| `THEME_CLAMD_STREAM_MAX_BYTES` | 25 MiB | Largest buffer sent to clamd, and the upload size ceiling. Keep below clamd's `StreamMaxLength` (32M) and nginx's limit |
+| `THEME_REVIEW_SANDBOX_SCHEMA` | `acme_test_sandbox` | Dedicated ACME-TEST store for reviews. Never public (check `themes.W004`), never a real store |
+| `THEME_STORE_ALLOWED_TAG_LIBRARIES` | in settings | Libraries a store template may load (subset of `THEME_ALLOWED_TAG_LIBRARIES`) |
+| `THEME_STORE_CONTEXT_ROOTS` | in settings | Context names a store template can see |
+| `THEME_STORE_PUBLIC_TEMPLATES` | `base.html`, `layout.html`, `oscar/layout.html`, `oscar/partials/*.html` | Platform templates a store template may extend or include |
+| `THEME_STORE_SCRIPT_BLOCKS` | `onbodyload`, `extratracking` | Blocks rendered inside platform `<script>` elements; store themes can't override them |
+| `THEME_STORE_PLATFORM_TEMPLATES` | checkout payment templates | Always rendered from the platform on store-tier stores |
+| `THEME_COMPILED_TEMPLATE_CACHE_SIZE` | `512` | Compiled store templates kept per process (LRU, keyed by content digest); 0 keeps none |
+
+### Deploying store themes
+
+**Infrastructure** (`cloudformation/`, `deploy.sh`):
+
+- `ThemesWorkerTaskDefinition` / `ThemesWorkerService`: a Celery worker on `-Q themes_uploads` (concurrency 2,
+  prefetch 1) with a **clamd sidecar**. The worker reaches clamd on `127.0.0.1:3310` inside the task; clamd listens on
+  loopback only and the security group has no ingress for 3310. Only this task gets the store signing key. Logs go to
+  `/primzel/<env>/celery-worker-themes` and `/primzel/<env>/clamd`. Beat (already deployed) schedules the daily
+  quarantine cleanup and entitlement enforcement on the same queue.
+- `deploy.sh` reads these from the environment (nothing identifying is committed): `THEME_STORE_URL`,
+  `THEME_QUARANTINE_URL` (both `s3://`, in buckets named `primzel-<env>-*` so the task role can reach them),
+  `THEME_TRUSTED_KEYS_ARN`, `THEME_STORE_SIGNING_KEY_ARN` (Secrets Manager, under `primzel/<env>/`),
+  `THEME_STORE_SIGNING_KEY_ID`, `CLAMD_IMAGE_URI`, and optionally `THEME_ASSET_TARGET` / `THEME_ASSET_URL`.
+  A bucket or CDN asset target for government or defence stores needs data-residency sign-off first.
+- **Deploy gate:** after migrations, `deploy.sh` runs
+  `manage.py check --database default --tag database --fail-level WARNING` as a one-off task. Any warning (for example
+  `themes.W003`, platform themes using reserved store names) stops the deploy before services update.
+
+**The clamd image.** Pin it by digest and verify it before the first deploy:
+
+```bash
+docker pull clamav/clamav:1.4
+docker image inspect clamav/clamav:1.4 --format '{{index .RepoDigests 0}}'      # clamav/clamav@sha256:<digest>
+docker build -f clamav/Dockerfile --build-arg CLAMAV_IMAGE=clamav/clamav@sha256:<digest> -t <ecr-repo>:clamd-1.4 clamav/
+docker run --rm <ecr-repo>:clamd-1.4                                             # expect "socket found, clamd started"
+docker push <ecr-repo>:clamd-1.4                                                 # then use <ecr-repo>@sha256:<pushed digest>
+```
+
+Before trusting it, check provenance: the image is the official `clamav/clamav` repository on Docker Hub, the digest
+matches the one published for the tag, and the entrypoint keeps the mounted `/etc/clamav/clamd.conf` (it starts clamd,
+waits for `LocalSocket`, then drops to `User clamav`). Update the digest on each ClamAV release. freshclam downloads
+signatures over the NAT gateway (outbound only; no upload content leaves the task). For an air-gapped or residency-
+restricted environment, point freshclam at a private mirror instead.
+
+**nginx.** Where nginx fronts the app, `location /dashboard/theme/my/` needs `client_max_body_size 27m`
+(25 MiB scanner limit + 1 MiB multipart overhead + margin; see `nginx/conf.d/default.conf`). The ALB in the AWS
+deployment has no body limit; the view enforces the size itself.
+
+### Rollout
+
+1. Deploy the migrations. They only add, so the previous image keeps working.
+2. Deploy clamd and the `themes_uploads` worker. Create the store key (`theme keygen --tier store`), put the private PEM
+   in the secrets store, and add its public key to `THEME_TRUSTED_KEYS` with tier `store`.
+3. Ship with `themes.custom_themes` enabled on **no** tier. Turn it on for the ACME-TEST sandbox store first, then for
+   chosen tiers.
+4. **Rollback:** turn `themes.custom_themes` off for every tier. Pins move as on a downgrade. Store-tier rows, packages
+   and jobs stay, unused. Redeploying the previous image also works, because the migrations only add.
