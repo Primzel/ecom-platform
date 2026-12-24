@@ -10,10 +10,18 @@ import hashlib
 TEXT_EXTENSIONS = ('.html', '.txt', '.css', '.js', '.scss', '.less', '.map')
 MAX_FILE_LINES = 2000
 MAX_TOTAL_LINES = 20000
+MAX_DIFF_INPUT_LINES = 5000  # difflib is quadratic: past this (or MAX_DIFF_INPUT_BYTES) a file is not diffed
+MAX_DIFF_INPUT_BYTES = 512 * 1024
+MAX_LINE_CHARS = 1000
+LINE_SUFFIX = '\u2026[truncated]'
 
 
 def is_text(path):
     return path.lower().endswith(TEXT_EXTENSIONS)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest() if data is not None else 'none'
 
 
 def decode(data):
@@ -35,14 +43,25 @@ def build_report(new_files, previous_files, lint, scan):
             binaries.append({'path': path, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
                              'status': status[path]})
             continue
-        old = decode(previous_files[path]).splitlines() if path in previous_files else []
-        new = decode(new_files[path]).splitlines() if path in new_files else []
+        old_bytes, new_bytes = previous_files.get(path), new_files.get(path)
+        old, new = decode(old_bytes or b'').splitlines(), decode(new_bytes or b'').splitlines()
+        hashes = f'old sha256 {sha(old_bytes)}, new sha256 {sha(new_bytes)}'
         lines = []
-        for line in difflib.unified_diff(old, new, fromfile=f'a/{path}', tofile=f'b/{path}', lineterm=''):
-            if len(lines) >= MAX_FILE_LINES or total + len(lines) >= MAX_TOTAL_LINES:
-                truncated = True
-                break
-            lines.append(line)
+        if max(len(old), len(new)) > MAX_DIFF_INPUT_LINES or max(len(old_bytes or b''), len(new_bytes or b'')) \
+                > MAX_DIFF_INPUT_BYTES:
+            lines.append(f'[diff skipped: file too large \u2014 {hashes}]')
+            truncated = True
+        else:
+            for line in difflib.unified_diff(old, new, fromfile=f'a/{path}', tofile=f'b/{path}', lineterm=''):
+                if len(lines) >= MAX_FILE_LINES or total + len(lines) >= MAX_TOTAL_LINES:
+                    truncated = True
+                    break
+                if len(line) > MAX_LINE_CHARS:
+                    line = line[:MAX_LINE_CHARS] + LINE_SUFFIX
+                    truncated = True
+                lines.append(line)
+            if not lines and status[path] == 'changed':
+                lines.append(f'[bytes differ but text is identical after decoding \u2014 {hashes}]')
         total += len(lines)
         diffs[path] = lines
 

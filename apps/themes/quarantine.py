@@ -7,6 +7,7 @@ traverse. Messages never include keys, filenames or contents.
 """
 import os
 import re
+import stat
 import tempfile
 import time
 import uuid
@@ -73,7 +74,14 @@ class FileSystemQuarantine:
         key = new_key(tenant_id)
         self._prepare_root()
         folder = self.root / str(tenant_id)
-        folder.mkdir(mode=0o700, exist_ok=True)
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode) or folder.resolve().parent != self.root.resolve():
+                raise PackageInvalid('The quarantine folder is not a plain directory.')
+            os.chmod(folder, 0o700)
+        except OSError as error:
+            raise ThemeUnavailable('Could not prepare the quarantine.') from error
         fd, temp = tempfile.mkstemp(prefix='.tmp-', dir=folder)
         try:
             with os.fdopen(fd, 'wb') as out:
@@ -102,18 +110,35 @@ class FileSystemQuarantine:
         except FileNotFoundError:
             pass
 
+    @staticmethod
+    def _older(path, cutoff):
+        try:
+            return path.is_file() and not path.is_symlink() and path.stat().st_mtime <= cutoff
+        except FileNotFoundError:  # deleted by another worker meanwhile
+            return False
+
+    def stale_temp_files(self, hours):
+        """Orphaned `.tmp-*` upload files (a crashed worker) older than `hours`, as `<tenant>/<name>`, for cleanup."""
+        cutoff = time.time() - hours * 3600
+        found = []
+        if not self.root.is_dir():
+            return found
+        for folder in self.root.iterdir():
+            if folder.is_dir() and not folder.is_symlink() and folder.name.isdigit():
+                found += [f'{folder.name}/{p.name}' for p in folder.glob('.tmp-*') if self._older(p, cutoff)]
+        return sorted(found)
+
     def older_than(self, hours):
         cutoff = time.time() - hours * 3600
         found = []
         if not self.root.is_dir():
             return found
         for folder in self.root.iterdir():
-            if not folder.is_dir() or not folder.name.isdigit():
+            if not folder.is_dir() or folder.is_symlink() or not folder.name.isdigit():
                 continue
             for path in folder.iterdir():
                 key = f'{folder.name}/{path.name}'
-                if KEY_RE.fullmatch(key) and path.is_file() and not path.is_symlink() \
-                        and path.stat().st_mtime <= cutoff:
+                if KEY_RE.fullmatch(key) and self._older(path, cutoff):
                     found.append(key)
         return sorted(found)
 
@@ -149,7 +174,11 @@ class S3Quarantine:
     def get(self, key):
         from botocore.exceptions import BotoCoreError, ClientError
         try:
-            return self.client.get_object(Bucket=self.bucket, Key=self._key(key))['Body'].read()
+            response = self.client.get_object(Bucket=self.bucket, Key=self._key(key))
+            if response.get('ContentLength', 0) > settings.THEME_MAX_UNPACKED_BYTES:
+                response['Body'].close()
+                raise PackageInvalid('The package is too large to read.')
+            return response['Body'].read()
         except ClientError as error:
             if error.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
                 raise PackageInvalid('The package is no longer in quarantine.') from None

@@ -92,6 +92,47 @@ class FileSystemQuarantineTests(QuarantineContract, SimpleTestCase):
             self.q.get(key)
 
 
+class FileSystemHardeningTests(SimpleTestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='acme-test-quarantine-')) / 'q'
+        self.q = FileSystemQuarantine(self.root)
+
+    def test_symlinked_tenant_dir_refused(self):
+        outside = Path(tempfile.mkdtemp(prefix='acme-test-outside-'))
+        self.root.mkdir(mode=0o700, parents=True)
+        os.symlink(outside, self.root / '7')
+        with self.assertRaises(PackageInvalid):
+            self.q.put(7, io.BytesIO(b'a'), 10)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_tenant_dir_mode_fixed(self):
+        (self.root / '7').mkdir(mode=0o755, parents=True)
+        self.q.put(7, io.BytesIO(b'a'), 10)
+        self.assertEqual(os.stat(self.root / '7').st_mode & 0o777, 0o700)
+
+    def test_stale_temp_files_separate_from_older_than(self):
+        self.q.put(7, io.BytesIO(b'a'), 10)
+        orphan = self.root / '7' / '.tmp-orphan'
+        orphan.write_bytes(b'x')
+        self.assertEqual(self.q.stale_temp_files(1), [])
+        os.utime(orphan, (0, 0))
+        self.assertEqual(self.q.stale_temp_files(1), ['7/.tmp-orphan'])
+        os.utime(self.root / '7' / '.tmp-orphan', (0, 0))
+        self.assertEqual(self.q.older_than(1), [])
+
+    def test_older_than_tolerates_vanishing_file(self):
+        key = self.q.put(7, io.BytesIO(b'a'), 10)
+        real = Path.stat
+
+        def flaky(path, *args, **kwargs):
+            if path.name == key.split('/')[1]:
+                raise FileNotFoundError
+            return real(path, *args, **kwargs)
+        from unittest import mock
+        with mock.patch.object(Path, 'stat', flaky):
+            self.assertEqual(self.q.older_than(0), [])
+
+
 class S3QuarantineTests(QuarantineContract, SimpleTestCase):
     @classmethod
     def setUpClass(cls):
@@ -110,6 +151,12 @@ class S3QuarantineTests(QuarantineContract, SimpleTestCase):
 
     def leftovers(self):
         return self.q.older_than(0)
+
+    def test_oversized_object_refused_on_get(self):
+        key = self.q.put(7, io.BytesIO(b'x' * 100), 1000)
+        with override_settings(THEME_MAX_UNPACKED_BYTES=10):
+            with self.assertRaises(PackageInvalid):
+                self.q.get(key)
 
 
 class TenantOfTests(SimpleTestCase):
@@ -159,6 +206,17 @@ class QuarantineCheckTests(SimpleTestCase):
             self.assertEqual(len(self.run_check(THEME_STORE=store, THEME_QUARANTINE=q)), 1, q)
         self.assertEqual(self.run_check(THEME_STORE=store, THEME_QUARANTINE='s3://acme-test-bucket/themes-q'), [])
         self.assertEqual(self.run_check(THEME_STORE=store, THEME_QUARANTINE='s3://acme-test-other/themes'), [])
+
+    def test_default_settings_pass(self):
+        from django.conf import settings
+        self.assertEqual(check_quarantine_location(), [], settings.THEME_QUARANTINE)
+
+    def test_unknown_scheme(self):
+        self.assertEqual(len(self.run_check(THEME_QUARANTINE='ftp://acme-test.example.test/q')), 1)
+
+    def test_nested_in_cache_dir(self):
+        self.assertEqual(len(self.run_check(THEME_CACHE_DIR='/srv/acme-test/cache',
+                                            THEME_QUARANTINE='file:///srv/acme-test/cache/q')), 1)
 
     def test_mixed_schemes_ok(self):
         self.assertEqual(self.run_check(THEME_STORE='s3://acme-test-bucket/t'), [])

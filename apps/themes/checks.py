@@ -31,10 +31,16 @@ def check_quarantine_location(app_configs=None, **kwargs):
     """The quarantine holds unsigned, untrusted uploads: it must not overlap the signed theme store or any served path."""
     quarantine, store = urlparse(settings.THEME_QUARANTINE), urlparse(settings.THEME_STORE)
     problem = None
-    if quarantine.scheme == 'file':
+    if quarantine.scheme not in ('file', 's3'):
+        problem = 'must be a file:// or s3:// URL'
+    elif quarantine.scheme == 'file':
         path = _file_path(quarantine)
         if store.scheme == 'file' and _nested(path, _file_path(store)):
             problem = 'must not be, or be nested in or around, THEME_STORE'
+        cache = os.path.realpath(str(getattr(settings, 'THEME_CACHE_DIR', '') or '')) \
+            if getattr(settings, 'THEME_CACHE_DIR', '') else ''
+        if cache and _nested(path, cache):
+            problem = 'must not be, or be nested in or around, THEME_CACHE_DIR'
         for name in ('STATIC_ROOT', 'MEDIA_ROOT'):
             root = os.path.realpath(str(getattr(settings, name, '') or '')) if getattr(settings, name, '') else ''
             if root and (path == root or path.startswith(root.rstrip('/') + '/')):
