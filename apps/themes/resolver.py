@@ -298,8 +298,8 @@ def _on_dashboard(request):
     path = getattr(request, 'path_info', None)
     if not isinstance(path, str):
         return False  # not an HTTP request (tests' stand-ins): the storefront rules apply
-    from apps.dashboard.integrations.zones import is_dashboard_path
-    return is_dashboard_path(path)
+    from apps.dashboard.integrations.zones import request_on_dashboard
+    return request_on_dashboard(request)
 
 
 def resolve(request):

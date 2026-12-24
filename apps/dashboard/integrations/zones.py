@@ -55,9 +55,24 @@ def is_dashboard_path(path):
     return path.startswith(dashboard_root()) or bool(admin and path.startswith(admin))
 
 
+_ON_DASHBOARD_ATTR = '_integrations_on_dashboard'
+
+
+def request_on_dashboard(request):
+    """is_dashboard_path(request.path_info), worked out once per request (two reverse() calls) and kept on it: the
+    theme resolver and the CSP middleware both ask. Keyed by the path, so a changed path_info is asked again."""
+    path = request.path_info
+    cached = getattr(request, _ON_DASHBOARD_ATTR, None)
+    if cached is not None and cached[0] == path:
+        return cached[1]
+    answer = is_dashboard_path(path)
+    setattr(request, _ON_DASHBOARD_ATTR, (path, answer))
+    return answer
+
+
 def zone_for(request, flatpage=False):
     path = request.path_info
-    if is_dashboard_path(path):
+    if request_on_dashboard(request):
         return DASHBOARD
     if path.startswith(PAYMENT_PATH_PREFIXES):
         return PAYMENT

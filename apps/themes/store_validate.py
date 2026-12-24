@@ -14,6 +14,8 @@ from functools import lru_cache
 from html.parser import HTMLParser
 
 from django.conf import settings
+from django.core.signals import setting_changed
+from django.dispatch import receiver
 from django.template import Engine, TemplateSyntaxError
 from django.template.backends.django import get_installed_libraries
 from django.template.base import DebugLexer, Node, NodeList, Template, TokenType, VariableNode
@@ -178,6 +180,31 @@ def _glob_match(name, pattern):
         head = pattern_parts[:-1]
         return len(parts) > len(head) and all(fnmatchcase(a, b) for a, b in zip(parts, head))
     return len(parts) == len(pattern_parts) and all(fnmatchcase(a, b) for a, b in zip(parts, pattern_parts))
+
+
+# The loader's answer per template name (store_tier_refuses), for the life of the process: a plain dict lookup on the
+# render path. Cleared when any of the three settings it reads changes (tests).
+_LOADER_REFUSALS = {}
+_LOADER_REFUSALS_MAX = 4096
+_LOADER_SETTINGS = frozenset({'THEME_STORE_PLATFORM_TEMPLATES', 'THEME_STORE_TEMPLATE_ALLOW',
+                              'THEME_STORE_REFUSED_TEMPLATES'})
+
+
+def store_tier_refuses(name):
+    """True when a store-tier theme may not serve `name`: a payment template (is_platform_template) or a name outside
+    the allow-list (is_store_template_allowed). Asked by the loader for every template a store-tier page loads."""
+    verdict = _LOADER_REFUSALS.get(name)
+    if verdict is None:
+        verdict = is_platform_template(name) or not is_store_template_allowed(name)
+        if isinstance(name, str) and len(_LOADER_REFUSALS) < _LOADER_REFUSALS_MAX:
+            _LOADER_REFUSALS[name] = verdict
+    return verdict
+
+
+@receiver(setting_changed)
+def _clear_loader_refusals(setting, **kwargs):
+    if setting in _LOADER_SETTINGS:
+        _LOADER_REFUSALS.clear()
 
 
 def is_store_template_allowed(name):

@@ -28,7 +28,7 @@ from django.template.base import (
 )
 from django.template.base import logger as django_logger
 from django.template.backends.base import BaseEngine
-from django.template.context import BaseContext
+from django.template.context import BaseContext, ContextDict
 from django.template import defaultfilters
 from django.template.base import TokenType
 from django.template.defaulttags import CycleNode, DebugNode, FirstOfNode, URLNode
@@ -344,10 +344,11 @@ def _owned_types():
     return types
 
 
-# Per-class caches (_FACTS here, and _SHARED_CLASSES, _USER_CLASSES, _PRINTABLE_CLASSES, _WALK_CLASSES) assume a class
-# is not changed after its first use: a `__getattribute__` or `__class__` assigned to a class at runtime, or a new base
-# patched in, would not be seen until restart. Acceptable because only platform code can do that (a store template
-# cannot define, assign to or patch a class); platform code must not monkey-patch model or value classes at runtime.
+# Per-class caches (_FACTS, _SHARED_CLASSES, _USER_CLASSES, _PRINTABLE_CLASSES, _TAG_ARGUMENT_CLASSES, _PRINTS_BY_CLASS,
+# _WALK_CLASSES) assume a class is not changed after its first use: a `__getattribute__` or `__class__` assigned to a
+# class at runtime, or a new base patched in, would not be seen until restart. Acceptable because only platform code can
+# do that (a store template cannot define, assign to or patch a class); platform code must not monkey-patch model or
+# value classes at runtime.
 # Per-class facts for the lookup checks: (internal, model, address, user, queryset, owner check, reflected kind,
 # untrusted). Computed once per class with issubclass, in the order of the per-object checks; an object whose class
 # overrides __class__ (LazyObject, mocks) gets them computed per object with isinstance instead.
@@ -715,6 +716,44 @@ def _small_and_plain(value, depth):
 # Answers of holds_shared during one outermost store render: {id(value): (value, answer)}. None outside a store render.
 _shared_memo = contextvars.ContextVar('primzel_store_shared_memo', default=None)
 _SHARED_MEMO_MAX = 10000
+# Context names _render_guarded let through during one outermost store render: {name: value}. None outside one.
+_guard_seen = contextvars.ContextVar('primzel_store_guard_seen', default=None)
+_UNSEEN = object()
+# The guard dicts of the store renders in progress on a Context (innermost last), as pushed by _render_guarded.
+GUARDS_ATTR = 'primzel_store_guards'
+
+
+class _GuardDict(ContextDict):
+    """The dict a store render pushes (its refused names, as ''). Records names a tag writes into it while it is the
+    top of the stack (context[name] = …), so a nested store render checks those too."""
+
+    def __setitem__(self, key, value):
+        self.dirty.add(key)
+        super().__setitem__(key, value)
+
+    def setdefault(self, key, default=None):
+        self.dirty.add(key)
+        return super().setdefault(key, default)
+
+    def update(self, *args, **kwargs):
+        self.dirty.update(dict(*args, **kwargs))
+        super().update(*args, **kwargs)
+
+    def __delitem__(self, key):
+        self.dirty.add(key)  # a refused name deleted here would show what is below it
+        super().__delitem__(key)
+
+    def pop(self, key, *default):
+        self.dirty.add(key)
+        return super().pop(key, *default)
+
+    def index_in(self, context):
+        """Position of this dict on `context`'s stack (by identity), or None."""
+        dicts = context.dicts
+        for index in range(len(dicts) - 1, -1, -1):
+            if dicts[index] is self:
+                return index
+        return None
 
 
 def _shared_item(item):
@@ -1092,6 +1131,9 @@ def _tag_argument_allowed(context, value):
     exception message that ends up in a log (org rule 1): so only printable values (_printable), the request
     (HttpRequest), and model rows that hold no personal data of their own (not a user, not an address, not an
     untrusted type, and, for a shopper-owned row, only the shopper's own). Anything else reaches the tag as ''."""
+    by_class = _tag_argument_class(type(value))
+    if by_class is not None:
+        return by_class  # most arguments (numbers, strings, the request, catalogue rows): one dict lookup
     # The request: an HttpRequest is only ever the real one (a template can't make one), and a nested store render
     # ({% render_product %} flattens into a plain Context) has no Context.request to compare it with.
     if value is None or isinstance(value, HttpRequest) or _printable(context, value):
@@ -1102,6 +1144,31 @@ def _tag_argument_allowed(context, value):
     if facts[_F_USER] or facts[_F_ADDRESS] or facts[_F_UNTRUSTED] or _owner_trust(context, value) is False:
         return False
     return not _holds_other_user(context, value)
+
+
+def _tag_argument_class(cls):
+    """_tag_argument_allowed for every instance of `cls`: True (None, the request, a class _printable always allows),
+    False (a leaf class _printable always refuses that is not a model), or None when the object decides (models,
+    containers, and any class that can lie about its class: _overrides_class). Cached per class like _printable_class."""
+    answer = _TAG_ARGUMENT_CLASSES.get(cls, _UNSEEN)
+    if answer is _UNSEEN:
+        if _overrides_class(cls):
+            answer = None
+        elif cls is type(None) or issubclass(cls, HttpRequest):
+            answer = True
+        else:
+            verdict, structure = _printable_class(cls)
+            if verdict:
+                answer = True
+            elif verdict is False and structure == _STRUCT_LEAF and not issubclass(cls, models.Model):
+                answer = False
+            else:
+                answer = None
+        _TAG_ARGUMENT_CLASSES[cls] = answer
+    return answer
+
+
+_TAG_ARGUMENT_CLASSES = {}  # class -> True, False or None (see _tag_argument_class)
 
 
 class SafeTagArgFilterExpression(SafeFilterExpression):
@@ -1187,6 +1254,8 @@ class SafeVariableNode(VariableNode):
             output = self.filter_expression.resolve(context)
         except UnicodeDecodeError:
             return ''
+        if _prints_by_class(type(output)):
+            return render_value_in_context(output, context)  # most output (strings, numbers): one dict lookup
         if _holds_other_user(context, output):
             return _log_refusal(context, self.filter_expression.token, 'user')
         if not _printable(context, output):
@@ -1195,6 +1264,21 @@ class SafeVariableNode(VariableNode):
 
 
 _PRINTING_TAG_NODES = (FirstOfNode, CycleNode, TranslateNode, BlockTranslateNode, URLNode, TagHelperNode)
+
+
+def _prints_by_class(cls):
+    """True when every instance of `cls` passes both SafeVariableNode checks by class alone: _printable_class allows it
+    as a leaf, and _user_class says it is never a user nor holds one. False means: run the checks on the object
+    (classes that can lie about their class get verdict None from _printable_class, so always False here)."""
+    answer = _PRINTS_BY_CLASS.get(cls)
+    if answer is None:
+        verdict, structure = _printable_class(cls)
+        answer = _PRINTS_BY_CLASS[cls] = (verdict is True and structure == _STRUCT_LEAF
+                                          and _user_class(cls) == (_STRUCT_LEAF, False))
+    return answer
+
+
+_PRINTS_BY_CLASS = {}  # class -> bool (see _prints_by_class)
 
 
 def _is_custom_tag_node(cls):
@@ -1448,7 +1532,9 @@ class StoreTierTemplate(Template):
     def _render(self, context):
         # The outermost store render (in this call stack, whatever Context nested renders use: {% render_product %}
         # makes a new one) opens the shared-data memo; nested store renders reuse it; it ends with that render.
-        token = _shared_memo.set({}) if _shared_memo.get() is None else None
+        outermost = _shared_memo.get() is None
+        token = _shared_memo.set({}) if outermost else None
+        seen_token = _guard_seen.set({}) if outermost else None
         failed = None
         try:
             return self._render_guarded(context)
@@ -1459,6 +1545,7 @@ class StoreTierTemplate(Template):
         finally:
             if token is not None:
                 _shared_memo.reset(token)
+                _guard_seen.reset(seen_token)
         # Outside the except block, so the original exception (whose message may quote a value the template passed
         # to a tag or filter: customer data, org rule 1) is not chained to the one raised here.
         name = getattr(self.origin, 'template_name', None) or self.name or '-'
@@ -1467,22 +1554,32 @@ class StoreTierTemplate(Template):
 
     def _render_guarded(self, context):
         allowed = settings.THEME_STORE_CONTEXT_ROOTS
-        # Lazy values (user, csrf_token) are not forced here: that could add a query or set the CSRF cookie. If one
-        # wraps shared data, SafeVariable refuses it when the template uses it.
-        flat = context.flatten()
-        hidden = {name: '' for name, value in flat.items()
-                  if name not in allowed or (not isinstance(value, LazyObject) and holds_shared(value))}
+        guard, index = self._enclosing_guard(context)
+        if guard is not None:
+            # A nested store render on the same Context ({% include %}, {% extends %}): everything below the enclosing
+            # render's guard dict was checked by it, and is shadowed by it where refused. Only names pushed above it
+            # since, or written into or deleted from it (context[name] = … by a tag), need checking.
+            names = set(guard.dirty)
+            for layer in context.dicts[index + 1:]:
+                names.update(layer)
+            values = {name: context.get(name) for name in names}
+        else:
+            values = context.flatten()
+        hidden = self._hidden(values, allowed)
         # One pushed dict shadows every other name ('' renders empty and is falsy), so platform templates this one
         # extends or includes see the reduced context too. render_context and block context are untouched; the
         # caller's context is restored on exit.
-        flat_methods = context.get('payment_methods')
-        # isinstance(lazy, str) would read lazy.__class__ and so evaluate it: a nested store render ({% render_product
-        # %} flattens the outer context) gets the outer render's lazy projection, and must not force it.
-        is_lazy = isinstance(flat_methods, LazyObject)  # type() check only: never evaluates
-        if ('payment_methods' not in hidden and flat_methods is not None
-                and (is_lazy or not isinstance(flat_methods, str))):
-            # Lazy (identity checks only, so an outer projection isn't forced): no query unless the template uses it.
-            hidden['payment_methods'] = SimpleLazyObject(lambda: project_payment_methods(flat_methods))
+        if guard is None or 'payment_methods' in values:
+            flat_methods = values.get('payment_methods') if guard is not None else context.get('payment_methods')
+            # isinstance(lazy, str) would read lazy.__class__ and so evaluate it: a nested store render
+            # ({% render_product %} flattens the outer context) gets the outer render's lazy projection, and must not
+            # force it.
+            is_lazy = isinstance(flat_methods, LazyObject)  # type() check only: never evaluates
+            if ('payment_methods' not in hidden and flat_methods is not None
+                    and (is_lazy or not isinstance(flat_methods, str))):
+                # Lazy (identity checks only, so an outer projection isn't forced): no query unless the template uses
+                # it.
+                hidden['payment_methods'] = SimpleLazyObject(lambda: project_payment_methods(flat_methods))
         previous = getattr(context, STORE_TEMPLATE_ATTR, None)
         setattr(context, STORE_TEMPLATE_ATTR, getattr(self.origin, 'name', None) or self.name)
         # Shopper and trusted roots are set once, by the outermost store render, and never from context values a
@@ -1490,15 +1587,60 @@ class StoreTierTemplate(Template):
         outermost = getattr(context, TRUSTED_ROOTS_ATTR, None) is None
         if outermost:
             setattr(context, REQUEST_USER_ATTR, getattr(getattr(context, 'request', None), 'user', None))
-            setattr(context, TRUSTED_ROOTS_ATTR, {name: flat[name] for name in PERSONAL_DATA_ROOTS - {'request'}
-                                                  if name in flat and name not in hidden})
+            setattr(context, TRUSTED_ROOTS_ATTR, {name: values[name] for name in PERSONAL_DATA_ROOTS - {'request'}
+                                                  if name in values and name not in hidden})
             setattr(context, TRUSTED_OBJECTS_ATTR, {})
+        guards = getattr(context, GUARDS_ATTR, None)
+        if guards is None:
+            guards = []
+            setattr(context, GUARDS_ATTR, guards)
         try:
-            with context.push(hidden):
-                return super()._render(context)
+            with context.push(hidden) as pushed:
+                pushed.__class__ = _GuardDict
+                pushed.dirty = set()
+                guards.append(pushed)
+                try:
+                    return super()._render(context)
+                finally:
+                    guards.pop()
         finally:
             setattr(context, STORE_TEMPLATE_ATTR, previous)
             if outermost:
                 setattr(context, REQUEST_USER_ATTR, None)
                 setattr(context, TRUSTED_ROOTS_ATTR, None)
                 setattr(context, TRUSTED_OBJECTS_ATTR, None)
+
+    @staticmethod
+    def _enclosing_guard(context):
+        """(guard dict, its index) of the store render this one is nested in, on this same Context and still on its
+        stack, or (None, None): the outermost render, or a nested render on a new Context ({% render_product %},
+        {% include … only %})."""
+        if getattr(context, TRUSTED_ROOTS_ATTR, None) is None:
+            return None, None
+        guards = getattr(context, GUARDS_ATTR, None)
+        if not guards:
+            return None, None
+        guard = guards[-1]
+        index = guard.index_in(context)
+        return (guard, index) if index is not None else (None, None)
+
+    @staticmethod
+    def _hidden(values, allowed):
+        """{name: ''} for the names in `values` a store template may not see: not in THEME_STORE_CONTEXT_ROOTS, or
+        holding shared data. Lazy values (user, csrf_token) are not forced here: that could add a query or set the CSRF
+        cookie; if one wraps shared data, SafeVariable refuses it when the template uses it. Names this outermost
+        render already let through with this very object (by identity, reference held) are not checked again: nested
+        store templates (the product card in every {% render_product %}) see the same values. The answer depends only
+        on the name and the object, as in holds_shared's memo."""
+        seen = _guard_seen.get()
+        hidden = {}
+        for name, value in values.items():
+            if name not in allowed:
+                hidden[name] = ''
+            elif seen is not None and seen.get(name, _UNSEEN) is value:
+                continue
+            elif not isinstance(value, LazyObject) and holds_shared(value):
+                hidden[name] = ''
+            elif seen is not None and len(seen) < _SHARED_MEMO_MAX:
+                seen[name] = value
+        return hidden
