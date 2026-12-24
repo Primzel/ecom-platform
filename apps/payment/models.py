@@ -25,8 +25,9 @@ class PaymentMethod(models.Model):
         default=0,
         decimal_places=3,
         max_digits=10,
-        help_text=_('Cash on Delivery charges are non refundable.'),
-        verbose_name=_('COD Charges'),
+        help_text=_('A fee added to the order total when the shopper pays with this method, in the method\'s '
+                    'currency (for example 2.50, not 250 cents). It is not refundable.'),
+        verbose_name=_('Payment method charges'),
 
     )
     is_active = models.BooleanField(default=False)

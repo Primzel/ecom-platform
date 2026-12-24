@@ -152,6 +152,9 @@ PAYMENT_METHODS = [
      'env': STRIPE_ENV, 'minimal': True, 'purpose': 'Card checkout in Stripe test mode'},
     {'title': 'ACME-TEST Stripe JPY', 'gateway': 'stripe', 'active': False, 'currency': 'JPY', 'factor': 1,
      'env': STRIPE_ENV, 'purpose': 'Zero-decimal currency factor (switch on to test)'},
+    {'title': 'ACME-TEST Stripe + fee', 'gateway': 'stripe', 'active': False, 'currency': 'USD', 'factor': 100,
+     'charges': D('2.500'), 'env': STRIPE_ENV,
+     'purpose': 'Fee of 2.50 with factor 100: adds 2.50, not 250.00 (#77; switch on to test)'},
     {'title': 'ACME-TEST PayPal', 'gateway': 'paypal', 'active': True, 'currency': 'USD', 'factor': 1,
      'env': PAYPAL_ENV, 'purpose': 'PayPal sandbox buttons'},
     # Active only with sandbox keys and a non-production EASYPAISA_ENDPOINT_URL (#72).

@@ -1,14 +1,19 @@
-"""Slug helpers for models built on Oscar's AbstractCategory (shop categories and navigation menu items)."""
+"""Generated slugs cut to fit their column, for categories, navigation menu items and products.
+
+Oscar transliterates names and titles into slugs, and non-Latin text grows (100 CJK characters give a
+500-character slug), so a valid name could fail to save. These slugs are not unique (URLs carry the pk),
+so cutting them is safe.
+"""
+
+
+def fit_slug(model_cls, value):
+    """``value`` cut to ``model_cls``'s slug column, without a trailing ``-``."""
+    max_length = model_cls._meta.get_field('slug').max_length
+    return value[:max_length].rstrip('-')
 
 
 class FittedSlugMixin:
-    """Oscar's generated slug, cut to fit the slug column.
-
-    Oscar transliterates the name into the slug, and non-Latin text grows (100 CJK characters give a
-    500-character slug), so a valid name could fail to save. These slugs are not unique (URLs carry the pk),
-    so cutting them is safe.
-    """
+    """Oscar's generated slug (AbstractCategory.generate_slug), cut to fit the slug column."""
 
     def generate_slug(self):
-        max_length = self._meta.get_field('slug').max_length
-        return super().generate_slug()[:max_length].rstrip('-')
+        return fit_slug(type(self), super().generate_slug())

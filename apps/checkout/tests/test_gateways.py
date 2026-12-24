@@ -205,3 +205,99 @@ class GatewayRedirectAfterOrderTests(GatewayTests):
         response, redirect, _ = self._submit(place_order=True)
         redirect.assert_called_once()
         self.assertIs(response, redirect.return_value)
+
+
+def make_factor_method(title, slug, charges, factor, currency='USD'):
+    method = make_method(slug, charges=charges)
+    method.title, method.currency_factory, method.price_currency = title, factor, currency
+    method.save()
+    return method
+
+
+class SurchargeCurrencyFactorTests(SubscriptionTestCase):
+    """#77: the fee is in major units; the currency factor is applied only at the gateway boundary."""
+
+    def setUp(self):
+        super().setUp()
+        tier = make_tier()
+        set_value(tier, 'payments.gateway.cod', enabled=True)
+        set_value(tier, 'payments.gateway.stripe', enabled=True)
+        subscribe(self.tenant, tier)
+
+    def _surcharge(self, method):
+        request = RequestFactory().post('/', {'payment_method': method.pk})
+        request.session = {}
+        return SurchargeApplicator(request=request).get_surcharges(basket=None)
+
+    def test_factor_100_fee_is_not_multiplied(self):
+        method = make_factor_method('ACME-TEST Stripe + fee', 'stripe', D('2.50'), 100)
+        (charge,) = self._surcharge(method)
+        self.assertEqual(charge.excl_tax, D('2.50'))
+        self.assertEqual(charge.incl_tax, D('2.50'))
+
+    def test_factor_1_fee_is_unchanged(self):
+        method = make_factor_method('ACME-TEST COD + fee', 'cod', D('2.50'), 1)
+        (charge,) = self._surcharge(method)
+        self.assertEqual(charge.incl_tax, D('2.50'))
+
+    def test_zero_decimal_currency_fee(self):
+        method = make_factor_method('ACME-TEST Stripe JPY + fee', 'stripe', D('300'), 1, currency='JPY')
+        (charge,) = self._surcharge(method)
+        self.assertEqual(charge.incl_tax, D('300'))
+
+    def test_three_decimal_fee_rounds_half_up_to_cents(self):
+        method = make_factor_method('ACME-TEST Stripe + fee', 'stripe', D('2.505'), 100)
+        (charge,) = self._surcharge(method)
+        self.assertEqual(charge.incl_tax, D('2.51'))
+        self.assertEqual(charge.excl_tax, D('2.51'))
+
+    def test_zero_fee_adds_no_surcharge(self):
+        method = make_factor_method('ACME-TEST Stripe', 'stripe', D('0'), 100)
+        self.assertEqual(self._surcharge(method), ())
+
+
+class StripeMinorUnitsTests(SubscriptionTestCase):
+    """#77: Stripe amounts are converted to minor units once, rounding half up."""
+
+    def _handle(self, total_incl_tax, factor):
+        from primzel.payment_gateways.gateway.stripe import client as stripe_client
+        method = mock.Mock(title='ACME-TEST Stripe', secret_key='ACME-TEST-sk', currency_factory=factor)
+        request = mock.Mock(basket=mock.Mock(id=1))
+        view = mock.Mock()
+        view.is_stripe_payment.return_value = 'ACME-TEST-tok'
+        total = mock.Mock(incl_tax=total_incl_tax, currency='USD')
+        with mock.patch.object(stripe_client.Client, 'create_intent') as create_intent:
+            stripe_client.Client.handle_payment(request, view, total, method)
+        return create_intent.call_args.kwargs['amount']
+
+    def test_basket_with_fee_and_shipping(self):
+        # 10.00 basket + 5.00 shipping + 2.50 fee
+        self.assertEqual(self._handle(D('17.50'), 100), 1750)
+
+    def test_amount_rounds_half_up(self):
+        from primzel.payment_gateways.gateway.stripe.amounts import to_minor_units
+        self.assertEqual(to_minor_units(D('17.505'), 100), 1751)
+        self.assertEqual(to_minor_units(D('0.285'), 100), 29)  # float maths would give 28
+        self.assertEqual(to_minor_units(D('300'), 1), 300)
+        self.assertIsInstance(to_minor_units(D('1'), 100), int)
+
+    def test_fee_of_2_505_adds_251_minor_units(self):
+        self.assertEqual(self._handle(D('17.51'), 100) - self._handle(D('15.00'), 100), 251)
+
+    def test_webhook_records_major_units_as_decimal(self):
+        from primzel.payment_gateways.gateway.stripe import action
+        event = mock.Mock(type='charge.succeeded', id='ACME-TEST-evt')
+        event.data.object.amount = 1751
+        event.data.object.metadata.basket_id = 1
+        method = mock.Mock(currency_factory=100, signing_secret_key='ACME-TEST-whsec', publishable_key='ACME-TEST-pk')
+        request = mock.Mock(body=b'{}', META={'HTTP_STRIPE_SIGNATURE': 'ACME-TEST-sig'})
+        with mock.patch.object(action.stripe.Webhook, 'construct_event', return_value=event), \
+                mock.patch.object(action, 'PaymentEvent') as payment_event, \
+                mock.patch.object(action, 'PaymentEventType') as event_type, \
+                mock.patch.object(action, 'Order'):
+            event_type.objects.get_or_create.return_value = (mock.Mock(), False)
+            response = action.ipn_callback(request, method)
+        self.assertEqual(response.status_code, 200)
+        amount = payment_event.call_args.kwargs['amount']
+        self.assertIsInstance(amount, D)
+        self.assertEqual(amount, D('17.51'))

@@ -6,7 +6,7 @@ from django.core.files import File
 from django.core.files.temp import NamedTemporaryFile
 from django.db import connection
 from oscar.apps.catalogue.categories import create_from_breadcrumbs
-from oscar.apps.catalogue.models import Product, ProductClass, slugify, AttributeOptionGroup, AttributeOption, \
+from apps.catalogue.models import Product, ProductClass, slugify, AttributeOptionGroup, AttributeOption, \
     ProductAttribute, ProductImage, ProductCategory
 
 from apps.subscriptions.guards import LimitReached, require_feature

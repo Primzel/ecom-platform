@@ -207,6 +207,9 @@ class CredentialTests(SandboxTestCase):
         self.assertIn('ACME-TEST Stripe', titles)
         self.assertIn('ACME-TEST PayPal', titles)
         self.assertNotIn('ACME-TEST Stripe JPY', titles)
+        self.assertNotIn('ACME-TEST Stripe + fee', titles)  # inactive until switched on by hand
+        fee = PaymentMethod.objects.get(title='ACME-TEST Stripe + fee')
+        self.assertEqual((fee.charges, fee.currency_factory), (D('2.500'), 100))
         self.assertEqual(PaymentMethod.objects.get(title='ACME-TEST Stripe').secret_key, 'sk_test_ACMETESTsecretvalue')
         for value in FAKE_ENV.values():
             self.assertNotIn(value, output)
