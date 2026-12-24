@@ -1066,18 +1066,78 @@ def iter_filter_expressions(nodelist):
             yield obj
 
 
-def _iter_expressions(nodelist):
-    seen = set()
+_WALK_SKIP, _WALK_VARIABLE, _WALK_FILTER, _WALK_ITEMS, _WALK_VALUES, _WALK_ATTRS, _WALK_ATTRS_IF_DICT, _WALK_NONE = range(8)
+_WALK_CLASSES = {}  # class -> (yield the object itself, how to walk it)
 
-    def walk(obj, depth=0):
-        if depth > 12 or id(obj) in seen or isinstance(obj, _NO_WALK):
-            return
+
+def _walk_class(cls):
+    """How _iter_expressions treats an instance of `cls`, decided once per class with issubclass in the order of the
+    per-object checks. None for a class that can lie about its class (a __class__ override): checked per object."""
+    if cls in _WALK_CLASSES:
+        return _WALK_CLASSES[cls]
+    if _overrides_class(cls):
+        answer = None
+    elif issubclass(cls, _NO_WALK):
+        answer = (False, _WALK_SKIP)
+    else:
+        yield_self = issubclass(cls, (VariableNode,) + _PRINTING_TAG_NODES)
+        if issubclass(cls, Variable):
+            how = _WALK_VARIABLE
+        elif issubclass(cls, FilterExpression):
+            how = _WALK_FILTER
+        elif issubclass(cls, (list, tuple, set, frozenset)):  # NodeList is a list
+            how = _WALK_ITEMS
+        elif issubclass(cls, dict):
+            how = _WALK_VALUES
+        elif issubclass(cls, Node):
+            how = _WALK_ATTRS
+        elif not issubclass(cls, type) and cls.__module__.startswith(_WALK_MODULES):
+            how = _WALK_ATTRS_IF_DICT  # helper objects from Django's template package, Oscar and this project
+        else:
+            how = _WALK_NONE
+        answer = (yield_self, how)
+    _WALK_CLASSES[cls] = answer
+    return answer
+
+
+def _walk_object(obj):
+    """_walk_class for one object, with isinstance (a class that overrides __class__)."""
+    if isinstance(obj, _NO_WALK):
+        return False, _WALK_SKIP
+    yield_self = isinstance(obj, (VariableNode,) + _PRINTING_TAG_NODES)
+    if isinstance(obj, Variable):
+        return yield_self, _WALK_VARIABLE
+    if isinstance(obj, FilterExpression):
+        return yield_self, _WALK_FILTER
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        return yield_self, _WALK_ITEMS
+    if isinstance(obj, dict):
+        return yield_self, _WALK_VALUES
+    if isinstance(obj, Node):
+        return yield_self, _WALK_ATTRS
+    if not isinstance(obj, type) and type(obj).__module__.startswith(_WALK_MODULES):
+        return yield_self, _WALK_ATTRS_IF_DICT
+    return yield_self, _WALK_NONE
+
+
+def _iter_expressions(nodelist):
+    """Depth-first, in source order, over everything reachable from `nodelist` (see iter_variables). No depth limit:
+    nesting must never leave a variable unguarded. Each object is visited once (cycles end), and an explicit stack
+    keeps deep templates within Python's recursion limit."""
+    seen = set()
+    stack = [nodelist]
+    while stack:
+        obj = stack.pop()
+        answer = _walk_class(type(obj))
+        yield_self, how = answer if answer is not None else _walk_object(obj)
+        if how == _WALK_SKIP or id(obj) in seen:
+            continue
         seen.add(id(obj))
-        if isinstance(obj, (VariableNode,) + _PRINTING_TAG_NODES):
+        if yield_self:
             yield obj
-        if isinstance(obj, Variable):
+        if how == _WALK_VARIABLE:
             yield obj
-        elif isinstance(obj, FilterExpression):
+        elif how == _WALK_FILTER:
             yield obj
             if isinstance(obj.var, Variable):
                 yield obj.var
@@ -1085,18 +1145,12 @@ def _iter_expressions(nodelist):
                 for lookup, arg in args:
                     if lookup:
                         yield arg
-        elif isinstance(obj, (list, tuple, set, frozenset)):  # NodeList is a list
-            for item in obj:
-                yield from walk(item, depth + 1)
-        elif isinstance(obj, dict):
-            for item in obj.values():
-                yield from walk(item, depth + 1)
-        elif isinstance(obj, Node) or (hasattr(obj, '__dict__') and not isinstance(obj, type)
-                                       and type(obj).__module__.startswith(_WALK_MODULES)):
-            for item in vars(obj).values():
-                yield from walk(item, depth + 1)
-
-    yield from walk(nodelist)
+        elif how == _WALK_ITEMS:
+            stack.extend(reversed(list(obj)))
+        elif how == _WALK_VALUES:
+            stack.extend(reversed(list(obj.values())))
+        elif how == _WALK_ATTRS or (how == _WALK_ATTRS_IF_DICT and hasattr(obj, '__dict__')):
+            stack.extend(reversed(list(vars(obj).values())))
 
 
 def _field(row, name):

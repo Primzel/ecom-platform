@@ -187,6 +187,13 @@ class StoreValidateTests(SimpleTestCase):
                 self.assertEqual({e.rule for e in errors}, {rule} if isinstance(rule, str) else rule, errors)
                 self.assertEqual({e.line for e in errors}, {line}, errors)
 
+    def test_deeply_nested_variables_are_linted(self):
+        """The lint sees variables at any nesting depth (its walk used to stop at an object depth of 12)."""
+        for depth in (1, 3, 8, 40):
+            source = ('{% if product %}' * depth + '{{ request.session }}' + '{% endif %}' * depth).encode()
+            with self.subTest(depth=depth):
+                self.assertIn('variable', {e.rule for e in lint_one('acme-test-nested.html', source)})
+
     def test_js_patterns(self):
         manifest, files = load_package(THEME)
         for name, line in JS_CASES.items():

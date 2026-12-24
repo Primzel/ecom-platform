@@ -12,6 +12,7 @@ from unittest import mock
 from django.apps import apps
 from django.conf import settings
 from django.template import Context, Engine, Template, TemplateSyntaxError, engines
+from django.template.base import VariableNode
 from django.template.loader import get_template, render_to_string
 from django.template.loaders.locmem import Loader as LocMemLoader
 from django.http import HttpRequest
@@ -321,6 +322,24 @@ class IterVariablesTests(SimpleTestCase):
         for library in sorted(settings.THEME_STORE_ALLOWED_TAG_LIBRARIES):
             with self.subTest(library=library):
                 self.assert_all_found_and_safe(STORE_LIBRARY_FIXTURES[library])
+
+    def test_deeply_nested_tags_are_guarded(self):
+        """However deep the nesting, every variable and {{ }} is guarded: nesting must never switch the guard off
+        (it used to stop at an object depth of 12: three nested {% if %} were enough)."""
+        for opening, closing in (('{% if product %}', '{% endif %}'), ('{% for p in product.rows %}', '{% endfor %}'),
+                                 ('{% with p=product %}', '{% endwith %}'), ('{% spaceless %}', '{% endspaceless %}'),
+                                 ('{% if product %}{% else %}', '{% endif %}')):
+            for depth in (3, 8, 40):
+                source = opening * depth + '{{ product.password }}{{ product.title }}' + closing * depth
+                with self.subTest(opening=opening, depth=depth):
+                    template = StoreTierTemplate(source, engine=django_engine())
+                    nodes = template.nodelist.get_nodes_by_type(VariableNode)
+                    self.assertTrue(nodes)
+                    self.assertTrue(all(type(node) is safe_template.SafeVariableNode for node in nodes))
+                    self.assertTrue(all(isinstance(v, SafeVariable) for v in iter_variables(template.nodelist)))
+                    product = SimpleNamespace(password=SECRET, title='ACME-TEST', rows=[1])
+                    rendered = template.render(Context({'product': product}))
+                    self.assertNotIn(SECRET, rendered)
 
 
 class LoggingTests(ClearLogOnceMixin, SimpleTestCase):
