@@ -176,21 +176,31 @@ The defences are layered, so no single one has to be perfect:
 
 ### Threat 2: store-uploaded JS acting as staff
 
-Theme JS runs on the storefront origin, which today also serves `/dashboard/`. Store-uploaded JS could therefore act
-as any staff member who visits the storefront. The defences:
+Theme JS runs on the storefront origin, which today also serves `/dashboard/`. Session cookies are sent on
+same-origin requests, so theme JS on a storefront page could call `/dashboard/` as any staff member who visits the
+storefront. A CSP on dashboard pages does **not** stop this: the requests come from the storefront page. The defence
+is that **store-tier theme JS never runs in a staff session**:
 
-- **Dashboard CSP:** dashboard pages send an enforced `Content-Security-Policy` whose `script-src` is `'self'` plus a
-  per-request nonce, and which **excludes** `/theme-assets/` paths of store-tier themes. Theme JS never loads on
-  dashboard pages.
-- **Storefront CSP** (`apps/dashboard/integrations/csp.py`): for a store-tier theme, the policy is **enforced, not
-  report-only**, whatever `INTEGRATIONS_CSP_MODE` says. `script-src` lists the theme's own asset path and the store's
-  already-approved integrations. There is no `unsafe-eval`, and `connect-src` is `'self'` plus approved integrations,
-  so theme JS can't send shopper data to arbitrary hosts.
-- **Payment pages:** in the `PAYMENT` CSP zone, store-tier theme scripts are not loaded. Payment pages render with the
-  platform's payment templates and scripts only (PCI DSS 6.4.3, script authorisation on payment pages).
-- **Preview of unreviewed versions** happens only on the storefront, with a banner, only for staff holding
-  `themes.upload_store_theme`. The dashboard CSP keeps that JS away from dashboard pages.
-- **Follow-up, out of scope:** move the dashboard to its own subdomain, which removes this class of risk entirely.
+- **No inline script in store-tier templates.** The upload lint rejects `<script>` elements with a body, `on*=`
+  attributes, `javascript:` URLs and the CSP nonce tag in store-tier templates. All theme JS must be a file under
+  `static/`, loaded by URL.
+- **Staff-safe storefront CSP.** When the active theme is store-tier and the request has an authenticated staff
+  session, `script-src` drops `'self'` and lists explicit path sources instead: the platform static prefix
+  (`STATIC_URL`), platform and partner theme asset prefixes, the nonce and approved integrations, but **not** the
+  store-tier theme's asset prefix. CSP path matching blocks the theme's script files, so theme JS can't load. Styles,
+  images and fonts still load, so staff see the store's look.
+- **Shopper CSP** for store-tier themes: enforced, not report-only, whatever `INTEGRATIONS_CSP_MODE` says.
+  `script-src` is `'self'`, the nonce and approved integrations; there is no `unsafe-eval`; `connect-src` is `'self'`
+  plus approved integrations, so theme JS can't send shopper data to arbitrary hosts. A shopper's own session is the
+  most theme JS can act as, and every version is reviewed by a person before it reaches shoppers.
+- **Payment pages:** in the `PAYMENT` CSP zone, store-tier theme scripts are never allowed, for anyone. Payment pages
+  render with the platform's payment templates and scripts only (PCI DSS 6.4.3, script authorisation on payment
+  pages).
+- **Preview with JS** is limited to **the staff user who uploaded that version** (their own code). For them, the
+  staff-safe CSP is relaxed to allow that one version's asset prefix, with a banner. Other staff preview without
+  theme JS. To see the live store exactly as shoppers do, staff use a private window without a staff session.
+- **Follow-up, out of scope:** move the dashboard to its own origin, so storefront JS can never reach staff cookies.
+  That removes the need for the staff-safe CSP.
 
 ### Performance budget
 
@@ -276,8 +286,10 @@ TDD per unit. All fixtures use `acme-test-*` names and synthetic data.
   a `store` package are all refused, at install and in the cache.
 - **Authorization:** the permission matrix (no permission, upload only, publish only, both, platform reviewer, store
   superuser on the platform registry) at both the view and service layers.
-- **CSP:** header tests on dashboard pages (no store-tier theme assets) and storefront pages (enforced, no
-  `unsafe-eval`, no theme scripts in the `PAYMENT` zone).
+- **CSP:** header tests for storefront pages: a staff session on a store-tier theme gets no `'self'` and no
+  store-theme asset prefix in `script-src`; the uploader previewing their own version gets exactly that version's
+  prefix; shoppers get an enforced policy with no `unsafe-eval`; the `PAYMENT` zone never allows store-theme
+  scripts. Lint tests reject inline script, `on*=` and the nonce tag in store-tier templates.
 - **Pipeline:** job success and failure paths, the quarantine cleanup, the archive-over-cap rule, the version-must-
   increase rule.
 - **ClamAV:** integration test with the EICAR test string, skipped when clamd isn't reachable. A unit test that an
@@ -324,6 +336,7 @@ permissions and audit logging.
   live with no deploy and no restart, and can roll back straight away.
 - No test can make store A see, change or render store B's theme or jobs.
 - Every hostile template in the test list is rejected at upload and renders empty at runtime.
-- Store-tier theme JS never loads on dashboard or payment pages.
+- Store-tier theme JS never runs in a staff session (except the uploader previewing their own version) or on payment
+  pages.
 - The catalogue page renders within 3% of today's time with a store-tier theme, with the same query count.
 - An infected, unsigned, tampered or wrong-tier package never reaches `installed`.
