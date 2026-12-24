@@ -28,7 +28,7 @@ from django.template.backends.base import BaseEngine
 from django.template.context import BaseContext
 from django.template import defaultfilters
 from django.template.base import TokenType
-from django.template.defaulttags import CycleNode, DebugNode, FirstOfNode
+from django.template.defaulttags import CycleNode, DebugNode, FirstOfNode, URLNode
 from django.template.engine import Engine
 from django.template.exceptions import TemplateSyntaxError
 from django.template.library import Library
@@ -36,6 +36,7 @@ from django.template.loader_tags import BlockNode
 from django.template.loaders.base import Loader
 from django.templatetags.i18n import BlockTranslateNode, TranslateNode
 from django.utils.functional import LazyObject, Promise, SimpleLazyObject, empty
+from django.utils.html import conditional_escape
 from django.utils.safestring import SafeData, mark_safe
 from django.utils.timezone import template_localtime
 
@@ -133,6 +134,8 @@ MODEL_TRAVERSAL = (
      None),
     (('catalogue', 'ProductClass'), frozenset({'id', 'pk', 'name', 'slug', 'requires_shipping', 'track_stock'}), None),
     (('catalogue', 'ProductAttribute'), frozenset({'id', 'pk', 'name', 'code', 'type', 'required'}), None),
+    # Not value_entity / value_option(s) / value_file etc. directly. `value` can still be an entity (a generic FK to any
+    # model): such a value is an untrusted instance of its own class, so this table and _printable apply to it.
     (('catalogue', 'ProductAttributeValue'), frozenset({'id', 'pk', 'attribute', 'value', 'value_as_text',
                                                         'value_as_html'}), None),
     (('catalogue', 'AttributeOption'), frozenset({'id', 'pk', 'option'}), None),
@@ -175,6 +178,14 @@ PRINTABLE_MODELS = (('catalogue', 'Product'), ('catalogue', 'Category'), ('catal
 # Filters that pass values through or only count/test them, never calling str() on them: they may take any value (the
 # result is checked where it is printed). Every other filter (join, stringformat, add, slugify, safe, …, and every
 # library filter) may only take printable values and arguments.
+# |dictsort / |dictsortreversed read their key off every item: only a single name (no dots, not denied) that each
+# item allows (MODEL_TRAVERSAL for model rows; any key for dicts). Anything else renders ''.
+DICTSORT_FILTERS = frozenset({defaultfilters.dictsort, defaultfilters.dictsortreversed})
+
+# Built-in tags a store template can't use at all (refused at compile time). {% querystring %} (Django 5.1+) reflects
+# request.GET into the page and prints its values without the printable check. ({% debug %} is refused separately.)
+STORE_REFUSED_BUILTIN_TAGS = frozenset({'querystring'})
+
 STRUCTURAL_FILTERS = frozenset({defaultfilters.first, defaultfilters.last, defaultfilters.slice_filter,
                                 defaultfilters.random, defaultfilters.length, defaultfilters.default,
                                 defaultfilters.default_if_none, defaultfilters.yesno, defaultfilters.pluralize})
@@ -377,6 +388,31 @@ def _traversal_allowed(value, part):
         return False
     names, predicate = entry
     return part in names and (predicate is None or predicate(value))
+
+
+def _refused_value(value):
+    """A model row whose own predicate fails (an unmoderated review) may not be a value at all: not a step, a loop item,
+    a filter result or a condition."""
+    if not isinstance(value, models.Model):
+        return False
+    entry = _traversal_entry(type(value))
+    return entry is not None and entry[1] is not None and not entry[1](value)
+
+
+def _dictsort_allowed(value, arg):
+    if not isinstance(arg, str) or not arg or '.' in arg or is_denied_name(arg):
+        return False
+    if not isinstance(value, (list, tuple)):
+        return False
+    for item in value:
+        if isinstance(item, dict):
+            continue
+        if not isinstance(item, models.Model):
+            return False
+        entry = _traversal_entry(type(item))
+        if entry is None or arg not in entry[0] or (entry[1] is not None and not entry[1](item)):
+            return False
+    return True
 
 
 def _printable_types():
@@ -647,7 +683,7 @@ class SafeVariable(Variable):
                             current = current[int(bit)]
                         except (IndexError, ValueError, KeyError, TypeError):
                             raise VariableDoesNotExist('Failed lookup for key [%s] in %r', (bit, current))
-                if _blocked(current, is_root=index == 0):
+                if _blocked(current, is_root=index == 0) or _refused_value(current):
                     return self._refuse(context, bit)
                 if callable(current):
                     if getattr(current, 'do_not_call_in_templates', False):
@@ -669,7 +705,7 @@ class SafeVariable(Variable):
                                     current = context.template.engine.string_if_invalid
                                 else:
                                     raise
-                    if _blocked(current, is_root=False):
+                    if _blocked(current, is_root=False) or _refused_value(current):
                         return self._refuse(context, bit)
                 if index == 0:
                     trusted = ((bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current))
@@ -744,6 +780,8 @@ class SafeFilterExpression(FilterExpression):
                     if not structural and not _printable(context, value):
                         return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
                     arg_vals.append(value)
+            if func in DICTSORT_FILTERS and not _dictsort_allowed(obj, arg_vals[0] if arg_vals else None):
+                return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
             if getattr(func, 'expects_localtime', False):
                 obj = template_localtime(obj, context.use_tz)
             if getattr(func, 'needs_autoescape', False):
@@ -754,7 +792,7 @@ class SafeFilterExpression(FilterExpression):
                 obj = mark_safe(new_obj)
             else:
                 obj = new_obj
-            if _blocked(obj, is_root=False) or _holds_other_user(context, obj):
+            if _blocked(obj, is_root=False) or _holds_other_user(context, obj) or _refused_value(obj):
                 return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
         return obj
 
@@ -770,6 +808,45 @@ class SafePrintedFilterExpression(SafeFilterExpression):
         if not _printable(context, obj):
             return _log_refusal(context, self.token, 'print')
         return obj
+
+
+class SafeURLNode(URLNode):
+    """{% url %} in a store template: reverse() turns every argument into text, so each must be printable. A refused
+    argument renders the whole tag as '' (and `as var` binds ''), never raising: the page still renders. An unknown view
+    name keeps Django's own behaviour. render() is Django 5.2's URLNode.render with that check added; re-check this
+    copy when Django is upgraded."""
+
+    def render(self, context):
+        from django.urls import NoReverseMatch, reverse
+
+        args = [arg.resolve(context) for arg in self.args]
+        kwargs = {k: v.resolve(context) for k, v in self.kwargs.items()}
+        for value in list(args) + list(kwargs.values()):
+            if not _printable(context, value):
+                _log_refusal(context, 'url', 'print')
+                if self.asvar:
+                    context[self.asvar] = ''
+                return ''
+        view_name = self.view_name.resolve(context)
+        try:
+            current_app = context.request.current_app
+        except AttributeError:
+            try:
+                current_app = context.request.resolver_match.namespace
+            except AttributeError:
+                current_app = None
+        url = ''
+        try:
+            url = reverse(view_name, args=args, kwargs=kwargs, current_app=current_app)
+        except NoReverseMatch:
+            if self.asvar is None:
+                raise
+        if self.asvar:
+            context[self.asvar] = url
+            return ''
+        if context.autoescape:
+            url = conditional_escape(url)
+        return url
 
 
 class SafeBlockTranslateNode(BlockTranslateNode):
@@ -805,7 +882,7 @@ class SafeVariableNode(VariableNode):
         return render_value_in_context(output, context)
 
 
-_PRINTING_TAG_NODES = (FirstOfNode, CycleNode, TranslateNode, BlockTranslateNode)
+_PRINTING_TAG_NODES = (FirstOfNode, CycleNode, TranslateNode, BlockTranslateNode, URLNode)
 
 
 def _mark_printing_tags(nodes):
@@ -825,6 +902,8 @@ def _mark_printing_tags(nodes):
             if node.counter is not None:
                 printed.append(node.counter)
             node.__class__ = SafeBlockTranslateNode
+        elif type(node) is URLNode:
+            node.__class__ = SafeURLNode
     for expression in printed:
         if isinstance(expression, SafeFilterExpression):
             expression.__class__ = SafePrintedFilterExpression
@@ -906,6 +985,28 @@ def project_payment_methods(value):
     return rows
 
 
+def _store_builtins(engine):
+    """The engine's builtin libraries without STORE_REFUSED_BUILTIN_TAGS: using one is an 'Invalid block tag'
+    TemplateSyntaxError at compile time. Cached per engine and builtins list."""
+    builtins = engine.template_builtins
+    cache = _type_cache.setdefault('store_builtins', {})
+    key = (id(engine), tuple(id(lib) for lib in builtins))
+    cached = cache.get(key)
+    if cached is None:
+        cached = []
+        for lib in builtins:
+            if STORE_REFUSED_BUILTIN_TAGS & set(lib.tags):
+                narrowed = Library()
+                narrowed.tags = {name: tag for name, tag in lib.tags.items() if name not in STORE_REFUSED_BUILTIN_TAGS}
+                narrowed.filters = dict(lib.filters)
+                lib = narrowed
+            cached.append(lib)
+        if len(cache) > 64:
+            cache.clear()
+        cache[key] = cached = (cached, builtins)  # keep the source list alive so its ids stay unique
+    return cached[0]
+
+
 class StoreTierTemplate(Template):
     """A template from a store-tier theme. Its variables are SafeVariables and its filter expressions
     SafeFilterExpressions; it renders with a reduced context.
@@ -919,7 +1020,7 @@ class StoreTierTemplate(Template):
         allowed = settings.THEME_STORE_ALLOWED_TAG_LIBRARIES
         libraries = {name: lib for name, lib in self.engine.template_libraries.items() if name in allowed}
         lexer = DebugLexer(self.source) if self.engine.debug else Lexer(self.source)
-        parser = Parser(lexer.tokenize(), libraries, self.engine.template_builtins, self.origin)
+        parser = Parser(lexer.tokenize(), libraries, _store_builtins(self.engine), self.origin)
         try:
             nodelist = parser.parse()
             self.extra_data = parser.extra_data

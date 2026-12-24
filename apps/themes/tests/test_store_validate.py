@@ -30,6 +30,7 @@ HOSTILE_CASES = {
     'forbidden-ssi.html': ('forbidden-tag', 3),
     'forbidden-debug.html': ('forbidden-tag', 3),
     'forbidden-templatetag.html': ('forbidden-tag', 3),
+    'forbidden-querystring.html': ('forbidden-tag', 3),  # reflects request.GET, prints values unchecked
     'tag-library.html': ('tag-library', 3),
     'inline-script.html': ('inline-script', 3),
     'inline-onerror.html': ('inline-script', 3),

@@ -23,7 +23,8 @@ from django.utils.functional import Promise
 from apps.themes.safe_template import is_denied_name, is_request_body, iter_filter_expressions, iter_variables
 
 # Checked on lexer tokens, not nodes: Django 5.x no longer has {% ssi %}, so it never compiles to a node.
-FORBIDDEN_TAGS = frozenset({'debug', 'ssi', 'templatetag'})
+# querystring (Django 5.1+): reflects request.GET into the page and prints its values without the render guard.
+FORBIDDEN_TAGS = frozenset({'debug', 'ssi', 'templatetag', 'querystring'})
 FORBIDDEN_FILTERS = frozenset({'pprint', 'stringformat'})
 DICTSORT_FILTERS = frozenset({'dictsort', 'dictsortreversed'})
 ALWAYS_REFUSED_PREFIXES = ('admin/', 'dashboard/', 'oscar/dashboard/')
