@@ -12,8 +12,11 @@ Logs and return values carry counts only: quarantine keys contain tenant ids and
 import logging
 import random
 
+from datetime import timedelta
+
 from celery import shared_task
 from django.db import InterfaceError, OperationalError
+from django.utils import timezone
 from django_tenants.utils import get_public_schema_name, schema_context
 
 from apps.themes import services, store_services
@@ -29,6 +32,7 @@ BACKOFF_BASE_SECONDS = 30
 BACKOFF_MAX_SECONDS = 600
 JITTER_FRACTION = 0.1
 QUARANTINE_MAX_AGE_HOURS = 24
+STALE_JOB_HOURS = 25  # a queued/processing job older than this is dead: retries total well under an hour
 LOOKUP_CHUNK = 500
 # Errors worth another attempt: the scanner is down, or the database dropped the connection for a moment.
 # Caveat: process_upload turns an unexpected error raised after the job is claimed (including a DB error during
@@ -81,16 +85,35 @@ def _statuses_by_key(keys):
     return found
 
 
+def _fail_stale_jobs():
+    """Mark jobs stuck queued/processing for over STALE_JOB_HOURS (a lost task, a worker that died, exhausted retries
+    with the database down) failed with rule `stale`, so their keys are reaped like any failed job's."""
+    cutoff = timezone.now() - timedelta(hours=STALE_JOB_HOURS)
+    count = 0
+    stuck = ThemeUploadJob.objects.filter(
+        status__in=(ThemeUploadJob.STATUS_QUEUED, ThemeUploadJob.STATUS_PROCESSING), created_at__lte=cutoff)
+    for job in stuck.select_related('tenant'):
+        try:
+            store_services._fail(job, job.tenant, [store_services._error(
+                'stale', 'The upload did not finish in time. Upload the theme again.')])
+            count += 1
+        except Exception as error:  # noqa: BLE001
+            logger.error('Could not fail stale store theme upload job %s (%s).', job.pk, type(error).__name__)
+    return count
+
+
 @shared_task(name='themes.cleanup_quarantine', queue=QUEUE)
 def cleanup_quarantine():
     """Delete quarantined packages older than 24 h whose job failed (kept that long for support), whose job already
     finished (a best-effort delete that failed), or that have no job row at all (a crash between put and create).
-    A key whose job is queued or processing is never deleted, however old. Also removes `.tmp-*` files left by
+    A key whose job is queued or processing is never deleted, unless the job is itself over 25 h old: such jobs are
+    first marked failed (rule `stale`). Also removes `.tmp-*` files left by
     crashed uploads. Returns counts only."""
     quarantine = get_quarantine()
     deletable = (ThemeUploadJob.STATUS_FAILED, ThemeUploadJob.STATUS_SUCCEEDED)
     deleted = errors = temp_files = 0
     with schema_context(get_public_schema_name()):
+        stale = _fail_stale_jobs()
         keys = quarantine.older_than(QUARANTINE_MAX_AGE_HOURS)
         statuses = _statuses_by_key(keys)
         for key in keys:
@@ -108,8 +131,9 @@ def cleanup_quarantine():
                     temp_files += 1
                 except Exception:  # noqa: BLE001
                     errors += 1
-    logger.info('Quarantine cleanup: deleted=%d temp_files=%d errors=%d', deleted, temp_files, errors)
-    return {'deleted': deleted, 'temp_files': temp_files, 'errors': errors}
+    logger.info('Quarantine cleanup: deleted=%d temp_files=%d stale_jobs=%d errors=%d', deleted, temp_files, stale,
+                errors)
+    return {'deleted': deleted, 'temp_files': temp_files, 'stale_jobs': stale, 'errors': errors}
 
 
 # --- daily and on subscription change: entitlement enforcement ----------------------------------------------
@@ -137,7 +161,7 @@ def enforce_custom_theme_entitlements(tenant_id=None):
     not stop the rest. Versions, files and allowances are kept, so regaining the feature brings the themes back."""
     from apps.dashboard.store_themes.constants import FEATURE
     from apps.subscriptions.resolver import has_feature
-    moved = cleared = errors = 0
+    moved = cleared = errors = 0  # a store that turned out to need nothing counts as none of them
     with schema_context(get_public_schema_name()):
         pins = TenantThemePin.objects.filter(version__theme__tier=Theme.TIER_STORE)
         if tenant_id is not None:
@@ -149,10 +173,10 @@ def enforce_custom_theme_entitlements(tenant_id=None):
                 if pin is None or has_feature(pin.tenant, FEATURE):
                     continue
                 target = _fallback_version(pin.tenant, pin)
-                result = services.system_repin(pin.tenant, target, reason='custom-themes-feature-off')
-                if target is not None and result is not None:
+                outcome = services.system_repin(pin.tenant, target, reason=services.REASON_FEATURE_LOST)
+                if outcome == services.REPIN_MOVED:
                     moved += 1
-                elif result is None and target is None:
+                elif outcome == services.REPIN_CLEARED:
                     cleared += 1
             except Exception as error:  # noqa: BLE001
                 errors += 1

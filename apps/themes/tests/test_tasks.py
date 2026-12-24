@@ -152,7 +152,28 @@ class CleanupTests(EagerMixin, StoreServiceTestCase):
         self.assertTrue(self.exists(processing.quarantine_key))
         self.assertTrue(self.exists(orphan_new))
         self.assertEqual(result['deleted'], 2)
-        self.assertEqual(set(result), {'deleted', 'temp_files', 'errors'})
+        self.assertEqual(set(result), {'deleted', 'temp_files', 'stale_jobs', 'errors'})
+
+    def test_jobs_stuck_over_25_hours_are_failed_stale_and_their_keys_deleted(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        stuck = {}
+        for status in (ThemeUploadJob.STATUS_QUEUED, ThemeUploadJob.STATUS_PROCESSING):
+            job = self.job_with_status(status)
+            ThemeUploadJob.objects.filter(pk=job.pk).update(created_at=timezone.now() - timedelta(hours=26))
+            stuck[status] = job
+        recent = self.job_with_status(ThemeUploadJob.STATUS_PROCESSING)
+        ThemeUploadJob.objects.filter(pk=recent.pk).update(created_at=timezone.now() - timedelta(hours=24))
+        with self.assertLogs('primzel.audit'):
+            result = tasks.cleanup_quarantine.apply(throw=True).result
+        self.assertEqual(result['stale_jobs'], 2)
+        for job in stuck.values():
+            job.refresh_from_db()
+            self.assert_failed(job, 'stale')
+            self.assertFalse(self.exists(job.quarantine_key))
+        recent.refresh_from_db()
+        self.assertEqual(recent.status, ThemeUploadJob.STATUS_PROCESSING)
+        self.assertTrue(self.exists(recent.quarantine_key))
 
     def test_other_tenants_orphan_is_also_reaped_but_jobs_are_matched_by_key(self):
         queued = self.job_with_status(ThemeUploadJob.STATUS_QUEUED)
@@ -238,6 +259,9 @@ class EnforcementTests(EagerMixin, StoreServiceTestCase):
         self.assertIn('user_id=None', line)
         self.assertIn('result=ok', line)
         self.assertIn(f'tenant_schema={self.tenant.schema_name}', line)
+        self.assertIn('reason=feature_lost', line)
+        self.assertIn(f'theme={self.store_version.theme.name} version=1.0.0', line)
+        self.assertIn(f'to_theme={self.platform.theme.name} to_version={self.platform.version}', line)
         self.assertEqual(Theme.objects.get(pk=self.store_version.theme_id).tier, Theme.TIER_STORE)
         self.assertTrue(TenantThemeAllowance.objects.filter(tenant=self.tenant,
                                                             theme=self.store_version.theme).exists())
@@ -245,9 +269,10 @@ class EnforcementTests(EagerMixin, StoreServiceTestCase):
     def test_no_previous_version_deletes_the_pin(self):
         self.pin_store(self.tenant, self.store_version)
         set_entitlement(self.tenant, FEATURE, False)
-        with self.assertLogs('primzel.audit'):
+        with self.assertLogs('primzel.audit') as logs:
             tasks.enforce_custom_theme_entitlements.apply(throw=True)
         self.assertIsNone(self.pin_of(self.tenant))
+        self.assertIn('to_theme=- to_version=-', '\n'.join(logs.output))
         self.assertTrue(ThemeVersion.objects.filter(pk=self.store_version.pk).exists())
 
     def test_previous_version_that_is_store_tier_deletes_the_pin(self):
@@ -324,16 +349,81 @@ class EnforcementTests(EagerMixin, StoreServiceTestCase):
         self.assertEqual(self.pin_of(self.other).version_id, self.platform_b.pk)
         self.assertEqual(result['errors'], 1)
 
+    def repin(self, target, tenant=None):
+        with schema_context('public'):
+            return services.system_repin(tenant or self.tenant, target, reason='feature_lost')
+
     def test_system_repin_refuses_store_tier_target(self):
         self.pin_store(self.tenant, self.store_version, previous=self.platform)
+        set_entitlement(self.tenant, FEATURE, False)
         other_store = self.approved_store_version(self.tenant, 'acme-test-second')
-        with self.assertRaises(NotAllowed):
-            services.system_repin(self.tenant, other_store, reason='entitlement')
+        with self.assertRaises(NotAllowed), self.assertLogs('primzel.audit') as logs:
+            self.repin(other_store)
+        self.assertIn('result=denied', logs.output[0])
+        self.assertEqual(self.pin_of(self.tenant).version_id, self.store_version.pk)
+
+    def test_system_repin_refuses_unapproved_or_unallowed_targets(self):
+        self.pin_store(self.tenant, self.store_version, previous=self.platform)
+        set_entitlement(self.tenant, FEATURE, False)
+        ThemeVersion.objects.filter(pk=self.platform.pk).update(status=ThemeVersion.STATUS_REVOKED)
+        self.platform.refresh_from_db()
+        with self.assertRaises(NotAllowed), self.assertLogs('primzel.audit'):
+            self.repin(self.platform)
+        ThemeVersion.objects.filter(pk=self.platform.pk).update(status=ThemeVersion.STATUS_APPROVED)
+        self.platform.refresh_from_db()
+        TenantThemeAllowance.objects.filter(tenant=self.tenant, theme=self.platform.theme).delete()
+        with self.assertRaises(NotAllowed), self.assertLogs('primzel.audit'):
+            self.repin(self.platform)
+        self.assertEqual(self.pin_of(self.tenant).version_id, self.store_version.pk)
+
+    def test_system_repin_refuses_to_run_inside_a_request(self):
+        self.pin_store(self.tenant, self.store_version, previous=self.platform)
+        set_entitlement(self.tenant, FEATURE, False)
+        with self.assertRaises(NotAllowed), self.assertLogs('primzel.audit') as logs:
+            services.system_repin(self.tenant, None, reason='feature_lost')  # connection is on the store schema
+        self.assertIn('result=denied', logs.output[0])
         self.assertEqual(self.pin_of(self.tenant).version_id, self.store_version.pk)
 
     def test_system_repin_leaves_a_non_store_pin_alone(self):
         TenantThemePin.objects.create(tenant=self.tenant, version=self.platform)
-        self.assertIsNone(services.system_repin(self.tenant, None, reason='entitlement'))
+        set_entitlement(self.tenant, FEATURE, False)
+        self.assertEqual(self.repin(None), services.REPIN_NOOP)
+        self.assertEqual(self.pin_of(self.tenant).version_id, self.platform.pk)
+
+    def test_feature_regained_under_the_lock_changes_nothing(self):
+        self.pin_store(self.tenant, self.store_version, previous=self.platform)
+        set_entitlement(self.tenant, FEATURE, False)
+        # The task sees the feature off; by the time the pin is locked it is back.
+        with mock.patch('apps.subscriptions.resolver.has_feature', side_effect=[False, True]):
+            result = tasks.enforce_custom_theme_entitlements.apply(throw=True).result
+        pin = self.pin_of(self.tenant)
+        self.assertEqual((pin.version_id, pin.lock_version), (self.store_version.pk, 1))
+        self.assertEqual((result['moved'], result['cleared']), (0, 0))
+
+    def test_noop_is_not_counted_as_cleared(self):
+        self.pin_store(self.tenant, self.store_version)
+        set_entitlement(self.tenant, FEATURE, False)
+        with mock.patch('apps.themes.services.system_repin', return_value=services.REPIN_NOOP):
+            result = tasks.enforce_custom_theme_entitlements.apply(throw=True).result
+        self.assertEqual((result['moved'], result['cleared']), (0, 0))
+
+    def test_store_in_grace_keeps_its_store_theme(self):
+        import datetime
+        from apps.subscriptions.models import TenantSubscription
+        today = datetime.date.today()
+        self.pin_store(self.tenant, self.store_version, previous=self.platform)
+        TenantSubscription.objects.filter(tenant=self.tenant).update(
+            current_period_end=today - datetime.timedelta(days=2), grace_until=today + datetime.timedelta(days=5))
+        from django.core.cache import cache
+        cache.clear()
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            tasks.enforce_custom_theme_entitlements.apply(throw=True)
+        self.assertEqual(self.pin_of(self.tenant).version_id, self.store_version.pk)
+        # Grace over: the legacy tier's feature no longer applies (fallback tier has none) and the pin moves.
+        TenantSubscription.objects.filter(tenant=self.tenant).update(grace_until=today - datetime.timedelta(days=1))
+        cache.clear()
+        with self.assertLogs('primzel.audit'):
+            tasks.enforce_custom_theme_entitlements.apply(throw=True)
         self.assertEqual(self.pin_of(self.tenant).version_id, self.platform.pk)
 
 

@@ -16,9 +16,11 @@ from django.db import connection
 
 audit_logger = logging.getLogger('primzel.audit')
 TARGET_RE = re.compile(r'^[0-9A-Za-z-]{1,64}$')
+FIELD_RE = re.compile(r'^[0-9A-Za-z._-]{1,64}$')  # theme names, versions and reason codes
 
 
-def audit(action, *, theme='-', version='-', user=None, result='ok', schema=None, target_id=None):
+def audit(action, *, theme='-', version='-', user=None, result='ok', schema=None, target_id=None, to_theme=None,
+          to_version=None, reason=None):
     line = 'themes_audit action=%s theme=%s version=%s tenant_schema=%s user_id=%s result=%s'
     args = [action, theme, version, schema or getattr(connection, 'schema_name', '-'), getattr(user, 'pk', None),
             result]
@@ -26,4 +28,9 @@ def audit(action, *, theme='-', version='-', user=None, result='ok', schema=None
         target = str(target_id)
         line += ' target_id=%s'
         args.append(target if TARGET_RE.match(target) else 'invalid')
+    for label, value in (('to_theme', to_theme), ('to_version', to_version), ('reason', reason)):
+        if value is not None:
+            text = str(value)
+            line += f' {label}=%s'
+            args.append(text if FIELD_RE.match(text) else 'invalid')
     audit_logger.info(line, *args)

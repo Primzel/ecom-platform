@@ -87,10 +87,15 @@ services:
     # (--prefetch-multiplier=1) so a slow scan never blocks other jobs. Also runs the daily quarantine cleanup and
     # entitlement enforcement. The default worker (-Q celery_app) does not consume this queue.
     command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h --workdir /src/backend/; sleep 2; done'
+    # The worker must see the same files as web: a file:// THEME_QUARANTINE / THEME_STORE / THEME_CACHE_DIR (defaults
+    # live under the source tree) only works because both containers mount the same source volume below. Anywhere that
+    # is not shared (separate hosts, production) those must be s3:// URLs.
     container_name: com.oscar.celery_worker_themes
     build: .
     stdin_open: true
     tty: true
+    volumes:
+      - './:/src/backend/'
     links:
       - redis
       - postgres
@@ -106,6 +111,8 @@ services:
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
       THEME_CLAMD_ADDRESS: tcp://clamd:3310
+      PRIMZEL_DEBUG: 'True'
+      AWS_S3_ENDPOINT_URL: http://com.localstack.s3:4566/
     networks:
       - primzel-docker-network
   celery_beat:
