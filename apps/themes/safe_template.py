@@ -7,9 +7,11 @@ code. Everything here is module-level and adds no database queries.
 """
 import inspect
 import logging
+from collections.abc import Mapping, MappingView, Sequence
 from types import ModuleType
 
 from django.conf import LazySettings, Settings, settings
+from django.core.paginator import Page
 from django.db import models
 from django.db.models.manager import BaseManager
 from django.db.models.query import RawQuerySet
@@ -26,20 +28,27 @@ from django.template.exceptions import TemplateSyntaxError
 from django.template.library import Library
 from django.template.loaders.base import Loader
 from django.utils.functional import LazyObject
+from django.utils.safestring import SafeData, mark_safe
+from django.utils.timezone import template_localtime
 
 logger = logging.getLogger('primzel.themes')
 
 # The brief's names, plus request.environ (the WSGI environ: under runserver it copies os.environ, secrets included),
-# request.headers (Cookie, Authorization) and the user's session auth hashes (derived from the password hash).
+# request.headers (Cookie, Authorization), the user's session auth hashes (derived from the password hash) and
+# PaymentMethod's encrypted secret_key / signing_secret_key (decrypted on access; `payment_methods` is an allowed root).
 DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META', 'COOKIES', 'password',
                           'site', 'domain_url', 'domains',
-                          'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash'})
+                          'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
+                          'secret_key', 'signing_secret_key'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the
 # unreduced context, {{ form.renderer.engine.engine }} the template engine.
 _INTERNAL_TYPES = (BaseContext, Node, NodeList, Template, Origin, Engine, BaseEngine, Loader, Library, Parser,
                    LazySettings, Settings, ModuleType)
-_SEQUENCE_TYPES = (list, tuple, set, frozenset)
+# Container walk for shared objects: depth and element budget per check. Exceeding either fails closed (refused).
+_HOLDS_SHARED_DEPTH = 6
+_HOLDS_SHARED_BUDGET = 10000
+_NOT_CONTAINERS = (str, bytes, bytearray, range, memoryview)
 
 # Refusals are logged once per (template, variable, part). Bounded so a hostile theme can't grow it without limit.
 _logged = set()
@@ -65,19 +74,59 @@ def touches_shared_schema(value):
     return False
 
 
+def holds_shared(value):
+    """True if `value` is shared-schema data or a container holding some, at any depth up to _HOLDS_SHARED_DEPTH.
+
+    Walks Mapping values, MappingViews, sets, Sequences (lists, tuples, custom sequences; not strings or ranges) and a
+    Page's object_list. Querysets, managers and generators are never iterated (no queries, nothing consumed): a
+    queryset is judged by its model. A container nested deeper than the limit, or more than _HOLDS_SHARED_BUDGET
+    elements in one check, fails closed. Cost: at most one isinstance chain per element, bounded by the budget.
+    """
+    budget = [_HOLDS_SHARED_BUDGET]
+
+    def walk(item, depth):
+        if touches_shared_schema(item):
+            return True
+        if isinstance(item, Page):
+            item = item.object_list
+            if touches_shared_schema(item):
+                return True
+        if isinstance(item, _NOT_CONTAINERS) or isinstance(item, (models.QuerySet, BaseManager, RawQuerySet)):
+            return False
+        if isinstance(item, Mapping):
+            children = item.values()
+        elif isinstance(item, (MappingView, set, frozenset, Sequence)):
+            children = item
+        else:
+            return False
+        if depth >= _HOLDS_SHARED_DEPTH:
+            return len(children) > 0
+        for child in children:
+            budget[0] -= 1
+            if budget[0] < 0 or walk(child, depth + 1):
+                return True
+        return False
+
+    return walk(value, 0)
+
+
 def _blocked(value, is_root):
-    """True if a lookup may not produce `value`."""
-    if touches_shared_schema(value):
-        return True
+    """True if a lookup or filter may not produce `value`."""
     if not is_root and isinstance(value, _INTERNAL_TYPES):
         return True
-    # A plain list or dict of shared objects would render their reprs ({{ product.stores }}). Shallow only;
-    # querysets and generators are not iterated here.
-    if isinstance(value, _SEQUENCE_TYPES):
-        return any(touches_shared_schema(item) for item in value)
-    if isinstance(value, dict):
-        return any(touches_shared_schema(item) for item in value.values())
-    return False
+    # Shared objects, and containers holding them at any depth: {{ product.meta }} would render <Tenant: …> reprs and
+    # |first, |last, |join would unwrap them.
+    return holds_shared(value)
+
+
+def _log_refusal(context, variable, part):
+    key = (getattr(context, STORE_TEMPLATE_ATTR, None) or '-', variable, part)
+    if key not in _logged:
+        if len(_logged) >= _LOGGED_MAX:
+            _logged.clear()
+        _logged.add(key)
+        logger.warning('store_theme_lookup_refused template=%s variable=%s part=%s', *key)
+    return ''
 
 
 class SafeVariable(Variable):
@@ -152,13 +201,60 @@ class SafeVariable(Variable):
         return current
 
     def _refuse(self, context, part):
-        key = (getattr(context, STORE_TEMPLATE_ATTR, None) or '-', self.var, part)
-        if key not in _logged:
-            if len(_logged) >= _LOGGED_MAX:
-                _logged.clear()
-            _logged.add(key)
-            logger.warning('store_theme_lookup_refused template=%s variable=%s part=%s', *key)
-        return ''
+        return _log_refusal(context, self.var, part)
+
+
+class SafeFilterExpression(FilterExpression):
+    """FilterExpression that runs the barrier after every filter (so on the final value too). The resolved variable
+    itself is checked by SafeVariable.
+
+    resolve() is Django 5.2's FilterExpression.resolve with those checks added. A blocked value stops the chain and
+    renders '' (logged once per template and expression). This covers {{ }}, {% if %}, {% for %}, {% with %},
+    {% include … with %} and every tag argument, so tags and included platform templates never receive a shared
+    object a filter unwrapped. Re-check this copy when Django is upgraded.
+    """
+
+    __slots__ = ()  # FilterExpression uses __slots__; the layout must match for the __class__ switch.
+
+    def resolve(self, context, ignore_failures=False):
+        if self.is_var:
+            try:
+                obj = self.var.resolve(context)
+            except VariableDoesNotExist:
+                if ignore_failures:
+                    obj = None
+                else:
+                    string_if_invalid = context.template.engine.string_if_invalid
+                    if string_if_invalid:
+                        if '%s' in string_if_invalid:
+                            return string_if_invalid % self.var
+                        else:
+                            return string_if_invalid
+                    else:
+                        obj = string_if_invalid
+        else:
+            obj = self.var
+        # The resolved variable was already checked by SafeVariable (every Variable here is one); literals are text.
+        for func, args in self.filters:
+            arg_vals = []
+            for lookup, arg in args:
+                if not lookup:
+                    arg_vals.append(mark_safe(arg))
+                else:
+                    arg_vals.append(arg.resolve(context))
+            if getattr(func, 'expects_localtime', False):
+                obj = template_localtime(obj, context.use_tz)
+            if getattr(func, 'needs_autoescape', False):
+                new_obj = func(obj, autoescape=context.autoescape, *arg_vals)
+            else:
+                new_obj = func(obj, *arg_vals)
+            if getattr(func, 'is_safe', False) and isinstance(obj, SafeData):
+                obj = mark_safe(new_obj)
+            else:
+                obj = new_obj
+            if _blocked(obj, is_root=False):
+                return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
+        return obj
 
 
 _WALK_MODULES = ('django.template', 'oscar', 'apps.', 'primzel')
@@ -169,6 +265,19 @@ def iter_variables(nodelist):
     """Every Variable in a compiled nodelist: {{ }}, filter arguments, tag arguments, if-conditions, and Variables a
     tag keeps in its own attributes. Walks every Node (whatever library it comes from), containers, and helper
     objects from Django's template package, Oscar and this project. Never walks into other templates or the engine."""
+    for obj in _iter_expressions(nodelist):
+        if isinstance(obj, Variable):
+            yield obj
+
+
+def iter_filter_expressions(nodelist):
+    """Every FilterExpression in a compiled nodelist (same walk as iter_variables)."""
+    for obj in _iter_expressions(nodelist):
+        if isinstance(obj, FilterExpression):
+            yield obj
+
+
+def _iter_expressions(nodelist):
     seen = set()
 
     def walk(obj, depth=0):
@@ -178,6 +287,7 @@ def iter_variables(nodelist):
         if isinstance(obj, Variable):
             yield obj
         elif isinstance(obj, FilterExpression):
+            yield obj
             if isinstance(obj.var, Variable):
                 yield obj.var
             for _func, args in obj.filters:
@@ -199,7 +309,8 @@ def iter_variables(nodelist):
 
 
 class StoreTierTemplate(Template):
-    """A template from a store-tier theme. Its variables are SafeVariables; it renders with a reduced context.
+    """A template from a store-tier theme. Its variables are SafeVariables and its filter expressions
+    SafeFilterExpressions; it renders with a reduced context.
 
     It compiles with only THEME_STORE_ALLOWED_TAG_LIBRARIES loadable and refuses {% debug %}, so the upload lint is
     not the only line of defence.
@@ -220,8 +331,8 @@ class StoreTierTemplate(Template):
             if self.engine.debug and getattr(e, 'token', None) is not None:
                 e.template_debug = self.get_exception_info(e, e.token)
             raise
-        for variable in iter_variables(nodelist):
-            variable.__class__ = SafeVariable
+        for obj in _iter_expressions(nodelist):
+            obj.__class__ = SafeVariable if isinstance(obj, Variable) else SafeFilterExpression
         return nodelist
 
     def _render(self, context):
@@ -229,7 +340,7 @@ class StoreTierTemplate(Template):
         # Lazy values (user, csrf_token) are not forced here: that could add a query or set the CSRF cookie. If one
         # wraps shared data, SafeVariable refuses it when the template uses it.
         hidden = {name: '' for name, value in context.flatten().items()
-                  if name not in allowed or (not isinstance(value, LazyObject) and touches_shared_schema(value))}
+                  if name not in allowed or (not isinstance(value, LazyObject) and holds_shared(value))}
         # One pushed dict shadows every other name ('' renders empty and is falsy), so platform templates this one
         # extends or includes see the reduced context too. render_context and block context are untouched; the
         # caller's context is restored on exit.

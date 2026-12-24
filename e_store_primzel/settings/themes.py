@@ -56,8 +56,13 @@ THEME_SHARED_ONLY_APP_LABELS = frozenset({
 
 # The only context root names a store-tier template (and the platform templates it extends or includes) can see.
 # Names the template binds itself ({% for %}, {% with %}, `as`) work as usual. Tuned against every storefront page.
+# Not `view`: {{ view.get_context_data }} would bypass this list and get_queryset/get_object re-run queries.
 THEME_STORE_CONTEXT_ROOTS = frozenset({
-    'True', 'False', 'None', 'product', 'products', 'category', 'page_obj', 'paginator', 'basket', 'order',
-    'store_settings', 'menus', 'banners', 'messages', 'csrf_token', 'LANGUAGE_CODE', 'request', 'user', 'form',
-    'view', 'block', 'theme_preview',
+    'True', 'False', 'None', 'block', 'csrf_token', 'LANGUAGE_CODE', 'messages', 'request', 'user', 'form',
+    # Catalogue, basket and checkout views
+    'product', 'products', 'category', 'page_obj', 'paginator', 'summary', 'num_results', 'basket', 'order',
+    'flatpage',
+    # Context processors: store settings (setting, payment_methods, footer), Oscar metadata, search, checkout, preview
+    'setting', 'payment_methods', 'footer', 'shop_name', 'shop_tagline', 'homepage_url', 'language_neutral_url_path',
+    'search_form', 'anon_checkout_allowed', 'theme_preview',
 })

@@ -357,3 +357,119 @@ class LoaderTierTests(ClearLogOnceMixin, TenantTestCase):
     def test_unknown_tier_fails_closed(self):
         self.activate('acme-test-unknown')
         self.assertIsInstance(get_template('acme_test/guard.html').template, StoreTierTemplate)
+
+
+class OpaqueRows:
+    """An indexable, iterable object that is not a list, tuple, Sequence or Mapping: the container walk can't see
+    inside it, so only the filter barrier stops a filter from unwrapping what it holds."""
+
+    def __init__(self, *items):
+        self._items = list(items)
+
+    def __getitem__(self, index):
+        return self._items[index]
+
+    def __iter__(self):
+        return iter(self._items)
+
+    def __len__(self):
+        return len(self._items)
+
+
+class FilterBarrierTests(ClearLogOnceMixin, TenantTestCase):
+    """Fix round 1: filters may not unwrap shared objects, and nested containers are checked recursively."""
+
+    def assert_no_tenant(self, rendered):
+        self.assertNotIn(self.tenant.schema_name, rendered)
+        self.assertNotIn(self.tenant.name, rendered)
+        self.assertNotIn('Tenant', rendered)
+
+    def test_filters_that_unwrap_a_shared_object_render_empty(self):
+        product = SimpleNamespace(rows=OpaqueRows(self.tenant), nested=OpaqueRows(OpaqueRows(self.tenant)),
+                                  title='ACME-TEST')
+        for source in ('{{ product.rows|first }}', '{{ product.rows|last }}', '{{ product.nested|first|first }}', '{{ product.rows|slice:":1" }}',
+                       '{% with t=product.rows|first %}{{ t }}{% endwith %}',
+                       '{% if product.rows|first %}leak{% endif %}'):
+            with self.subTest(source=source):
+                self.assertEqual(store_render(source, {'product': product}), '')
+        self.assertEqual(store_render('{{ product.title|first }}', {'product': product}), 'A')
+
+    def test_nested_containers_of_shared_objects_render_empty(self):
+        from django.core.paginator import Paginator
+        page = Paginator([self.tenant], 10).page(1)
+        product = SimpleNamespace(gen=[[self.tenant]], meta={'a': {'t': self.tenant}},
+                                  pairs=((('x', self.tenant),),), page=page, title='ACME-TEST')
+        for source in ('{{ product.gen|first|first }}', '{{ product.gen }}', '{{ product.meta }}',
+                       '{{ product.meta.a }}', '{{ product.meta.a.t.name }}', '{{ product.pairs }}',
+                       '{{ product.page }}', '{{ product.page|first }}', '{{ product.page.object_list }}',
+                       '{% for t in product.page %}{{ t }}{% endfor %}', '{{ product.gen|join:"," }}',
+                       '{{ product.meta.values|join:"," }}', '{{ product.meta|pprint }}',
+                       '{{ product.meta|stringformat:"r" }}', '{{ product.pairs|last|last }}'):
+            with self.subTest(source=source):
+                self.assert_no_tenant(store_render(source, {'product': product}))
+        self.assertEqual(store_render('{{ product.title|lower }}', {'product': product}), 'acme-test')
+
+    def test_shared_objects_in_allowed_roots_are_hidden_even_when_nested(self):
+        self.assertEqual(store_render('{{ product }}|{{ product|first }}', {'product': [[self.tenant]]}), '|')
+
+    def test_include_with_a_filtered_value_does_not_pass_the_object(self):
+        engine = Engine(loaders=[('django.template.loaders.locmem.Loader', {
+            'inc.html': '[{{ x }}|{{ x.name }}|{{ x.schema_name }}]'})])
+        product = SimpleNamespace(rows=OpaqueRows(self.tenant))
+        rendered = store_render('{% include "inc.html" with x=product.rows|first %}', {'product': product},
+                                engine=engine)
+        self.assertEqual(rendered, '[||]')
+
+    def test_tag_arguments_do_not_receive_unwrapped_shared_objects(self):
+        engine = Engine(loaders=[('django.template.loaders.locmem.Loader', {
+            'inc.html': '{{ x }}'})])
+        product = SimpleNamespace(rows=OpaqueRows(self.tenant))
+        rendered = store_render('{% firstof product.rows|first "none" %}', {'product': product}, engine=engine)
+        self.assertEqual(rendered, 'none')
+
+    def test_filter_refusal_is_logged_once(self):
+        product = SimpleNamespace(rows=OpaqueRows(self.tenant))
+        with self.assertLogs('primzel.themes', 'WARNING') as logs:
+            for _ in range(3):
+                store_render('{{ product.rows|first }}', {'product': product})
+        self.assertEqual(len(logs.records), 1)
+
+    def test_very_large_containers_fail_closed(self):
+        big = list(range(safe_template._HOLDS_SHARED_BUDGET + 1))
+        self.assertEqual(store_render('{{ product|length }}', {'product': big}), '0')
+        self.assertEqual(store_render('{{ product|length }}', {'product': big[:100]}), '100')
+
+
+class StoreContextRootsTests(ClearLogOnceMixin, SimpleTestCase):
+    def test_view_is_not_an_allowed_root(self):
+        view = SimpleNamespace(get_context_data=lambda: {'sandbox_secret': SECRET},
+                               get_queryset=lambda: SECRET, get_object=lambda: SECRET)
+        source = '[{{ view.get_context_data }}|{{ view.get_context_data.sandbox_secret }}|{{ view.get_object }}]'
+        self.assertEqual(store_render(source, {'view': view}), '[||]')
+        self.assertNotIn('view', settings.THEME_STORE_CONTEXT_ROOTS)
+
+    def test_roots_match_the_real_store_context(self):
+        roots = settings.THEME_STORE_CONTEXT_ROOTS
+        for name in ('setting', 'footer', 'payment_methods', 'homepage_url', 'search_form', 'summary'):
+            self.assertIn(name, roots)
+        for name in ('view', 'store_settings', 'menus', 'banners', 'perms'):
+            self.assertNotIn(name, roots)
+
+    def test_payment_method_secrets_never_render(self):
+        methods = [SimpleNamespace(title='ACME-TEST Pay', secret_key=SECRET, signing_secret_key=SECRET,
+                                   publishable_key='pk_acme_test')]
+        source = ('{% for m in payment_methods %}{{ m.title }}|{{ m.secret_key }}|{{ m.signing_secret_key }}'
+                  '{% endfor %}')
+        self.assertEqual(store_render(source, {'payment_methods': methods}), 'ACME-TEST Pay||')
+
+
+class LoaderQueryTests(LoaderTierTests):
+    def test_store_tier_adds_no_queries(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.activate('platform')
+        with CaptureQueriesContext(connection) as platform_queries:
+            render_to_string('acme_test/guard.html', self.context())
+        self.activate('store')
+        with self.assertNumQueries(len(platform_queries)):
+            render_to_string('acme_test/guard.html', self.context())
