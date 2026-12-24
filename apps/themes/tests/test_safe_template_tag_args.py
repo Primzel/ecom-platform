@@ -1,9 +1,11 @@
 """Final review, Important 4 (org rule 1, ledger 13b): simple- and inclusion-tag arguments and {% url %}'s view name
-get the printable check, and a TypeError or ValueError raised while rendering a store-tier template is logged without
-its message (class name and template name only). All data is obviously fake (ACME-TEST)."""
+get the printable check, and any exception raised while rendering a store-tier template is logged without its
+message (class name and template name only) and replaced by a generic StoreRenderError. All data is obviously fake (ACME-TEST)."""
 import logging
+from unittest import mock
 
 from django.template import Context
+from django.urls import NoReverseMatch
 
 from apps.themes import safe_template
 from apps.themes.safe_template import StoreTierTemplate
@@ -92,12 +94,43 @@ class RenderErrorScrubTests(AddressRows):
         capture = RootCapture()
         logging.getLogger().addHandler(capture)
         self.addCleanup(logging.getLogger().removeHandler, capture)
-        with self.assertLogs('primzel.themes', level='ERROR') as logs, self.assertRaises(getattr(safe_template, 'StoreRenderError', ()) or Exception) as caught:
+        with self.assertLogs('primzel.themes', level='ERROR') as logs, \
+                self.assertRaises(safe_template.StoreRenderError) as caught:
             template.render(Context({'value': 'ACME-OTHER secret', 'other': 1}))
         self.assertIn('store_theme_render_error template=acme-test/scrub.html error=', logs.output[-1])
         self.assertNotIn('ACME-OTHER', str(caught.exception))
         self.assertIsNone(caught.exception.__context__)
         self.assertTrue(caught.exception.__suppress_context__ or caught.exception.__context__ is None)
-        self.assertIsInstance(caught.exception, TypeError)
-        self.assertIsInstance(caught.exception, ValueError)
         self.assertNotIn('ACME-OTHER', '\n'.join(capture.lines))
+
+    def test_every_exception_class_is_scrubbed_including_no_reverse_match(self):
+        email = 'acme-test-owner@example.test'
+        template = StoreTierTemplate('{% url contact %}', engine=django_engine(), name='acme-test/url-scrub.html')
+        capture = RootCapture()
+        logging.getLogger().addHandler(capture)
+        self.addCleanup(logging.getLogger().removeHandler, capture)
+        with self.assertLogs('primzel.themes', level='ERROR') as logs, \
+                self.assertRaises(safe_template.StoreRenderError) as caught:
+            template.render(Context({'contact': email}))
+        error = caught.exception
+        self.assertEqual(logs.output[-1].split(':', 2)[-1],
+                         'store_theme_render_error template=acme-test/url-scrub.html error=NoReverseMatch')
+        self.assertNotIsInstance(error, NoReverseMatch)  # Django's handlers and Sentry see the generic class only
+        self.assertNotIn(email, str(error))
+        self.assertIsNone(error.__context__)
+        self.assertIsNone(error.__cause__)
+        self.assertNotIn(email, '\n'.join(capture.lines))
+        # The DEBUG error page: the exception shown, and any chained one, carry no message from the original.
+        from django.views.debug import ExceptionReporter
+        reporter = ExceptionReporter(None, type(error), error, error.__traceback__)
+        data = reporter.get_traceback_data()
+        self.assertNotIn(email, str(data.get('exception_value')))
+        self.assertEqual({frame.get('exc_cause') for frame in reporter.get_traceback_frames()}, {None})
+
+    def test_nested_store_errors_are_not_wrapped_twice(self):
+        inner = safe_template.StoreRenderError(KeyError)
+        template = StoreTierTemplate('{{ boom }}', engine=django_engine(), name='acme-test/nested.html')
+        with mock.patch.object(StoreTierTemplate, '_render_guarded', side_effect=inner), \
+                self.assertRaises(safe_template.StoreRenderError) as caught:
+            template.render(Context({}))
+        self.assertIs(caught.exception, inner)

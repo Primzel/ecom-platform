@@ -45,10 +45,13 @@ class UrlArgumentTests(LeakRows):
                                              reverse('checkout:user-address-update', kwargs={'pk': self.mine.id}),
                                              reverse('customer:order', args=['ACME-TEST-2']))))
 
-    def test_an_unknown_view_name_keeps_djangos_behaviour(self):
-        from django.urls import NoReverseMatch
-        with self.assertRaises(NoReverseMatch):
+    def test_an_unknown_view_name_fails_the_render_without_its_message(self):
+        # Django raises NoReverseMatch; a store-tier render replaces it with the generic StoreRenderError (final review
+        # round 2: every exception class is scrubbed), and `as var` still binds ''.
+        from apps.themes.safe_template import StoreRenderError
+        with self.assertLogs('primzel.themes', 'ERROR'), self.assertRaises(StoreRenderError) as caught:
             self.render("{% url 'acme-test-no-such-view' %}")
+        self.assertNotIn('acme-test-no-such-view', str(caught.exception))
         self.assertEqual(self.render("[{% url 'acme-test-no-such-view' as u %}{{ u }}]"), '[]')
 
 

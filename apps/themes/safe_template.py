@@ -1482,10 +1482,11 @@ def _store_builtins(engine):
     return cached[0]
 
 
-class StoreRenderError(TypeError, ValueError):
-    """A TypeError or ValueError raised while rendering a store-tier template, without its message: only the class
-    name is kept (the template name is logged once, by StoreTierTemplate._render). Still a TypeError and a ValueError,
-    so code catching either behaves as before."""
+class StoreRenderError(Exception):
+    """Any exception raised while rendering a store-tier template, replaced by this one: a generic class with a fixed
+    message naming only the original class (the template name is logged once, by StoreTierTemplate._render). The
+    original exception is neither the cause nor the context, so Django's error page, logging and Sentry never see its
+    message (which may quote a value the template passed to a tag: customer data, org rule 1)."""
 
     def __init__(self, original):
         super().__init__(f'A store theme template failed to render ({original.__name__}).')
@@ -1538,9 +1539,9 @@ class StoreTierTemplate(Template):
         failed = None
         try:
             return self._render_guarded(context)
-        except (TypeError, ValueError) as error:
-            if isinstance(error, StoreRenderError):
-                raise  # already scrubbed by a nested store render
+        except StoreRenderError:
+            raise  # already scrubbed by a nested store render
+        except Exception as error:  # every class (NoReverseMatch, TemplateDoesNotExist, KeyError…); not BaseException
             failed = type(error)
         finally:
             if token is not None:
@@ -1550,7 +1551,7 @@ class StoreTierTemplate(Template):
         # to a tag or filter: customer data, org rule 1) is not chained to the one raised here.
         name = getattr(self.origin, 'template_name', None) or self.name or '-'
         logger.error('store_theme_render_error template=%s error=%s', name, failed.__name__)
-        raise StoreRenderError(failed)
+        raise StoreRenderError(failed) from None
 
     def _render_guarded(self, context):
         allowed = settings.THEME_STORE_CONTEXT_ROOTS
