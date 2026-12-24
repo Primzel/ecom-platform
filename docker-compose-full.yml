@@ -44,6 +44,7 @@ services:
       - redis
       - postgres
       - celery_worker
+      - celery_worker_themes
       - celery_beat
       - mysql
     depends_on:
@@ -61,6 +62,32 @@ services:
   celery_worker:
     command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q celery_app -l debug --workdir /src/backend/; sleep 2; done'
     container_name: com.oscar.celery_worker
+    build: .
+    stdin_open: true
+    tty: true
+    links:
+      - redis
+      - postgres
+    depends_on:
+      - redis
+      - postgres
+    environment:
+      CELERY_BROKER_URL: redis://redis.oscar.com:6379/
+      CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
+      POSTGRES_USER: primzel_store
+      POSTGRES_PASSWORD: primzel_store
+      POSTGRES_DB: primzel_store
+      POSTGRES_HOST: psql.primzel.com
+      POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
+    networks:
+      - primzel-docker-network
+  celery_worker_themes:
+    # Store theme uploads: scan, validate and sign packages. Low concurrency and one task at a time per process
+    # (--prefetch-multiplier=1) so a slow scan never blocks other jobs. Also runs the daily quarantine cleanup and
+    # entitlement enforcement. The default worker (-Q celery_app) does not consume this queue.
+    command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h --workdir /src/backend/; sleep 2; done'
+    container_name: com.oscar.celery_worker_themes
     build: .
     stdin_open: true
     tty: true

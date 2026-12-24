@@ -10,3 +10,5 @@ class ThemesConfig(AppConfig):
 
     def ready(self):
         from apps.themes import checks  # noqa: F401  (registers the system checks)
+        from apps.themes import signals
+        signals.connect()

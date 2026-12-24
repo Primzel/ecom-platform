@@ -20,6 +20,7 @@ from django.core.exceptions import ImproperlyConfigured
 from apps.themes.errors import PackageInvalid, ThemeUnavailable
 
 KEY_RE = re.compile(r'^([1-9][0-9]*)/([0-9a-f]{32})\.zip$')
+TEMP_RE = re.compile(r'^([1-9][0-9]*)/(\.tmp-[A-Za-z0-9_]+)$')
 CHUNK = 64 * 1024
 SPOOL_MEMORY_BYTES = 4 * 1024 * 1024
 
@@ -107,6 +108,19 @@ class FileSystemQuarantine:
     def delete(self, key):
         try:
             self._path(key).unlink()
+        except FileNotFoundError:
+            pass
+
+    def delete_temp(self, name):
+        """Remove one orphaned `.tmp-*` file as listed by stale_temp_files. Anything else is PackageInvalid."""
+        if not isinstance(name, str) or not TEMP_RE.fullmatch(name):
+            raise PackageInvalid('Not a valid quarantine temp file.')
+        root = self.root.resolve()
+        path = self.root / name
+        if path.is_symlink() or root not in path.resolve().parents:
+            raise PackageInvalid('Not a valid quarantine temp file.')
+        try:
+            path.unlink()
         except FileNotFoundError:
             pass
 

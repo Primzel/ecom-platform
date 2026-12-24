@@ -2,7 +2,7 @@
 
 Actions:
 - platform and store pins (services): install, approve, revoke, allow, disallow, pin, rollback, preview_start,
-  preview_end, admin_pin, migrate_legacy; cache_fill (cache);
+  preview_end, admin_pin, migrate_legacy, entitlement_unpin (system, user_id=None); cache_fill (cache);
 - store-uploaded themes (store_services): upload, process, scan (result=clean|infected|error), archive, submit, view,
   list (denials only), approve, reject, review_queue.
 

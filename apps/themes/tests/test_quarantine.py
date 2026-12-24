@@ -120,6 +120,18 @@ class FileSystemHardeningTests(SimpleTestCase):
         os.utime(self.root / '7' / '.tmp-orphan', (0, 0))
         self.assertEqual(self.q.older_than(1), [])
 
+    def test_delete_temp_removes_only_tmp_files(self):
+        key = self.q.put(7, io.BytesIO(b'a'), 10)
+        orphan = self.root / '7' / '.tmp-orphan'
+        orphan.write_bytes(b'x')
+        self.q.delete_temp('7/.tmp-orphan')
+        self.q.delete_temp('7/.tmp-orphan')  # already gone: fine
+        self.assertFalse(orphan.exists())
+        for bad in (key, '../7/.tmp-x', '7/../.tmp-x', '7/.tmp-../x', '0/.tmp-x', '/etc/passwd', None, '7/.tmp-a/b'):
+            with self.assertRaises(PackageInvalid):
+                self.q.delete_temp(bad)
+        self.assertEqual(self.q.get(key), b'a')
+
     def test_older_than_tolerates_vanishing_file(self):
         key = self.q.put(7, io.BytesIO(b'a'), 10)
         real = Path.stat

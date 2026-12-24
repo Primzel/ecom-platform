@@ -7,6 +7,8 @@ Authorisation is checked here as well as in views (deny by default):
   current store's pin.
 Every call, allowed or denied, writes an audit event.
 """
+import logging
+
 from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
 from django.utils import timezone
@@ -284,6 +286,36 @@ def admin_pin(tenant, theme_version, *, user):
             current.save()
     audit('admin_pin', theme=name, version=version, user=user, schema=tenant.schema_name)
     return current
+
+
+def system_repin(tenant, theme_version, *, reason):
+    """System-level move of a store off a store-tier theme (the subscription lost the custom-themes feature): to
+    `theme_version`, or, when None, clear the pin so the storefront falls back to the platform templates. There is no
+    acting user (changed_by_id and the audit user_id are None). Only ever moves AWAY from a store-tier version:
+    a store-tier target is refused, and a pin that is not on a store-tier version is left alone (returns None).
+    Callers choose the target and check it is approved and allowed; allowances and versions are never touched.
+    `reason` is a short code from the caller (never user text); it goes to the application log, not the audit line."""
+    if theme_version is not None and theme_version.theme.tier == Theme.TIER_STORE:
+        raise NotAllowed('A system re-pin never targets a store-tier theme.')
+    with transaction.atomic():
+        current = TenantThemePin.objects.select_for_update().select_related('version__theme').filter(
+            tenant=tenant).first()
+        if current is None or current.version.theme.tier != Theme.TIER_STORE:
+            return None
+        old_name, old_version = current.version.theme.name, current.version.version
+        if theme_version is None:
+            current.delete()
+            result = None
+        else:
+            current.previous_version_id = current.version_id
+            current.version = theme_version
+            current.changed_by_id = None
+            current.lock_version += 1
+            current.save()
+            result = current
+    audit('entitlement_unpin', theme=old_name, version=old_version, user=None, schema=tenant.schema_name)
+    logging.getLogger(__name__).info('Store %s moved off a store-tier theme (%s).', tenant.schema_name, reason)
+    return result
 
 
 def migrate_legacy(*, user):

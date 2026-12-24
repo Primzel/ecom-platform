@@ -3,6 +3,7 @@ import json
 import math
 import os
 
+from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import BASE_DIR, DEBUG
@@ -112,3 +113,24 @@ THEME_CLAMD_TIMEOUT = positive_seconds('THEME_CLAMD_TIMEOUT', '30')
 # Largest single buffer scan_bytes will send. Keep it below StreamMaxLength in clamav/clamd.conf (32M): anything
 # larger is refused with ScanTooLarge, never sent and never marked clean.
 THEME_CLAMD_STREAM_MAX_BYTES = int(os.getenv('THEME_CLAMD_STREAM_MAX_BYTES', str(25 * 1024 * 1024)))
+
+# --- Celery for store themes (apps.themes.tasks) --------------------------------------------------------------------
+# Everything themes runs on its own low-priority queue, served by a dedicated worker (`-Q themes_uploads`); the default
+# workers (`-Q celery_app`) never see it. The tasks also name the queue themselves: process_store_upload is named
+# `themes.process_store_upload`, which the app-path glob below does not match.
+CELERY_TASK_ROUTES = {
+    'apps.themes.tasks.*': {'queue': 'themes_uploads'},
+    'themes.*': {'queue': 'themes_uploads'},
+}
+# Daily jobs. Beat reads this in-file schedule (django_celery_beat is not installed, and no other settings module defines
+# CELERY_BEAT_SCHEDULE or CELERY_TASK_ROUTES; settings/__init__ star-imports, so a later definition would replace this).
+CELERY_BEAT_SCHEDULE = {
+    'themes-cleanup-quarantine': {
+        'task': 'themes.cleanup_quarantine', 'schedule': crontab(hour=3, minute=15),
+        'options': {'queue': 'themes_uploads'},
+    },
+    'themes-enforce-custom-theme-entitlements': {
+        'task': 'themes.enforce_custom_theme_entitlements', 'schedule': crontab(hour=3, minute=45),
+        'options': {'queue': 'themes_uploads'},
+    },
+}
