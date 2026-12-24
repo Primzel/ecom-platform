@@ -14,8 +14,8 @@ Actions:
   unpublish_assets (reject, revoke, takedown, purge);
 - operations (apps.themes.operations, public schema, platform operator only): takedown_repin (tenant_schema=the
   pinned store, reason=<outcome>), takedown, purge_unpin, purge_version, purge_job, purge_store
-  (result=dry_run|denied|conflict|ok:versions=N,jobs=N). Free-text reasons stay in the version's review note, never
-  in the audit line.
+  (result=dry_run|denied|feature_on|conflict|error|ok:…|files_failed:…, `,forced` when the feature was on).
+  Free-text reasons stay in the version's review note, never in the audit line.
 
 `target_id` is the database id that was asked for (a job or version id). It lets denied lookups of another store's ids
 be traced without logging anything else.

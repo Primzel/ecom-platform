@@ -1,18 +1,23 @@
 """Final review, Important 5 and 6: store offboarding (`theme purge_store`) and the incident kill switch (`theme
 takedown`, StoreThemeReview admin). Public schema only, platform permission, synchronous, audited (IR-4, AU-2, MP-6).
 All data is obviously fake (ACME-TEST)."""
+import io
 import shutil
 import tempfile
-import io
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from django.core.exceptions import PermissionDenied
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django_tenants.utils import schema_context
 
+from apps.dashboard.store_themes.constants import FEATURE
 from apps.themes import operations, store_services
+from apps.themes.errors import NotAllowed
 from apps.themes.models import (TenantThemeAllowance, TenantThemePin, Theme, ThemeUploadJob, ThemeVersion,
                                 store_theme_name)
 from apps.themes.quarantine import get_quarantine
@@ -20,7 +25,7 @@ from apps.themes.store import get_store
 from apps.themes.testing import platform_superuser
 from apps.themes.tests.test_store_resolver import StoreResolverTestCase
 from apps.themes.tests.test_review_admin import ReviewAdminTestCase
-from apps.themes.tests.test_store_services import fake_user
+from apps.themes.tests.test_store_services import fake_user, set_entitlement
 
 
 class OperationsTestCase(StoreResolverTestCase):
@@ -89,7 +94,6 @@ class TakedownTests(OperationsTestCase):
         self.assertEqual(self.live.status, ThemeVersion.STATUS_APPROVED)
 
     def test_platform_versions_cannot_be_taken_down_here(self):
-        from apps.themes.errors import NotAllowed
         with schema_context('public'), self.assertLogs('primzel.audit'), self.assertRaises(NotAllowed):
             operations.takedown(self.v1, user=platform_superuser(), reason='ACME-TEST')
 
@@ -130,6 +134,18 @@ class PurgeStoreTests(OperationsTestCase):
         get_store().put(theme.name, '1.0.0', b'ACME-TEST package', b'ACME-TEST signature')
         self.addCleanup(get_store().delete, theme.name, '1.0.0')
         self.leftover = get_quarantine().put(self.tenant.pk, io.BytesIO(b'PK\x03\x04ACME-TEST'), 64)
+        set_entitlement(self.tenant, FEATURE, False)  # offboarding: custom themes are turned off first
+
+    def purge(self, **kwargs):
+        """purge_store on the public schema, running its on-commit file step (the test's transaction never commits)."""
+        with schema_context('public'), self.captureOnCommitCallbacks(execute=True):
+            return operations.purge_store(self.tenant, user=platform_superuser(), dry_run=False, **kwargs)
+
+    def their_files_and_rows_are_untouched(self):
+        self.assertTrue(ThemeVersion.objects.for_store(self.other).filter(pk=self.theirs.pk).exists())
+        self.assertTrue(ThemeUploadJob.objects.filter(pk=self.their_job.pk).exists())
+        self.assertTrue(get_store().exists(self.theirs.theme.name, self.theirs.version))
+        self.assertIn(self.their_key, get_quarantine().keys_for_tenant(self.other.pk))
 
     def test_dry_run_changes_nothing(self):
         with schema_context('public'), self.assertLogs('primzel.audit'):
@@ -146,8 +162,8 @@ class PurgeStoreTests(OperationsTestCase):
         name = self.mine.theme.name
         published = self.asset_root / name / '1.0.0'
         self.assertTrue(published.exists())
-        with schema_context('public'), self.assertLogs('primzel.audit') as logs:
-            operations.purge_store(self.tenant, user=platform_superuser(), dry_run=False)
+        with self.assertLogs('primzel.audit') as logs:
+            self.purge()
         self.assertFalse(Theme.objects.for_store(self.tenant).exists())
         self.assertFalse(ThemeVersion.objects.for_store(self.tenant).exists())
         self.assertFalse(ThemeUploadJob.objects.for_store(self.tenant).exists())
@@ -156,11 +172,7 @@ class PurgeStoreTests(OperationsTestCase):
         self.assertFalse(store.exists(name, '1.0.0'))
         self.assertFalse(store.exists(name, '1.1.0'))
         self.assertEqual(get_quarantine().keys_for_tenant(self.tenant.pk), [])
-        # The other store: rows and files untouched.
-        self.assertTrue(ThemeVersion.objects.for_store(self.other).filter(pk=self.theirs.pk).exists())
-        self.assertTrue(ThemeUploadJob.objects.filter(pk=self.their_job.pk).exists())
-        self.assertTrue(store.exists(self.theirs.theme.name, self.theirs.version))
-        self.assertIn(self.their_key, get_quarantine().keys_for_tenant(self.other.pk))
+        self.their_files_and_rows_are_untouched()
         # The platform theme is untouched.
         self.assertTrue(ThemeVersion.objects.filter(pk=self.v1.pk).exists())
         joined = ' '.join(logs.output)
@@ -175,10 +187,79 @@ class PurgeStoreTests(OperationsTestCase):
             call_command('theme', 'purge_store', '--schema', self.tenant.schema_name, '--dry-run', stdout=out)
         self.assertIn('Would remove theme version', out.getvalue())
         self.assertTrue(ThemeVersion.objects.for_store(self.tenant).exists())
-        with self.assertLogs('primzel.audit'):
+        with self.assertLogs('primzel.audit'), self.captureOnCommitCallbacks(execute=True):
             call_command('theme', 'purge_store', '--schema', self.tenant.schema_name, '--yes', stdout=StringIO())
         self.assertFalse(ThemeVersion.objects.for_store(self.tenant).exists())
         self.assertTrue(ThemeVersion.objects.for_store(self.other).exists())
+
+    def test_feature_on_is_refused_unless_forced(self):
+        set_entitlement(self.tenant, FEATURE, True)
+        with self.assertLogs('primzel.audit') as logs, self.assertRaises(NotAllowed):
+            self.purge()
+        self.assertIn('result=feature_on', ' '.join(logs.output))
+        self.assertTrue(ThemeVersion.objects.for_store(self.tenant).exists())
+        self.assertTrue(self.published(self.mine))
+        with self.assertRaises(CommandError):
+            call_command('theme', 'purge_store', '--schema', self.tenant.schema_name, '--yes', stdout=StringIO())
+        with self.assertLogs('primzel.audit') as logs:
+            self.purge(force_feature_on=True)
+        self.assertFalse(ThemeVersion.objects.for_store(self.tenant).exists())
+        self.assertIn(',forced', ' '.join(logs.output))
+
+    def test_files_are_removed_only_after_the_rows_commit(self):
+        name = self.mine.theme.name
+        with schema_context('public'), self.captureOnCommitCallbacks(execute=False) as callbacks:
+            operations.purge_store(self.tenant, user=platform_superuser(), dry_run=False)
+        self.assertFalse(ThemeVersion.objects.for_store(self.tenant).exists())  # rows gone in the transaction
+        self.assertTrue((self.asset_root / name / '1.0.0').exists())
+        self.assertTrue(get_store().exists(name, '1.0.0'))  # files wait for the commit
+        self.assertIn(self.leftover, get_quarantine().keys_for_tenant(self.tenant.pk))
+        self.assertEqual(len(callbacks), 1)
+        with self.assertLogs('primzel.audit'):
+            callbacks[0]()
+        self.assertFalse(get_store().exists(name, '1.0.0'))
+        self.assertFalse((self.asset_root / name / '1.0.0').exists())
+
+    def test_a_failed_purge_leaves_every_row_and_file(self):
+        name = self.mine.theme.name
+        with mock.patch('apps.themes.operations.TenantThemeAllowance.objects.filter',
+                        side_effect=RuntimeError('ACME-TEST')), \
+                self.assertLogs('primzel.audit') as logs, self.assertRaises(RuntimeError):
+            self.purge()
+        self.assertIn('result=error', ' '.join(logs.output))
+        self.assertTrue(ThemeVersion.objects.for_store(self.tenant).filter(pk=self.mine.pk).exists())
+        self.assertTrue(ThemeUploadJob.objects.for_store(self.tenant).exists())
+        self.assertTrue(TenantThemePin.objects.filter(tenant=self.tenant).exists())
+        self.assertTrue((self.asset_root / name / '1.0.0').exists())
+        self.assertTrue(get_store().exists(name, '1.0.0'))
+        self.assertIn(self.leftover, get_quarantine().keys_for_tenant(self.tenant.pk))
+
+    def test_purge_holds_the_tenant_lock_the_upload_commit_takes_before_any_change(self):
+        lock = 'FROM "multitenancy_tenant"'
+        with CaptureQueriesContext(connection) as purge_queries, self.assertLogs('primzel.audit'):
+            self.purge()
+        sql = [q['sql'] for q in purge_queries.captured_queries]
+        first_lock = next(i for i, q in enumerate(sql) if lock in q and 'FOR UPDATE' in q)
+        first_change = next(i for i, q in enumerate(sql) if q.startswith(('DELETE', 'UPDATE', 'INSERT')))
+        self.assertLess(first_lock, first_change)
+        # store_services._commit takes the same row lock before it writes a theme version, so the two serialise.
+        set_entitlement(self.tenant, FEATURE, True)
+        job = self.upload()
+        with CaptureQueriesContext(connection) as commit_queries:
+            self.process(job)
+        sql = [q['sql'] for q in commit_queries.captured_queries]
+        commit_lock = next(i for i, q in enumerate(sql) if lock in q and 'FOR UPDATE' in q)
+        version_insert = next(i for i, q in enumerate(sql) if q.startswith('INSERT INTO "themes_themeversion"'))
+        self.assertLess(commit_lock, version_insert)
+
+    def test_an_upload_commit_that_waited_on_the_lock_finds_its_job_gone(self):
+        set_entitlement(self.tenant, FEATURE, True)
+        job = self.upload()
+        with self.assertLogs('primzel.audit'):
+            self.purge(force_feature_on=True)  # the job row goes with the purge
+        with self.assertLogs('apps.themes.store_services', 'WARNING'):
+            self.assertFalse(store_services._commit(job.pk, self.tenant, mock.Mock(name='ACME-TEST')))
+        self.assertFalse(ThemeVersion.objects.for_store(self.tenant).exists())
 
     def test_store_schema_is_refused(self):
         with self.assertLogs('primzel.audit'), self.assertRaises(PermissionDenied):

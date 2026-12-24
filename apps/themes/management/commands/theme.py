@@ -10,7 +10,8 @@
     dev     NAME [--schema S]                                 watch themes/NAME: save, reload the page
     takedown --version ID --reason TEXT                       pull a live store theme version now (IR-4 kill switch)
     purge_store --schema S [--dry-run] [--yes]                offboarding: remove a store's own themes, versions,
-                                                              upload jobs, packages, assets and quarantined uploads
+                [--force-feature-on]                          upload jobs, packages, assets and quarantined uploads
+                                                              (refused while the store's custom-themes feature is on)
 
 Commands act as the system (audit user_id=None): only operators with shell access can run them.
 """
@@ -27,7 +28,7 @@ from django_tenants.utils import get_public_schema_name, schema_context
 
 from apps.themes import services
 from apps.themes.cache import get_cache
-from apps.themes.errors import ThemeError
+from apps.themes.errors import NotAllowed, ThemeError
 from apps.themes.manifest import check_name_version
 from apps.themes.models import ThemeVersion
 from apps.themes.package import build_package, digest
@@ -78,6 +79,8 @@ class Command(BaseCommand):
         purge.add_argument('--schema', required=True, help='The store schema name.')
         purge.add_argument('--dry-run', action='store_true', help='List what would be removed; change nothing.')
         purge.add_argument('--yes', action='store_true', help='Required to purge (anything but --dry-run).')
+        purge.add_argument('--force-feature-on', action='store_true',
+                           help="Purge even though the store's custom-themes feature is still on.")
 
         dev = sub.add_parser('dev', help='Watch themes/NAME and publish, install and pin on every save.')
         dev.add_argument('name')
@@ -159,7 +162,7 @@ class Command(BaseCommand):
                                'Run the takedown again.')
         self.stdout.write('Published assets removed.')
 
-    def handle_purge_store(self, schema, dry_run=False, yes=False, **_):
+    def handle_purge_store(self, schema, dry_run=False, yes=False, force_feature_on=False, **_):
         from multitenancy.models import Tenant
         from apps.themes.operations import purge_store
         if not dry_run and not yes:
@@ -167,7 +170,11 @@ class Command(BaseCommand):
         tenant = Tenant.objects.filter(schema_name=schema).first()
         if tenant is None:
             raise CommandError(f'No store with schema {schema!r}.')
-        plan = purge_store(tenant, user=services.system_actor(), dry_run=dry_run)
+        try:
+            plan = purge_store(tenant, user=services.system_actor(), dry_run=dry_run,
+                               force_feature_on=force_feature_on)
+        except NotAllowed as error:
+            raise CommandError(str(error))
         verb = 'Would remove' if dry_run else 'Removed'
         for name, version in plan.versions:
             self.stdout.write(f'{verb} theme version {name}@{version}')

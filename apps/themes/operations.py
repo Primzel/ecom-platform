@@ -17,7 +17,8 @@ purge_store(tenant): the offboarding / erasure step that must run before a store
 and ThemeUploadJob.tenant are PROTECT on purpose, so a tenant delete fails until this has run. It unpins, revokes and
 deletes the store's own themes, versions and upload jobs, and removes their packages (theme store), published assets
 and quarantined uploads through the storage APIs. Platform and partner themes, and every other store's rows and files,
-are never touched.
+are never touched. It is refused while the store's custom-themes feature is on (unless forced), holds the store's tenant
+row lock for its database step, and removes files only after that step commits (see purge_store).
 """
 import logging
 import shutil
@@ -151,18 +152,11 @@ class PurgePlan:
     pin: str = '-'                                    # 'clear' | 'previous' | '-'
 
 
-def purge_store(tenant, *, user, dry_run=True):
-    """Offboard one store's themes (see the module docstring). Returns the PurgePlan; nothing changes when dry_run."""
-    schema = tenant.schema_name
-    _require_platform_operator(user, 'purge_store', schema=schema)
-    from django_tenants.utils import get_public_schema_name
-    if schema == get_public_schema_name():
-        audit('purge_store', user=user, result='denied', schema=schema)
-        raise NotAllowed('The public schema has no store themes to purge.')
+def _purge_plan(tenant, schema):
     versions = list(ThemeVersion.objects.for_store(tenant).select_related('theme').order_by('theme__name', 'pk'))
     jobs = list(ThemeUploadJob.objects.for_store(tenant).order_by('created_at'))
-    quarantine = get_quarantine()
-    keys = sorted(set(quarantine.keys_for_tenant(tenant.pk)) | {j.quarantine_key for j in jobs if j.quarantine_key})
+    keys = sorted(set(get_quarantine().keys_for_tenant(tenant.pk))
+                  | {j.quarantine_key for j in jobs if j.quarantine_key})
     plan = PurgePlan(schema=schema, versions=[(v.theme.name, v.version) for v in versions],
                      jobs=[str(j.pk) for j in jobs], quarantine_keys=keys)
     owned_ids = {v.pk for v in versions}
@@ -170,49 +164,103 @@ def purge_store(tenant, *, user, dry_run=True):
     if pin is not None:
         plan.pin = 'clear' if pin.version_id in owned_ids else 'previous' if pin.previous_version_id in owned_ids \
             else '-'
+    return plan, versions, jobs, owned_ids
+
+
+def purge_store(tenant, *, user, dry_run=True, force_feature_on=False):
+    """Offboard one store's themes (see the module docstring). Returns the PurgePlan; nothing changes when dry_run.
+
+    Refused while the store's `themes.custom_themes` feature is on, unless force_feature_on. The whole purge holds the
+    store's Tenant row lock (select_for_update), the lock store_services._commit takes, so an upload commit runs
+    before or after it, never in between (one that waited finds its job gone and stops). Rows go first, in that
+    transaction; files (published assets, packages, cache folders, quarantined uploads) are removed only after it
+    commits (transaction.on_commit), so a purge that fails leaves every row and every file in place."""
+    from apps.dashboard.store_themes.constants import FEATURE
+    from apps.subscriptions.resolver import has_feature
+    from multitenancy.models import Tenant
+    schema = tenant.schema_name
+    _require_platform_operator(user, 'purge_store', schema=schema)
+    from django_tenants.utils import get_public_schema_name
+    if schema == get_public_schema_name():
+        audit('purge_store', user=user, result='denied', schema=schema)
+        raise NotAllowed('The public schema has no store themes to purge.')
     if dry_run:
+        plan = _purge_plan(tenant, schema)[0]
         audit('purge_store', user=user, result='dry_run', schema=schema)
         return plan
 
-    foreign = TenantThemePin.objects.exclude(tenant=tenant).filter(version_id__in=owned_ids).exists() or \
-        TenantThemePin.objects.exclude(tenant=tenant).filter(previous_version_id__in=owned_ids).exists()
-    if foreign:  # impossible by construction (a store theme is pinnable by its owner only): stop, change nothing
-        audit('purge_store', user=user, result='conflict', schema=schema)
-        raise NotAllowed('Another store is pinned to one of these versions; nothing was purged.')
+    files = []
+    try:
+        with transaction.atomic():
+            Tenant.objects.select_for_update().get(pk=tenant.pk)  # same lock as store_services._commit
+            if has_feature(tenant, FEATURE) and not force_feature_on:
+                audit('purge_store', user=user, result='feature_on', schema=schema)
+                raise NotAllowed('Custom themes are still on for this store: turn the feature off first (or pass '
+                                 '--force-feature-on).')
+            plan, versions, jobs, owned_ids = _purge_plan(tenant, schema)
+            foreign = TenantThemePin.objects.exclude(tenant=tenant).filter(
+                Q(version_id__in=owned_ids) | Q(previous_version_id__in=owned_ids)).exists()
+            if foreign:  # impossible by construction (a store theme is pinnable by its owner only): change nothing
+                audit('purge_store', user=user, result='conflict', schema=schema)
+                raise NotAllowed('Another store is pinned to one of these versions; nothing was purged.')
+            current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
+            if current is not None and current.version_id in owned_ids:
+                current.delete()
+            elif current is not None and current.previous_version_id in owned_ids:
+                current.previous_version = None
+                current.save(update_fields=['previous_version'])
+            ThemeUploadJob.objects.for_store(tenant).delete()
+            themes = Theme.objects.for_store(tenant)
+            TenantThemeAllowance.objects.filter(theme__in=themes).delete()
+            ThemeVersion.objects.for_store(tenant).filter(pk__in=owned_ids).delete()
+            themes.delete()
+            files = [(v.pk, v.theme.name, v.version, v) for v in versions]
 
-    # 1. unpin, revoke (rows), in one transaction so a store never points at a version being removed.
-    with transaction.atomic():
-        current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
-        if current is not None and current.version_id in owned_ids:
-            current.delete()
-        elif current is not None and current.previous_version_id in owned_ids:
-            current.previous_version = None
-            current.save(update_fields=['previous_version'])
-        ThemeVersion.objects.for_store(tenant).filter(pk__in=owned_ids).update(status=ThemeVersion.STATUS_REVOKED)
+            def remove_files():
+                _purge_files(plan, files, jobs, user=user, schema=schema, forced=force_feature_on)
+            transaction.on_commit(remove_files)
+    except NotAllowed:
+        raise
+    except Exception:
+        audit('purge_store', user=user, result='error', schema=schema)
+        raise
+    return plan
+
+
+def _purge_files(plan, files, jobs, *, user, schema, forced):
+    """After the purge's rows are gone: published assets, packages, local cache folders and quarantined uploads, each
+    audited. A storage error is logged and audited (result=error) and the rest still runs; re-run purge_store's file
+    step by hand from the audit trail if one fails (the rows can't come back)."""
     if plan.pin != '-':
         audit('purge_unpin', user=user, schema=schema, reason=plan.pin)
-    # 2. files, through the storage APIs (each step audited; a failure stops before any row is deleted).
     store = get_store()
-    for version in versions:
-        services.unpublish_assets(version, user=user, reason='purge')
-        store.delete(version.theme.name, version.version)
-        _drop_local_cache(version)
-        audit('purge_version', theme=version.theme.name, version=version.version, user=user, schema=schema,
-              target_id=version.pk)
-    for key in keys:
-        if key.rsplit('/', 1)[-1].startswith('.tmp-'):
-            quarantine.delete_temp(key)
-        else:
-            quarantine.delete(key)
+    failures = 0
+    for version_id, name, number, version in files:
+        try:
+            services.unpublish_assets(version, user=user, reason='purge')
+            store.delete(name, number)
+            _drop_local_cache(version)
+            result = 'ok'
+        except Exception as error:  # noqa: BLE001 (storage backends raise many kinds; keep going, record it)
+            failures += 1
+            result = 'error'
+            logger.error('Purge could not remove the files of theme version %s (%s).', version_id,
+                         type(error).__name__)
+        audit('purge_version', theme=name, version=number, user=user, schema=schema, target_id=version_id,
+              result=result)
+    quarantine = get_quarantine()
+    for key in plan.quarantine_keys:
+        try:
+            if key.rsplit('/', 1)[-1].startswith('.tmp-'):
+                quarantine.delete_temp(key)
+            else:
+                quarantine.delete(key)
+        except Exception as error:  # noqa: BLE001
+            failures += 1
+            logger.error('Purge could not remove a quarantined upload (%s).', type(error).__name__)
     for job in jobs:
         audit('purge_job', user=user, schema=schema, target_id=job.pk)
-    # 3. rows: jobs, allowances, versions, themes (PROTECT order).
-    with transaction.atomic():
-        ThemeUploadJob.objects.for_store(tenant).delete()
-        themes = Theme.objects.for_store(tenant)
-        TenantThemeAllowance.objects.filter(theme__in=themes).delete()
-        ThemeVersion.objects.for_store(tenant).filter(pk__in=owned_ids).delete()
-        themes.delete()
     compiled_cache.clear()
-    audit('purge_store', user=user, schema=schema, result=f'ok:versions={len(versions)},jobs={len(jobs)}')
-    return plan
+    audit('purge_store', user=user, schema=schema,
+          result=f'{"ok" if not failures else "files_failed"}:versions={len(files)},jobs={len(jobs)}'
+                 + (',forced' if forced else ''))
