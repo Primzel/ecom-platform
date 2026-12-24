@@ -581,6 +581,17 @@ class QuerysetAndPaymentLeakTests(ClearLogOnceMixin, TenantTestCase):
         with self.assertNumQueries(0):
             store_render('{{ product }}', {'payment_methods': self.methods(), 'product': 'ACME-TEST'})
 
+    def test_nested_store_render_does_not_force_the_outer_projection(self):
+        """{% render_product %} renders the product card with the outer context flattened, so a nested store render
+        receives the outer render's lazy projection. Checking it must not evaluate it (a shopper query)."""
+        from django.utils.functional import SimpleLazyObject
+        outer = SimpleLazyObject(lambda: safe_template.project_payment_methods(self.methods()))
+        with self.assertNumQueries(0):
+            store_render('{{ product }}', {'payment_methods': outer, 'product': 'ACME-TEST'})
+        rendered = store_render('{% for m in payment_methods %}{{ m.title }}|{{ m.secret_key }}{% endfor %}',
+                                {'payment_methods': outer})
+        self.assertEqual(rendered, 'ACME-TEST Pay|')
+
     def test_queryset_lookups_are_allow_listed(self):
         # A catalogue queryset: PaymentMethod rows are not on the model traversal allow-list at all.
         from apps.dashboard.configurable_menu.tests.utils import Product, make_product

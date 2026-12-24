@@ -1056,7 +1056,11 @@ class StoreTierTemplate(Template):
         # extends or includes see the reduced context too. render_context and block context are untouched; the
         # caller's context is restored on exit.
         flat_methods = context.get('payment_methods')
-        if 'payment_methods' not in hidden and flat_methods is not None and not isinstance(flat_methods, str):
+        # isinstance(lazy, str) would read lazy.__class__ and so evaluate it: a nested store render ({% render_product
+        # %} flattens the outer context) gets the outer render's lazy projection, and must not force it.
+        is_lazy = isinstance(flat_methods, LazyObject)  # type() check only: never evaluates
+        if ('payment_methods' not in hidden and flat_methods is not None
+                and (is_lazy or not isinstance(flat_methods, str))):
             # Lazy (identity checks only, so an outer projection isn't forced): no query unless the template uses it.
             hidden['payment_methods'] = SimpleLazyObject(lambda: project_payment_methods(flat_methods))
         previous = getattr(context, STORE_TEMPLATE_ATTR, None)
