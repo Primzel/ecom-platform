@@ -2,7 +2,7 @@ import importlib
 
 from django.apps import apps as django_apps
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import SimpleTestCase
 
 from apps.dashboard.configurable_menu.models import validate_menu_url
@@ -148,3 +148,43 @@ class MenuItemSlugTests(TenantTestCase):
 
     def test_short_label_slug_is_unchanged(self):
         self.assertEqual(make_item(self.menu, name='ACME-TEST Short label').slug, 'acme-test-short-label')
+
+
+class FooterMenuModelTests(TenantTestCase):
+    def test_make_footer_moves_the_flag(self):
+        first = make_menu(title='ACME-TEST Footer A')
+        second = make_menu(title='ACME-TEST Footer B')
+        first.make_footer()
+        second.make_footer()
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual((first.is_footer, second.is_footer), (False, True))
+
+    def test_database_allows_one_footer_menu(self):
+        make_menu(title='ACME-TEST Footer A').make_footer()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Menu.objects.create(title='ACME-TEST Footer B', is_footer=True)
+
+    def test_database_refuses_a_menu_that_is_primary_and_footer(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Menu.objects.create(title='ACME-TEST Both', is_primary=True, is_footer=True)
+
+    def test_str_marks_the_footer_menu(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        menu.make_footer()
+        self.assertEqual(str(menu), 'ACME-TEST Footer (footer)')
+
+    def test_old_code_that_leaves_out_is_footer_can_still_insert_a_menu(self):
+        # During a deploy (or after a code rollback) code without the field inserts menus; the database
+        # default keeps that insert from failing on the NOT NULL column.
+        menu = Menu(title='ACME-TEST Old code')
+        fields = [f for f in Menu._meta.concrete_fields if not f.primary_key and f.name != 'is_footer']
+        for field in fields:
+            field.pre_save(menu, add=True)
+        columns = ', '.join(connection.ops.quote_name(f.column) for f in fields)
+        placeholders = ', '.join(['%s'] * len(fields))
+        values = [f.get_db_prep_save(f.value_from_object(menu), connection) for f in fields]
+        with connection.cursor() as cursor:
+            cursor.execute('INSERT INTO {} ({}) VALUES ({})'.format(
+                connection.ops.quote_name(Menu._meta.db_table), columns, placeholders), values)
+        self.assertFalse(Menu.objects.get(title='ACME-TEST Old code').is_footer)

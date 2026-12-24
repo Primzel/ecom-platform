@@ -51,6 +51,14 @@ class MenusSeeder(Seeder):
             else:
                 # The store has its own primary menu: never take over its real navigation.
                 status = 'not primary'
+        if spec.get('footer'):
+            current = Menu.objects.filter(is_footer=True).exclude(pk=menu.pk).first()
+            if current is None or current.title.startswith(PREFIX):
+                if not menu.is_footer:
+                    menu.make_footer()
+            else:
+                # The store has its own footer menu: never take over its real footer.
+                status = 'not footer'
         # A new version, so the storefront's cached menu tree is rebuilt.
         menu.touch()
         ctx.manifest.add('menu', spec['title'], spec['purpose'], status=status)

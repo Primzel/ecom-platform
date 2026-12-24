@@ -63,9 +63,10 @@ class NavigationTests(ViewTestCase):
                 return [child.url_name for child in node.children]
         return []
 
-    def test_store_settings_is_first_under_settings_for_staff(self):
-        self.assertEqual(self.settings_children(self.staff)[:2],
-                         [NS + 'store-settings', 'dashboard:dashboard_banners:banner-list'])
+    def test_store_settings_and_footer_come_first_under_settings_for_staff(self):
+        self.assertEqual(self.settings_children(self.staff)[:3],
+                         [NS + 'store-settings', NS + 'store-settings-footer',
+                          'dashboard:dashboard_banners:banner-list'])
 
     def test_partner_dashboard_users_do_not_see_it(self):
         partner = make_user('acme-test-partner', partner_dashboard=True)

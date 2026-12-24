@@ -1,4 +1,4 @@
-/* Navigation menus list: create (modal), rename (inline), set primary, delete. */
+/* Navigation menus list: create (modal), rename (inline), set primary, footer menu, delete. */
 (function ($) {
   'use strict';
 
@@ -58,8 +58,12 @@
       } else if (action === 'make-primary') {
         post($row.data('updateUrl'), {make_primary: true})
           .done(function () { window.location.reload(); }).fail(showError);
+      } else if (action === 'make-footer' || action === 'unset-footer') {
+        post($row.data('updateUrl'), {make_footer: action === 'make-footer'})
+          .done(function () { window.location.reload(); }).fail(showError);
       } else if (action === 'delete') {
-        var template = String($row.data('primary')) === '1' ? strings.confirmDeletePrimary : strings.confirmDelete;
+        var template = String($row.data('primary')) === '1' ? strings.confirmDeletePrimary
+          : String($row.data('footer')) === '1' ? strings.confirmDeleteFooter : strings.confirmDelete;
         if (window.confirm(format(template, {title: $row.data('title')}))) {
           post($row.data('deleteUrl')).done(function () { window.location.reload(); }).fail(showError);
         }
