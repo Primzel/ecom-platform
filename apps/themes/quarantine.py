@@ -175,10 +175,16 @@ class S3Quarantine:
         from botocore.exceptions import BotoCoreError, ClientError
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=self._key(key))
-            if response.get('ContentLength', 0) > settings.THEME_MAX_UNPACKED_BYTES:
+            # Cap = the larger of the upload limit (what the scanner accepts) and the unpacked limit, so a legitimate
+            # upload is never refused; the read is bounded whatever ContentLength says.
+            cap = max(settings.THEME_CLAMD_STREAM_MAX_BYTES, settings.THEME_MAX_UNPACKED_BYTES)
+            if response.get('ContentLength', 0) > cap:
                 response['Body'].close()
                 raise PackageInvalid('The package is too large to read.')
-            return response['Body'].read()
+            data = response['Body'].read(cap + 1)
+            if len(data) > cap:
+                raise PackageInvalid('The package is too large to read.')
+            return data
         except ClientError as error:
             if error.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
                 raise PackageInvalid('The package is no longer in quarantine.') from None

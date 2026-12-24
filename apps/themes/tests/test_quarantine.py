@@ -152,9 +152,23 @@ class S3QuarantineTests(QuarantineContract, SimpleTestCase):
     def leftovers(self):
         return self.q.older_than(0)
 
+    def test_get_cap_enforced_even_if_content_length_lies(self):
+        from unittest import mock
+        key = self.q.put(7, io.BytesIO(b'x' * 100), 1000)
+        real = self.q.client.get_object
+
+        def lying(**kwargs):
+            response = real(**kwargs)
+            response['ContentLength'] = 1
+            return response
+        with override_settings(THEME_MAX_UNPACKED_BYTES=10, THEME_CLAMD_STREAM_MAX_BYTES=10), \
+                mock.patch.object(self.q.client, 'get_object', lying):
+            with self.assertRaises(PackageInvalid):
+                self.q.get(key)
+
     def test_oversized_object_refused_on_get(self):
         key = self.q.put(7, io.BytesIO(b'x' * 100), 1000)
-        with override_settings(THEME_MAX_UNPACKED_BYTES=10):
+        with override_settings(THEME_MAX_UNPACKED_BYTES=10, THEME_CLAMD_STREAM_MAX_BYTES=10):
             with self.assertRaises(PackageInvalid):
                 self.q.get(key)
 

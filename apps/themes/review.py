@@ -13,6 +13,8 @@ MAX_TOTAL_LINES = 20000
 MAX_DIFF_INPUT_LINES = 5000  # difflib is quadratic: past this (or MAX_DIFF_INPUT_BYTES) a file is not diffed
 MAX_DIFF_INPUT_BYTES = 512 * 1024
 MAX_LINE_CHARS = 1000
+MAX_REPORT_INPUT_BYTES = 2 * 1024 * 1024  # across the whole report, both sides
+MAX_REPORT_INPUT_LINES = 50000
 LINE_SUFFIX = '\u2026[truncated]'
 
 
@@ -36,6 +38,7 @@ def build_report(new_files, previous_files, lint, scan):
     unchanged = len(set(new_files) & set(previous_files)) - len(changed)
 
     diffs, binaries, truncated, total = {}, [], False, 0
+    input_bytes = input_lines = 0
     status = {**dict.fromkeys(added, 'added'), **dict.fromkeys(changed, 'changed'), **dict.fromkeys(removed, 'removed')}
     for path in sorted(status):
         data = new_files.get(path, b'') if status[path] != 'removed' else previous_files[path]
@@ -44,14 +47,20 @@ def build_report(new_files, previous_files, lint, scan):
                              'status': status[path]})
             continue
         old_bytes, new_bytes = previous_files.get(path), new_files.get(path)
-        old, new = decode(old_bytes or b'').splitlines(), decode(new_bytes or b'').splitlines()
         hashes = f'old sha256 {sha(old_bytes)}, new sha256 {sha(new_bytes)}'
+        sizes = [len(x) for x in (old_bytes or b'', new_bytes or b'')]
+        counts = [x.count(b'\n') + 1 if x else 0 for x in (old_bytes or b'', new_bytes or b'')]
         lines = []
-        if max(len(old), len(new)) > MAX_DIFF_INPUT_LINES or max(len(old_bytes or b''), len(new_bytes or b'')) \
-                > MAX_DIFF_INPUT_BYTES:
-            lines.append(f'[diff skipped: file too large \u2014 {hashes}]')
+        if (max(counts) > MAX_DIFF_INPUT_LINES or max(sizes) > MAX_DIFF_INPUT_BYTES
+                or total >= MAX_TOTAL_LINES
+                or input_bytes + sum(sizes) > MAX_REPORT_INPUT_BYTES
+                or input_lines + sum(counts) > MAX_REPORT_INPUT_LINES):
+            lines.append(f'[diff skipped: file too large or report budget used \u2014 {hashes}]')
             truncated = True
         else:
+            input_bytes += sum(sizes)
+            input_lines += sum(counts)
+            old, new = decode(old_bytes or b'').splitlines(), decode(new_bytes or b'').splitlines()
             for line in difflib.unified_diff(old, new, fromfile=f'a/{path}', tofile=f'b/{path}', lineterm=''):
                 if len(lines) >= MAX_FILE_LINES or total + len(lines) >= MAX_TOTAL_LINES:
                     truncated = True

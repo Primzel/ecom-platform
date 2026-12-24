@@ -58,7 +58,8 @@ class ReportTests(SimpleTestCase):
         files = {f'templates/f{i}.html': chunk for i in range(12)}
         report = build_report(files, None, [], CLEAN)
         self.assertTrue(report['truncated'])
-        self.assertLessEqual(sum(len(v) for v in report['diffs'].values()), MAX_TOTAL_LINES)
+        real = sum(len(v) for v in report['diffs'].values() if not v[0].startswith('[diff skipped'))
+        self.assertLessEqual(real, MAX_TOTAL_LINES)
 
     def test_invalid_utf8_replaced(self):
         report = build_report({'templates/a.html': b'caf\xe9\n'}, None, [], CLEAN)
@@ -123,3 +124,26 @@ class HardeningTests(SimpleTestCase):
 def hashlib_sha(data):
     import hashlib
     return hashlib.sha256(data).hexdigest()
+
+
+class BudgetTests(SimpleTestCase):
+    def test_many_slow_files_stay_bounded(self):
+        files_old, files_new = {}, {}
+        for i in range(200):
+            files_old[f'templates/f{i}.html'] = ''.join('x\n' if n % 2 else 'y\n' for n in range(4000)).encode()
+            files_new[f'templates/f{i}.html'] = ''.join('y\n' if n % 2 else 'x\n' for n in range(4000)).encode()
+        start = time.monotonic()
+        report = build_report(files_new, files_old, [], CLEAN)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertTrue(report['truncated'])
+        last = report['diffs']['templates/f99.html']
+        self.assertTrue(last[0].startswith('[diff skipped'))
+        self.assertEqual(len(last), 1)
+
+    def test_oversize_file_never_decoded(self):
+        from unittest import mock
+        from apps.themes import review
+        big = b'a\n' * 10000
+        with mock.patch.object(review, 'decode', side_effect=AssertionError('decoded')):
+            report = build_report({'templates/a.html': big}, None, [], CLEAN)
+        self.assertTrue(report['diffs']['templates/a.html'][0].startswith('[diff skipped'))
