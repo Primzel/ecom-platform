@@ -46,12 +46,16 @@ class ThemeTestMixin:
     @classmethod
     def tearDownClass(cls):
         # TenantTestCase.setUpClass opens no class-level transaction, so rows made there outlive the class.
-        from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeVersion
+        from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeUploadJob, ThemeVersion
         with schema_context('public'):
             TenantThemePin.objects.all().delete()
             TenantThemeAllowance.objects.all().delete()
+            # FK order: jobs and pins point at versions/themes, versions at themes. Store-tier rows are test-made.
+            ThemeUploadJob.objects.all().delete()
             ThemeVersion.objects.filter(theme__name__startswith='acme-test').delete()
+            ThemeVersion.objects.filter(theme__tier='store').delete()
             Theme.objects.filter(name__startswith='acme-test').delete()
+            Theme.objects.filter(tier='store').delete()
         super().tearDownClass()
         cls._theme_settings.disable()
 
