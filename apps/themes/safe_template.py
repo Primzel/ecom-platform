@@ -14,7 +14,7 @@ from django.conf import LazySettings, Settings, settings
 from django.core.paginator import Page
 from django.db import models
 from django.db.models.manager import BaseManager
-from django.db.models.query import RawQuerySet
+from django.db.models.query import ModelIterable, RawQuerySet
 from django.template.base import (
     DebugLexer, FilterExpression, Lexer, Node, NodeList, Origin, Parser, Template, Token, Variable,
     VariableDoesNotExist,
@@ -27,7 +27,7 @@ from django.template.engine import Engine
 from django.template.exceptions import TemplateSyntaxError
 from django.template.library import Library
 from django.template.loaders.base import Loader
-from django.utils.functional import LazyObject
+from django.utils.functional import LazyObject, SimpleLazyObject
 from django.utils.safestring import SafeData, mark_safe
 from django.utils.timezone import template_localtime
 
@@ -39,12 +39,22 @@ logger = logging.getLogger('primzel.themes')
 DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META', 'COOKIES', 'password',
                           'site', 'domain_url', 'domains',
                           'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
-                          'secret_key', 'signing_secret_key'})
+                          'secret_key', 'signing_secret_key',
+                          'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the
 # unreduced context, {{ form.renderer.engine.engine }} the template engine.
 _INTERNAL_TYPES = (BaseContext, Node, NodeList, Template, Origin, Engine, BaseEngine, Loader, Library, Parser,
                    LazySettings, Settings, ModuleType)
+# After a QuerySet or Manager (related managers included) only these lookups, or an integer index, are allowed.
+# values()/values_list() would drop .defer() and decrypt secrets, and return dicts the name rules can't see.
+QUERYSET_ALLOWED_LOOKUPS = frozenset({'all', 'count', 'exists', 'first', 'last'})
+_QUERYSET_TYPES = (models.QuerySet, BaseManager, RawQuerySet)
+
+# What a store template sees of `payment_methods`: a projection, never PaymentMethod objects (their encrypted
+# secret_key / signing_secret_key decrypt on access). Plus payment_gateway as {'slug': …} for the gateway partials.
+PAYMENT_METHOD_FIELDS = ('id', 'title', 'charges', 'price_currency', 'currency_factory', 'publishable_key')
+
 # Container walk for shared objects: depth and element budget per check. Exceeding either fails closed (refused).
 _HOLDS_SHARED_DEPTH = 6
 _HOLDS_SHARED_BUDGET = 10000
@@ -74,10 +84,18 @@ def touches_shared_schema(value):
     return False
 
 
+def _unsafe_queryset(value):
+    """A RawQuerySet, or a QuerySet that yields something other than model instances (values, values_list)."""
+    if isinstance(value, RawQuerySet):
+        return True
+    return isinstance(value, models.QuerySet) and value._iterable_class is not ModelIterable
+
+
 def holds_shared(value):
     """True if `value` is shared-schema data or a container holding some, at any depth up to _HOLDS_SHARED_DEPTH.
+    Values and raw querysets count as unsafe too (see _unsafe_queryset).
 
-    Walks Mapping values, MappingViews, sets, Sequences (lists, tuples, custom sequences; not strings or ranges) and a
+    Walks Mapping keys and values, MappingViews, sets, Sequences (lists, tuples, custom sequences; not strings or ranges) and a
     Page's object_list. Querysets, managers and generators are never iterated (no queries, nothing consumed): a
     queryset is judged by its model. A container nested deeper than the limit, or more than _HOLDS_SHARED_BUDGET
     elements in one check, fails closed. Cost: at most one isinstance chain per element, bounded by the budget.
@@ -85,7 +103,7 @@ def holds_shared(value):
     budget = [_HOLDS_SHARED_BUDGET]
 
     def walk(item, depth):
-        if touches_shared_schema(item):
+        if touches_shared_schema(item) or _unsafe_queryset(item):
             return True
         if isinstance(item, Page):
             item = item.object_list
@@ -94,7 +112,7 @@ def holds_shared(value):
         if isinstance(item, _NOT_CONTAINERS) or isinstance(item, (models.QuerySet, BaseManager, RawQuerySet)):
             return False
         if isinstance(item, Mapping):
-            children = item.values()
+            children = [part for pair in item.items() for part in pair]  # keys too: {tenant: 1}
         elif isinstance(item, (MappingView, set, frozenset, Sequence)):
             children = item
         else:
@@ -147,6 +165,8 @@ class SafeVariable(Variable):
         try:  # catch-all for silent variable failures
             for index, bit in enumerate(self.lookups):
                 if is_denied_name(bit):
+                    return self._refuse(context, bit)
+                if isinstance(current, _QUERYSET_TYPES) and not (bit in QUERYSET_ALLOWED_LOOKUPS or bit.isdigit()):
                     return self._refuse(context, bit)
                 try:  # dictionary lookup
                     if not hasattr(type(current), '__getitem__'):
@@ -308,6 +328,29 @@ def _iter_expressions(nodelist):
     yield from walk(nodelist)
 
 
+def _field(row, name):
+    return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
+
+
+def project_payment_methods(value):
+    """Plain dicts with PAYMENT_METHOD_FIELDS and payment_gateway={'slug': …}: never model objects, never secrets.
+    Accepts the PaymentMethod queryset from the store context processor, any iterable of rows, or an earlier
+    projection (a nested store template projects again). Anything else gives []."""
+    if isinstance(value, models.QuerySet):
+        if _unsafe_queryset(value):
+            return []
+        value = value.select_related('payment_gateway')  # one query, as the platform footer's own loop
+    elif isinstance(value, (str, bytes)) or not hasattr(value, '__iter__'):
+        return []
+    rows = []
+    for row in value:
+        gateway = _field(row, 'payment_gateway')
+        projected = {name: _field(row, name) for name in PAYMENT_METHOD_FIELDS}
+        projected['payment_gateway'] = {'slug': _field(gateway, 'slug') if gateway is not None else None}
+        rows.append(projected)
+    return rows
+
+
 class StoreTierTemplate(Template):
     """A template from a store-tier theme. Its variables are SafeVariables and its filter expressions
     SafeFilterExpressions; it renders with a reduced context.
@@ -344,6 +387,10 @@ class StoreTierTemplate(Template):
         # One pushed dict shadows every other name ('' renders empty and is falsy), so platform templates this one
         # extends or includes see the reduced context too. render_context and block context are untouched; the
         # caller's context is restored on exit.
+        flat_methods = context.get('payment_methods')
+        if 'payment_methods' not in hidden and flat_methods is not None and not isinstance(flat_methods, str):
+            # Lazy (identity checks only, so an outer projection isn't forced): no query unless the template uses it.
+            hidden['payment_methods'] = SimpleLazyObject(lambda: project_payment_methods(flat_methods))
         previous = getattr(context, STORE_TEMPLATE_ATTR, None)
         setattr(context, STORE_TEMPLATE_ATTR, getattr(self.origin, 'name', None) or self.name)
         try:

@@ -473,3 +473,107 @@ class LoaderQueryTests(LoaderTierTests):
         self.activate('store')
         with self.assertNumQueries(len(platform_queries)):
             render_to_string('acme_test/guard.html', self.context())
+
+
+PAYMENT_SECRET = 'sk_test_ACME-TEST-0000'
+PAYMENT_SIGNING = 'whsec_test_ACME-TEST-0000'
+
+
+class QuerysetAndPaymentLeakTests(ClearLogOnceMixin, TenantTestCase):
+    """Fix round 2: querysets only allow all/count/exists/first/last, store templates never get PaymentMethod
+    objects, and dict keys are walked. Uses a real PaymentMethod row so the secret leak is proven closed."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.payment.models import PaymentMethod
+        from primzel.payment_gateways.models import AvailablePaymentGateway
+        gateway, _ = AvailablePaymentGateway.objects.get_or_create(
+            slug='acme-test-gateway', defaults={'name': 'ACME-TEST Gateway', 'is_active': True})
+        self.method = PaymentMethod.objects.create(
+            title='ACME-TEST Pay', payment_gateway=gateway, publishable_key='pk_test_ACME-TEST',
+            secret_key=PAYMENT_SECRET, signing_secret_key=PAYMENT_SIGNING, is_active=True)
+        self.PaymentMethod = PaymentMethod
+
+    def methods(self):
+        # Same shape as apps.checkout.gateways.allowed_payment_methods().
+        return self.PaymentMethod.objects.filter(is_active=True).defer('secret_key', 'signing_secret_key')
+
+    def assert_no_secret(self, rendered):
+        self.assertNotIn(PAYMENT_SECRET, rendered)
+        self.assertNotIn(PAYMENT_SIGNING, rendered)
+        self.assertNotIn('enc:v1:', rendered)
+
+    def test_payment_secrets_never_reach_the_page(self):
+        for source in ('{{ payment_methods.values }}', '{% for r in payment_methods.values_list %}{{ r }}{% endfor %}',
+                       '{{ payment_methods.all.0.secret_key }}', '{{ payment_methods.0.secret_key }}',
+                       '{{ payment_methods.0.signing_secret_key }}', '{{ payment_methods.all.values }}',
+                       '{{ payment_methods.query }}', '{{ payment_methods.iterator }}'):
+            with self.subTest(source=source):
+                rendered = store_render(source, {'payment_methods': self.methods()})
+                self.assert_no_secret(rendered)
+                self.assertEqual(rendered, '')
+        for source in ('{{ payment_methods }}', '{{ payment_methods|first }}',
+                       '{% for m in payment_methods %}{{ m }}{% endfor %}'):
+            with self.subTest(source=source):
+                self.assert_no_secret(store_render(source, {'payment_methods': self.methods()}))
+
+    def test_payment_methods_are_a_projection(self):
+        source = ('{% for m in payment_methods %}{{ m.title }}|{{ m.publishable_key }}|{{ m.payment_gateway.slug }}|'
+                  '{{ m.price_currency }}|{{ m.secret_key }}{% endfor %}')
+        rendered = store_render(source, {'payment_methods': self.methods()})
+        self.assertEqual(rendered, f'ACME-TEST Pay|pk_test_ACME-TEST|acme-test-gateway|{self.method.price_currency}|')
+        rows = list(safe_template.project_payment_methods(self.methods()))
+        self.assertEqual(set(rows[0]), set(safe_template.PAYMENT_METHOD_FIELDS) | {'payment_gateway'})
+        self.assertNotIn('secret_key', rows[0])
+        self.assertEqual(rows[0]['payment_gateway'], {'slug': 'acme-test-gateway'})
+        # Idempotent: a nested store template projects the projection again.
+        self.assertEqual(list(safe_template.project_payment_methods(rows)), rows)
+
+    def test_unused_payment_methods_add_no_queries(self):
+        with self.assertNumQueries(0):
+            store_render('{{ product }}', {'payment_methods': self.methods(), 'product': 'ACME-TEST'})
+
+    def test_queryset_lookups_are_allow_listed(self):
+        products = self.PaymentMethod.objects.filter(pk=self.method.pk)
+        allowed = ('{{ products.count }}|{{ products.first.title }}|{{ products.last.title }}|{{ products.exists }}|'
+                   '{{ products.all|length }}|{{ products.0.title }}|{% for p in products.all %}{{ p.title }}'
+                   '{% endfor %}')
+        self.assertEqual(store_render(allowed, {'products': products}),
+                         '1|ACME-TEST Pay|ACME-TEST Pay|True|1|ACME-TEST Pay|ACME-TEST Pay')
+        for name in ('values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'get', 'filter',
+                     'update', 'delete', 'model', 'db', 'none', 'select_for_update', 'explain', 'using'):
+            with self.subTest(name=name):
+                self.assertEqual(store_render('{{ products.%s }}' % name, {'products': products}), '')
+        self.assertTrue(self.PaymentMethod.objects.filter(pk=self.method.pk).exists())
+
+    def test_values_querysets_are_refused_however_they_arrive(self):
+        rows = self.PaymentMethod.objects.values('title', 'secret_key')
+        for source in ('{{ products }}', '{{ products|first }}', '{% for r in products %}{{ r }}{% endfor %}',
+                       '{{ product.rows }}', '{{ product.rows|first }}'):
+            with self.subTest(source=source):
+                rendered = store_render(source, {'products': rows, 'product': SimpleNamespace(rows=rows)})
+                self.assertEqual(rendered, '')
+
+    def test_related_manager_values_do_not_dump_password_hashes(self):
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group
+        user = get_user_model().objects.create_user('acme-test-user', 'acme-test@example.test', 'acme-test-pass')
+        group = Group.objects.create(name='ACME-TEST group')
+        user.groups.add(group)
+        for source in ('{{ user.groups.first.user_set.values }}', '{{ user.groups.all.0.user_set.values_list }}',
+                       '{{ user.groups.first.user_set.all.0.password }}', '{{ user.groups.values }}'):
+            with self.subTest(source=source):
+                rendered = store_render(source, {'user': user})
+                self.assertEqual(rendered, '')
+                self.assertNotIn(user.password, rendered)
+
+    def test_dict_keys_are_checked(self):
+        product = {self.tenant: 1}
+        for source in ('{{ product }}', '{{ product.keys }}', '{{ product.items }}', '{{ product|first }}'):
+            with self.subTest(source=source):
+                rendered = store_render(source, {'product': product})
+                self.assertNotIn(self.tenant.schema_name, rendered)
+                self.assertNotIn('Tenant', rendered)
+        wrapped = SimpleNamespace(by_tenant={self.tenant: 1})
+        self.assertEqual(store_render('{{ product.by_tenant }}|{{ product.by_tenant.keys }}', {'product': wrapped}),
+                         '|')
