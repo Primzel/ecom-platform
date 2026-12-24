@@ -161,7 +161,13 @@ python3 manage.py theme keygen --key-id acme-test-key-store-2027 --tier store --
 
 Put the private PEM in the secrets store (`primzel/<env>/theme-store-signing-key`), never in git or a parameter file,
 and delete the local copy. Add the printed JSON line to `THEME_TRUSTED_KEYS` (`primzel/<env>/theme-trusted-keys`) next
-to the platform key, and set `THEME_STORE_SIGNING_KEY_ID` to the key id.
+to the platform key, and set `THEME_STORE_SIGNING_KEY_ID` to the key id. Key ids may use letters, digits, `.`, `_` and
+`-` (at most 64 characters).
+
+**Locally**, `make dev.store_key` makes a dev-only store key in `.theme-keys/` (git- and docker-ignored; folder 0700,
+file 0600; the private key is never printed) and shows the `THEME_STORE_SIGNING_KEY_ID`,
+`THEME_STORE_SIGNING_KEY_FILE` and `THEME_TRUSTED_KEYS` lines to put in `.local.env`. Recreate web and the themes
+worker afterwards. Never use a dev key anywhere else.
 
 ### Upload rules
 
@@ -272,8 +278,8 @@ adds no database queries.
 
 **Infrastructure** (`cloudformation/`, `deploy.sh`):
 
-- `ThemesWorkerTaskDefinition` / `ThemesWorkerService`: a Celery worker on `-Q themes_uploads` (concurrency 2,
-  prefetch 1) with a **clamd sidecar**. The worker reaches clamd on `127.0.0.1:3310` inside the task; clamd listens on
+- `ThemesWorkerTaskDefinition` / `ThemesWorkerService`: a Celery worker on `-Q themes_uploads` (concurrency per
+  environment, `ThemesWorkerConcurrency` in `parameters/<env>/task-definitions.json`; prefetch 1) with a **clamd sidecar**. The worker reaches clamd on `127.0.0.1:3310` inside the task; clamd listens on
   loopback only and the security group has no ingress for 3310. Only this task gets the store signing key. Logs go to
   `/primzel/<env>/celery-worker-themes` and `/primzel/<env>/clamd`. Beat (already deployed) schedules the daily
   quarantine cleanup and entitlement enforcement on the same queue.
@@ -282,9 +288,10 @@ adds no database queries.
   `THEME_TRUSTED_KEYS_ARN`, `THEME_STORE_SIGNING_KEY_ARN` (Secrets Manager, under `primzel/<env>/`),
   `THEME_STORE_SIGNING_KEY_ID`, `CLAMD_IMAGE_URI`, and optionally `THEME_ASSET_TARGET` / `THEME_ASSET_URL`.
   A bucket or CDN asset target for government or defence stores needs data-residency sign-off first.
-- **Deploy gate:** after migrations, `deploy.sh` runs
-  `manage.py check --database default --tag database --fail-level WARNING` as a one-off task. Any warning (for example
-  `themes.W003`, platform themes using reserved store names) stops the deploy before services update.
+- **Deploy gate:** after migrations, `deploy.sh` runs, as one one-off task, `manage.py migrate_schemas --check` (any
+  unapplied migration fails) and then `manage.py check --database default --tag database --fail-level WARNING`. Any
+  warning or error stops the deploy before services update: for example `themes.W003` (platform themes using reserved
+  store names) or `themes.E003` (the theme registry couldn't be read, so the check couldn't run).
 
 **The clamd image.** Pin it by digest and verify it before the first deploy:
 
@@ -297,10 +304,16 @@ docker push <ecr-repo>:clamd-1.4                                                
 ```
 
 Before trusting it, check provenance: the image is the official `clamav/clamav` repository on Docker Hub, the digest
-matches the one published for the tag, and the entrypoint keeps the mounted `/etc/clamav/clamd.conf` (it starts clamd,
-waits for `LocalSocket`, then drops to `User clamav`). Update the digest on each ClamAV release. freshclam downloads
-signatures over the NAT gateway (outbound only; no upload content leaves the task). For an air-gapped or residency-
-restricted environment, point freshclam at a private mirror instead.
+matches the one published for the tag, and the entrypoint behaviour this setup relies on holds. **Verify against the
+pinned digest** (not yet verified; written without the image): the entrypoint keeps the mounted or copied
+`/etc/clamav/clamd.conf`, starts clamd, waits for its `LocalSocket`, and clamd then drops to `User clamav`;
+`clamdscan --ping` is available for the healthcheck; clamd logs to stdout without a `LogFile`. Update the digest on each
+ClamAV release.
+
+**freshclam egress.** freshclam downloads signature updates from ClamAV's public mirrors over the NAT gateway
+(outbound only; no upload content leaves the task). That outbound access still needs **residency and egress sign-off
+for government and defence tenants**. The alternative is a private signature mirror inside the environment
+(`DatabaseMirror` / `PrivateMirror` in freshclam's configuration), which is also the option for air-gapped installs.
 
 **nginx.** Where nginx fronts the app, `location /dashboard/theme/my/` needs `client_max_body_size 27m`
 (25 MiB scanner limit + 1 MiB multipart overhead + margin; see `nginx/conf.d/default.conf`). The ALB in the AWS
@@ -308,9 +321,12 @@ deployment has no body limit; the view enforces the size itself.
 
 ### Rollout
 
+0. **Prerequisites.** The deploy parameters are required, so these must exist first: the store key in the secrets
+   store and `THEME_TRUSTED_KEYS` (with the store key, tier `store`) as a secret; the `s3://` theme store and
+   quarantine locations (buckets `primzel-<env>-*`, public access blocked); the clamd image built from a pinned digest
+   and pushed to the private registry. Export their values for `deploy.sh`.
 1. Deploy the migrations. They only add, so the previous image keeps working.
-2. Deploy clamd and the `themes_uploads` worker. Create the store key (`theme keygen --tier store`), put the private PEM
-   in the secrets store, and add its public key to `THEME_TRUSTED_KEYS` with tier `store`.
+2. Deploy clamd and the `themes_uploads` worker with the key and settings from step 0.
 3. Ship with `themes.custom_themes` enabled on **no** tier. Turn it on for the ACME-TEST sandbox store first, then for
    chosen tiers.
 4. **Rollback:** turn `themes.custom_themes` off for every tier. Pins move as on a downgrade. Store-tier rows, packages

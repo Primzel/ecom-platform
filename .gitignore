@@ -129,3 +129,5 @@ cmd.txt
 .theme-store/
 .theme-quarantine/
 .theme-cache/
+# Dev-only private signing keys (make dev.store_key). Never commit key material.
+/.theme-keys/

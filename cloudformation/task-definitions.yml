@@ -87,7 +87,7 @@ Parameters:
   ThemesWorkerMemory:
     Type: Number
     Default: 4096
-    Description: 'Task memory for the themes_uploads worker and its clamd sidecar (clamd holds the signature database in memory, about 1.5-3 GB while reloading).'
+    Description: 'Task memory for the themes_uploads worker and its clamd sidecar (clamd holds the signature database in memory, about 1.5 GB; ConcurrentDatabaseReload is off, so reloads do not double it).'
 
   ThemesWorkerConcurrency:
     Type: Number
