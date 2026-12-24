@@ -186,8 +186,9 @@ The defences are layered, so no single one has to be perfect:
    `template-path`), and never `THEME_STORE_REFUSED_TEMPLATES` (`admin/**`, `dashboard/**`, `oscar/dashboard/**`,
    `registration/**`, error pages). The loader refuses any other name for a store-tier theme, so the platform template
    renders. Dashboard and admin paths never get a store-tier pin, preview or sandbox (the CSP zone test decides).
-6. **Tag arguments.** An argument passed to a tag must be printable by the guard, or the tag receives `''`. A
-   `TypeError`/`ValueError` from a store-tier render is logged with its class and template name only.
+6. **Tag arguments.** An argument passed to a tag must be printable by the guard, or the tag receives `''`. An
+   exception of any class from a store-tier render is logged with its class and template name only and replaced by a
+   generic `StoreRenderError` (no message, cause or context).
 
 ### Threat 2: store-uploaded JS acting as staff
 
@@ -228,11 +229,12 @@ is that **store-tier theme JS never runs in a staff session**:
 
 - **`theme takedown --version <id> --reason …`** (and a Takedown action in the review admin): public schema, platform
   operator only, synchronous and audited. Re-pins affected stores to their previous platform/partner version (or
-  clears the pin), revokes, removes published assets and drops caches. Other processes see it within the resolver's
-  30-second memo. This is the IR-4 containment step.
-- **`theme purge_store --schema <name> [--dry-run] --yes`**: the offboarding/GDPR step before a tenant is deleted.
-  Removes the store's store-tier themes, versions, upload jobs, packages, published assets and quarantine files, each
-  step audited; never another store's.
+  clears the pin), revokes, removes published assets and drops caches. Web requests re-read the pin, so they stop at
+  once; only renders outside a request lag, by up to the loader's 30-second memo. This is the IR-4 containment step.
+- **`theme purge_store --schema <name> [--dry-run] --yes [--force-feature-on]`**: the offboarding/GDPR step before a
+  tenant is deleted. Refused while the store's custom-themes feature is on; holds the tenant row lock the upload commit
+  takes; deletes the rows in one transaction and the packages, published assets and quarantine files only after it
+  commits. Each step audited; never another store's.
 
 ### Performance budget
 

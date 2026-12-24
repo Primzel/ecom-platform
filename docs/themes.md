@@ -289,8 +289,10 @@ model, queryset or manager of a public-schema app (`THEME_SHARED_ONLY_APP_LABELS
 (addresses, wishlists, orders) render only for that shopper. Platform template tags receive real objects, but an
 argument a store template passes to a tag (simple and inclusion tags, Oscar's custom tags, `{% url %}`'s view name)
 must be one the guard would print: anything else (another shopper's row, an address, a user) reaches the tag as `''`.
-A `TypeError` or `ValueError` raised while rendering a store-tier template is logged (`primzel.themes`) with the
-exception class and template name only, and re-raised without its message or chained cause. The guard adds no
+Any exception raised while rendering a store-tier template (`NoReverseMatch` included) is logged (`primzel.themes`)
+with the exception class and template name only, and replaced by a generic `StoreRenderError` with no message from
+the original and no cause or context, so Django's error page, logs and Sentry never see the original message. (With
+`DEBUG` on, Django's error page still lists frame variables, as for any error: development only.) The guard adds no
 database queries.
 
 ### Incident takedown (IR-4)
@@ -306,9 +308,10 @@ one transaction: every store pinned to the version moves back to its previous ve
 or partner theme it may use, otherwise its pin is cleared (platform templates); the version is revoked (the reason is
 kept in its review note, never in the audit line), and it is dropped from any rollback slot. Then its published files
 are removed and the compiled template cache and the local package cache are cleared. Audited `takedown_repin`,
-`takedown` and `unpublish_assets`. Other web processes keep the old resolution for up to the resolver's 30-second memo
-before they see the change; record the time of the command in the incident ticket. If the file removal fails, the
-command says so: run it again.
+`takedown` and `unpublish_assets`. Web requests on every process re-read the pin, so the next request anywhere is
+served without the version. Only renders outside a request (emails, Celery tasks) may keep the old resolution, for up
+to the loader's 30-second memo (`OUTSIDE_REQUEST_MEMO_SECONDS`). Record the time of the command in the incident
+ticket. If the file removal fails, the command says so: run it again.
 
 ### Store offboarding (GDPR / contract end)
 
@@ -319,9 +322,14 @@ python3 manage.py theme purge_store --schema <schema> --dry-run   # lists what w
 python3 manage.py theme purge_store --schema <schema> --yes       # does it
 ```
 
-Public schema, platform operator only. It unpins the store, revokes and then deletes every store-tier theme, version
-and upload job the store owns, with their signed packages, published files, local cache folders and quarantined
-uploads. Every step is audited (`purge_unpin`, `purge_version`, `purge_job`, `purge_store`); other stores' rows and
+Public schema, platform operator only. Turn the store's `themes.custom_themes` feature off first: the purge refuses
+while it is on (`--force-feature-on` overrides, and is recorded in the audit line). The purge holds the store's tenant
+row lock (the lock the upload commit takes) for its whole database step, so an upload that finishes processing
+meanwhile either commits before it or finds its job gone. In that one transaction it unpins the store and deletes
+every store-tier theme, version and upload job the store owns. Only after that commits does it remove their signed
+packages, published files, local cache folders and quarantined uploads, so a purge that fails changes nothing. Every
+step is audited after the commit (`purge_unpin`, `purge_version`, `purge_job`, `purge_store`; a file that could not be
+removed is `result=error` on its line and `files_failed` on the summary: remove it by hand). Other stores' rows and
 files are never touched. Audit lines are kept under the normal log retention; they hold names, versions, schema and
 ids only.
 
