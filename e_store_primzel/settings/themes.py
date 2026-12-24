@@ -1,6 +1,9 @@
 """External storefront themes (apps.themes). See docs/superpowers/specs/2026-12-24-external-themes-design.md."""
 import json
+import math
 import os
+
+from django.core.exceptions import ImproperlyConfigured
 
 from .base import BASE_DIR, DEBUG
 
@@ -88,4 +91,21 @@ THEME_STORE_SIGNING_KEY_FILE = os.getenv('THEME_STORE_SIGNING_KEY_FILE', '')
 # The malware scanner: a self-hosted clamd, reached as tcp://host:port or unix:///path. Uploads are never signed
 # unless this scanner says clean; if it cannot answer, the upload fails (apps.themes.scan).
 THEME_CLAMD_ADDRESS = os.getenv('THEME_CLAMD_ADDRESS', 'tcp://clamd:3310')
-THEME_CLAMD_TIMEOUT = int(os.getenv('THEME_CLAMD_TIMEOUT', '30'))
+
+
+def positive_seconds(name, default):
+    """A positive, finite number of seconds from the environment (floats allowed); anything else refuses to start."""
+    raw = os.getenv(name, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ImproperlyConfigured('%s must be a positive number of seconds.' % name) from None
+    if not math.isfinite(value) or value <= 0:
+        raise ImproperlyConfigured('%s must be a positive number of seconds.' % name)
+    return value
+
+
+THEME_CLAMD_TIMEOUT = positive_seconds('THEME_CLAMD_TIMEOUT', '30')
+# Largest single buffer scan_bytes will send. Keep it below StreamMaxLength in clamav/clamd.conf (32M): anything
+# larger is refused with ScanTooLarge, never sent and never marked clean.
+THEME_CLAMD_STREAM_MAX_BYTES = int(os.getenv('THEME_CLAMD_STREAM_MAX_BYTES', str(25 * 1024 * 1024)))

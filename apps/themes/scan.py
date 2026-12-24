@@ -6,17 +6,19 @@ unreadable reply raises ScannerUnavailable. Nothing here logs package contents.
 import socket
 import struct
 from contextlib import contextmanager
-from typing import NamedTuple, Optional
+from dataclasses import dataclass
+from typing import Optional
 
 from django.conf import settings
 
-from .errors import ScannerUnavailable
+from .errors import ScannerUnavailable, ScanTooLarge
 
 CHUNK_SIZE = 64 * 1024
 MAX_REPLY_BYTES = 4096
 
 
-class ScanResult(NamedTuple):
+@dataclass(frozen=True)
+class ScanResult:
     clean: bool
     signature: Optional[str]
 
@@ -97,6 +99,11 @@ def _parse_reply(reply):
 
 
 def scan_bytes(data: bytes) -> ScanResult:
+    limit = settings.THEME_CLAMD_STREAM_MAX_BYTES
+    if len(data) > limit:
+        # Refused before any socket work; clamd's own StreamMaxLength (clamav/clamd.conf) is higher than this limit.
+        raise ScanTooLarge(
+            'This package or one of its files is too large to scan (limit %d MB).' % (limit // (1024 * 1024)))
     timeout = settings.THEME_CLAMD_TIMEOUT
     try:
         with connect(settings.THEME_CLAMD_ADDRESS, timeout) as sock:
@@ -104,8 +111,7 @@ def scan_bytes(data: bytes) -> ScanResult:
             view = memoryview(data)
             for start in range(0, len(view), CHUNK_SIZE):
                 chunk = view[start:start + CHUNK_SIZE]
-                sock.sendall(struct.pack('>I', len(chunk)))
-                sock.sendall(chunk)
+                sock.sendall(struct.pack('>I', len(chunk)) + chunk)
             sock.sendall(struct.pack('>I', 0))
             reply = _read_reply(sock)
     except ScannerUnavailable:

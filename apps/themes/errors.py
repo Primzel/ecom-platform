@@ -43,3 +43,7 @@ class NotAllowed(ThemeError):
 
 class ScannerUnavailable(ThemeError):
     """The malware scanner could not give a verdict (unreachable, timed out, misconfigured or an unreadable reply)."""
+
+
+class ScanTooLarge(ThemeError):
+    """A package or one of its files is over the scanner's size limit, so it cannot be scanned (never treated as clean)."""

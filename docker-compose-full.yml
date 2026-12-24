@@ -212,6 +212,8 @@ services:
     volumes:
       # freshclam signature database, kept across container recreation
       - clamav-db:/var/lib/clamav
+      # Explicit scan limits (see the file header); read-only over the image's own clamd.conf.
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
     networks:
       primzel-docker-network:
         aliases:

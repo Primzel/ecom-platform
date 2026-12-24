@@ -2,21 +2,24 @@ import socket
 import struct
 import threading
 import time
-from unittest import TestCase, skipUnless
+from dataclasses import FrozenInstanceError
+from unittest import SkipTest, TestCase, mock
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from apps.themes import scan
-from apps.themes.errors import ScannerUnavailable, ThemeError
+from apps.themes.errors import ScannerUnavailable, ScanTooLarge, ThemeError
 from apps.themes.scan import ScanResult, scan_bytes, scan_package
 
 
 class FakeClamd:
     """A one-connection-at-a-time clamd stand-in on 127.0.0.1. `behaviour(conn, received)` writes the reply."""
 
-    def __init__(self, behaviour):
+    def __init__(self, behaviour, read_all=True):
         self.behaviour = behaviour
+        self.read_all = read_all
         self.received = []
         self.sock = socket.socket()
         self.sock.bind(('127.0.0.1', 0))
@@ -37,7 +40,8 @@ class FakeClamd:
                 return
             with conn:
                 try:
-                    self.received.append(read_instream(conn))
+                    if self.read_all:
+                        self.received.append(read_instream(conn))
                     self.behaviour(conn)
                 except OSError:
                     pass
@@ -186,9 +190,85 @@ class ScanBytesTests(TestCase):
         with override_settings(THEME_CLAMD_ADDRESS='unix://' + path, THEME_CLAMD_TIMEOUT=2):
             self.assertTrue(scan_bytes(b'acme-test-data').clean)
 
+    def test_non_ascii_reply_is_unavailable(self):
+        server = self.serve(replying('stream: Acme-Tést FOUND\0'.encode('utf-8')))
+        with self.assertRaises(ScannerUnavailable):
+            self.scan_with(server)
+
+    def test_multiple_nul_replies_are_unavailable(self):
+        server = self.serve(replying(b'stream: OK\0stream: OK\0'))
+        with self.assertRaises(ScannerUnavailable):
+            self.scan_with(server)
+
+    def test_clamd_closing_mid_send_is_unavailable(self):
+        def close_now(conn):
+            conn.shutdown(socket.SHUT_RDWR)
+
+        server = FakeClamd(close_now, read_all=False)
+        self.addCleanup(server.close)
+        with self.assertRaises(ScannerUnavailable):
+            self.scan_with(server, b'x' * (8 * 1024 * 1024))
+
+    def test_over_the_limit_is_refused_without_connecting(self):
+        server = self.serve(replying(b'stream: OK\0'))
+        with override_settings(THEME_CLAMD_ADDRESS=server.address, THEME_CLAMD_TIMEOUT=2,
+                               THEME_CLAMD_STREAM_MAX_BYTES=10):
+            with mock.patch.object(scan, 'connect') as connect:
+                with self.assertRaises(ScanTooLarge) as caught:
+                    scan_bytes(b'x' * 11)
+        connect.assert_not_called()
+        self.assertEqual(server.received, [])
+        self.assertIn('too large to scan', str(caught.exception))
+        self.assertTrue(issubclass(ScanTooLarge, ThemeError))
+
+    def test_exactly_at_the_limit_is_streamed(self):
+        server = self.serve(replying(b'stream: OK\0'))
+        with override_settings(THEME_CLAMD_ADDRESS=server.address, THEME_CLAMD_TIMEOUT=2,
+                               THEME_CLAMD_STREAM_MAX_BYTES=10):
+            self.assertTrue(scan_bytes(b'x' * 10).clean)
+        self.assertEqual(b''.join(server.received[0][1]), b'x' * 10)
+
+    def test_scan_result_is_frozen(self):
+        result = ScanResult(clean=True, signature=None)
+        with self.assertRaises(FrozenInstanceError):
+            result.clean = False
+
+    def test_unavailable_message_carries_a_fixed_reason(self):
+        probe = socket.socket()
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        with override_settings(THEME_CLAMD_ADDRESS='tcp://127.0.0.1:%d' % port, THEME_CLAMD_TIMEOUT=2):
+            with self.assertRaises(ScannerUnavailable) as caught:
+                scan_bytes(b'acme-test-data')
+        self.assertIn('ConnectionRefusedError', str(caught.exception))
+
+    def test_server_reply_text_is_not_echoed_in_the_error(self):
+        server = self.serve(replying(b'Acme-Secret-Reply ERROR\0'))
+        with self.assertRaises(ScannerUnavailable) as caught:
+            self.scan_with(server)
+        self.assertNotIn('Acme-Secret-Reply', str(caught.exception))
+
+
+class TimeoutSettingTests(TestCase):
+    def read(self, value):
+        from e_store_primzel.settings.themes import positive_seconds
+        with mock.patch.dict('os.environ', {'THEME_CLAMD_TIMEOUT': value}):
+            return positive_seconds('THEME_CLAMD_TIMEOUT', '30')
+
+    def test_accepts_ints_and_floats(self):
+        self.assertEqual(self.read('30'), 30.0)
+        self.assertEqual(self.read('0.5'), 0.5)
+
+    def test_rejects_everything_else(self):
+        for value in ('0', '-1', 'abc', '', 'nan', 'inf'):
+            with self.subTest(value=value):
+                with self.assertRaises(ImproperlyConfigured):
+                    self.read(value)
+
 
 class ScanPackageTests(TestCase):
-    def fake_scanner(self, hit_on=None):
+    def run_scan(self, package, entries, hit_on=None):
         calls = []
 
         def fake(data):
@@ -197,16 +277,8 @@ class ScanPackageTests(TestCase):
                 return ScanResult(clean=False, signature='Acme-Test-Signature')
             return ScanResult(clean=True, signature=None)
 
-        return calls, fake
-
-    def run_scan(self, package, entries, hit_on=None):
-        calls, fake = self.fake_scanner(hit_on)
-        original = scan.scan_bytes
-        scan.scan_bytes = fake
-        try:
+        with mock.patch.object(scan, 'scan_bytes', fake):
             return calls, scan_package(package, entries)
-        finally:
-            scan.scan_bytes = original
 
     def test_clean_package_scans_zip_then_every_entry(self):
         calls, result = self.run_scan(b'zip', {'a.html': b'a', 'b.html': b'b'})
@@ -224,29 +296,32 @@ class ScanPackageTests(TestCase):
         self.assertEqual(calls, [b'zip', b'a', b'b'])
 
     def test_scanner_unavailable_propagates(self):
-        def boom(data):
-            raise ScannerUnavailable('down')
-
-        original = scan.scan_bytes
-        scan.scan_bytes = boom
-        try:
+        with mock.patch.object(scan, 'scan_bytes', side_effect=ScannerUnavailable('down')):
             with self.assertRaises(ScannerUnavailable):
                 scan_package(b'zip', {'a.html': b'a'})
-        finally:
-            scan.scan_bytes = original
+
+    def test_too_large_propagates(self):
+        with mock.patch.object(scan, 'scan_bytes', side_effect=ScanTooLarge('big')):
+            with self.assertRaises(ScanTooLarge):
+                scan_package(b'zip', {'a.html': b'a'})
 
 
 def clamd_reachable():
     try:
-        scan.parse_address(settings.THEME_CLAMD_ADDRESS)
         with scan.connect(settings.THEME_CLAMD_ADDRESS, 0.5):
             return True
     except (ScannerUnavailable, OSError):
         return False
 
 
-@skipUnless(clamd_reachable(), 'no clamd reachable at THEME_CLAMD_ADDRESS')
 class ClamdIntegrationTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Probed here, not at import, so collecting the tests never does a DNS lookup.
+        if not clamd_reachable():
+            raise SkipTest('no clamd reachable at THEME_CLAMD_ADDRESS')
+        super().setUpClass()
+
     def test_eicar_is_detected(self):
         # Built from parts so this source file does not itself contain the signature.
         eicar = (b'X5O!P%@AP[4\\PZX54(P^)7CC)7}$' + b'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' + b'!$H+H*')
