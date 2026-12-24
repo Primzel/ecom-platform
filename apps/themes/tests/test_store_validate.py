@@ -55,7 +55,21 @@ HOSTILE_CASES = {
     'markup-iframe.html': ('forbidden-markup', 3),
     'markup-template.html': ('forbidden-markup', 3),
     'markup-title-tag-inside.html': ('forbidden-markup', 3),
-    'markup-title-split.html': ('forbidden-markup', 3),
+    'markup-title-in-if.html': ('forbidden-markup', 3),
+    'markup-title-close-in-if.html': ('forbidden-markup', 3),
+    'markup-title-unclosed.html': ('forbidden-markup', 3),
+    'url-with-split.html': ('dynamic-markup', 3),
+    'url-for-loop.html': ('dynamic-markup', 3),
+    'url-firstof.html': ('dynamic-markup', 3),
+    'url-search-form-value.html': ('dynamic-markup', 3),
+    'url-search-form-data.html': ('dynamic-markup', 3),
+    'url-plain-variable.html': ('dynamic-markup', 3),
+    'url-literal-prefix-wrong.html': ('dynamic-markup', 3),
+    'conditional-event-attr.html': ({'inline-script', 'dynamic-markup'}, 3),
+    'conditional-href-attr.html': ('dynamic-markup', 3),
+    'attr-name-variable.html': ('dynamic-markup', 3),
+    'dynamic-with-javascript.html': ({'dynamic-markup', 'literal-markup'}, 3),
+    'dynamic-with-data-url.html': ('dynamic-markup', 3),
     'dynamic-filter-block.html': ('dynamic-markup', 3),
     'dynamic-tag-name.html': ('dynamic-markup', 3),
     'dynamic-tag-name-middle.html': ('dynamic-markup', 3),
@@ -266,3 +280,53 @@ class StoreValidateTests(SimpleTestCase):
     def test_body_is_denied_only_on_the_request(self):
         self.assertEqual({e.rule for e in lint_one(None, b'{{ request.body }}')}, {'variable'})
         self.assertEqual(lint_one(None, b'{{ article.body }}{{ product.body|truncatewords:3 }}'), [])
+
+    def assert_passes(self, sources):
+        for source in sources:
+            with self.subTest(source):
+                self.assertEqual(lint_one(None, source.encode()), [])
+
+    def test_title_may_hold_template_output(self):
+        self.assert_passes([
+            '{% load i18n %}<!DOCTYPE html>\n<html><head>\n<title>{% block title %}{% trans "Shop" %}{% endblock %}'
+            '</title>\n</head><body>{% block content %}{% endblock %}</body></html>',
+            '<title>{{ product.title }} | ACME-TEST</title>',
+            '<title>\n  {% block title %}ACME-TEST{% endblock %}\n</title>',
+        ])
+
+    def test_conditional_boolean_attributes_are_allowed(self):
+        self.assert_passes([
+            '<select><option value="1" {% if x %}selected{% endif %}>A</option></select>',
+            '<input type="checkbox" {% if x %}checked{% else %}disabled{% endif %}>',
+            '<button {% if x %}disabled="disabled"{% elif y %}hidden{% endif %}>ACME-TEST</button>',
+            '<input{% if a %} required readonly{% endif %}>',
+            '<a class="btn {% if x %}active{% endif %}" id="a">ACME-TEST</a>',
+            '<details {% if x %}open{% endif %}><summary>x</summary></details>',
+        ])
+
+    def test_with_and_include_literals_may_hold_text_with_a_colon(self):
+        self.assert_passes([
+            '{% with acme_test_a="Sale: 50%" %}{{ acme_test_a }}{% endwith %}',
+            '{% with acme_test_a="https://shop.example.test/x" %}{{ acme_test_a }}{% endwith %}',
+            '{% include "partials/acme-test-card.html" with item="Metadata: x" only %}',
+        ])
+
+    def test_trusted_url_starts_are_allowed(self):
+        self.assert_passes([
+            '<a href="{{ product.get_absolute_url }}">x</a>',
+            '<a href="{{ category.get_absolute_url|urlencode }}">x</a>',
+            '<a href="{{ homepage_url }}">x</a><a href="{{ item.link_url }}">x</a>',
+            '<a href="{% url \'basket:summary\' %}">x</a>',
+            '{% load static theme_tags %}<img src="{% theme_static \'img/a.png\' %}"><img src="{% static \'a.png\' %}">',
+            '<a href="/{{ category.slug }}/">x</a>',
+            '<a href="?page={{ page_obj.next_page_number }}">x</a>',
+            '<a href="#{{ product.id }}">x</a><a href="mailto:{{ user.email }}">x</a>',
+            '<a href="{% if x %}/a{% else %}/b{% endif %}">x</a>',
+        ])
+
+    def test_total_template_size_is_capped_before_linting(self):
+        manifest, files = load_package(THEME)
+        for number in range(11):
+            files[f'templates/acme-test-big-{number}.html'] = b'a' * (500 * 1024)
+        errors = validate_store_package(manifest, files)
+        self.assertEqual([e.rule for e in errors], ['package-too-large'])

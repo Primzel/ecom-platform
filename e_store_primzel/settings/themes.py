@@ -75,3 +75,6 @@ THEME_STORE_PUBLIC_TEMPLATES = (
 
 # Largest store template the upload lint will read, in bytes (rule `file-too-large`).
 THEME_STORE_MAX_TEMPLATE_BYTES = 512 * 1024
+
+# Largest total size of a store package's templates (rule `package-too-large`, checked before any file is linted).
+THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES = 5 * 1024 * 1024

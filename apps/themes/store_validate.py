@@ -41,8 +41,23 @@ FORBIDDEN_MARKUP_ELEMENTS = frozenset({'noscript', 'textarea', 'style', 'xmp', '
 # Filters that edit a string literal into something else: {{ "ab"|add:"cd" }} builds text the scan never sees.
 DYNAMIC_LITERAL_FILTERS = frozenset({'add', 'cut', 'slice', 'make_list', 'join', 'center', 'ljust', 'rjust',
                                      'stringformat'})
-MARKER = '\x00'
-MARKER_TAG_RE = re.compile(r'</?[a-zA-Z0-9]*\x00')
+# Third reconstruction pass: template output is replaced by a marker saying where it came from.
+MARKER_BAD = '\x00'      # output of unknown origin
+MARKER_URL = '\x01'      # output known to be a URL: {% url %}, {% static %}, a *_url / get_absolute_url variable
+MARKER_STRUCT = '\x02'   # a tag that outputs nothing itself: if, for, with, block...
+MARKER_RE = re.compile(r'[\x00-\x02]')
+MARKER_TAG_RE = re.compile(r'</?[a-zA-Z0-9]*[\x00-\x02]')
+STRUCTURAL_TAGS = frozenset({'if', 'elif', 'else', 'endif', 'for', 'endfor', 'empty', 'with', 'endwith', 'block',
+                             'endblock', 'load', 'extends', 'spaceless', 'endspaceless', 'autoescape',
+                             'endautoescape', 'ifchanged', 'endifchanged', 'endblocktrans', 'endblocktranslate',
+                             'plural'})
+URL_TAGS = frozenset({'url', 'static', 'theme_static'})
+URL_VAR_RE = re.compile(r"""^\s*([A-Za-z_][\w.]*)\s*(?:\|\s*(?:urlencode|iriencode)\s*(?::\s*(?:"[^"]*"|'[^']*'))?\s*)*$""")
+URL_ATTRS = frozenset({'href', 'src', 'action', 'formaction', 'poster', 'data', 'xlink:href', 'srcset', 'ping'})
+URL_LEAD_RE = re.compile(r'^[\x02-\x20\x7f]*')
+URL_PREFIX_RE = re.compile(r'^(?:/|#|\?|https?://|mailto:|tel:)', re.I)
+BOOLEAN_ATTRS = 'selected|checked|disabled|required|hidden|readonly|multiple|open'
+BOOLEAN_BRANCH_RE = re.compile(r"""(?:\s*(?:%s)(?![\w-])(?:=(?:"[^"<>]*"|'[^'<>]*'))?)*\s*""" % BOOLEAN_ATTRS, re.I)
 TITLE_OPEN_RE = re.compile(r'<title\b', re.I)
 OPENER_RE = re.compile(r'\{[{%#]')
 CLOSERS = {'{{': '}}', '{%': '%}', '{#': '#}'}
@@ -51,7 +66,8 @@ SCHEME_RE = re.compile(r'^(?:[a-z][a-z0-9+.\-]*:|//)')
 CONTROL_RE = re.compile(r'[\x00-\x20\x7f]+')
 # Compacted (whitespace/control stripped, unescaped, lowercase) literal text that is a script scheme or srcdoc attribute.
 LITERAL_SCHEME_RE = re.compile(r'(?:javascript|vbscript):|srcdoc=')
-WITH_LITERAL_CHARS = frozenset('<>"\'=:')
+WITH_LITERAL_CHARS = frozenset('<>"\'=')
+WITH_SCHEME_RE = re.compile(r'(?:javascript|vbscript):|^data:')
 
 
 @dataclass(frozen=True)
@@ -208,9 +224,10 @@ def _check_dynamic(path, line, node, expression, errors):
     extra = getattr(node, 'extra_context', None)
     if isinstance(extra, dict) and any(expression is value for value in extra.values()):
         value = _literal_of(expression)
-        if value is not None and (WITH_LITERAL_CHARS & set(value) or value.lower().startswith('on')):
+        if value is not None and (WITH_LITERAL_CHARS & set(value) or value.lower().startswith('on')
+                                  or WITH_SCHEME_RE.search(CONTROL_RE.sub('', html.unescape(value)).lower())):
             errors.append(LintError(path, line, 'dynamic-markup',
-                                    'A literal assigned with `with` may not contain < > " \' = : or start with "on".'))
+                                    'A literal assigned with `with` may not contain < > " \' =, a script/data: scheme, or start with "on".'))
 
 
 def _check_nodes(path, template, own, errors):
@@ -249,10 +266,52 @@ def _literal_text(contents):
     return re.sub(r'\\(.)', r'\1', raw[1:-1])
 
 
+def _boolean_conditionals(tokens):
+    """ids of the {% if %}/{% elif %}/{% else %}/{% endif %} tokens of flat conditionals whose every branch is only
+    boolean attribute names (checked, selected...), so `<input {% if x %}checked{% endif %}>` is not dynamic markup."""
+    transparent = set()
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.BLOCK or token.contents.split()[:1] != ['if']:
+            continue
+        found, ok, j = [token], False, i + 1
+        while j < len(tokens):
+            nxt = tokens[j]
+            head = nxt.contents.split()[:1] if nxt.token_type == TokenType.BLOCK else None
+            if nxt.token_type == TokenType.TEXT and BOOLEAN_BRANCH_RE.fullmatch(nxt.contents):
+                j += 1
+            elif head in (['elif'], ['else']):
+                found.append(nxt)
+                j += 1
+            elif head == ['endif']:
+                found.append(nxt)
+                ok = True
+                break
+            else:
+                break
+        if ok:
+            transparent.update(id(t) for t in found)
+    return transparent
+
+
+def _marker(token, bits):
+    """Pass-3 stand-in for a tag or variable that produces output."""
+    if token.token_type == TokenType.VAR:
+        match = URL_VAR_RE.match(token.contents)
+        last = match.group(1).rsplit('.', 1)[-1] if match else ''
+        return MARKER_URL if last == 'get_absolute_url' or last.endswith('url') else MARKER_BAD
+    if bits and bits[0] in STRUCTURAL_TAGS:
+        return MARKER_STRUCT
+    if bits and bits[0] in URL_TAGS and bits[-2:-1] != ['as']:
+        return MARKER_URL
+    return MARKER_BAD
+
+
 def _reconstruct(tokens, fill):
-    """The text the browser would see if every template tag rendered as `fill`: comments are dropped and a pure
-    string-literal {{ }} is replaced by its value. Returns (text, pieces); pieces map offsets to source lines."""
+    """The text the browser would see if every template tag rendered as `fill` (None: a marker saying what kind of
+    output it is): comments are dropped and a pure string-literal {{ }} is replaced by its value. Returns
+    (text, pieces); pieces map offsets to source lines."""
     out, pieces, pos, in_comment = [], [], 0, False
+    transparent = _boolean_conditionals(tokens)
     for token in tokens:
         kind, bits = token.token_type, None
         if kind == TokenType.BLOCK:
@@ -260,23 +319,24 @@ def _reconstruct(tokens, fill):
         if in_comment:
             in_comment = not (bits and bits[0] == 'endcomment')
             continue
+        marker = _marker(token, bits) if fill is None and kind in (TokenType.VAR, TokenType.BLOCK) else fill
         if kind == TokenType.TEXT:
             text = token.contents
-        elif kind == TokenType.COMMENT:
+        elif kind == TokenType.COMMENT or id(token) in transparent:
             text = ''
         elif kind == TokenType.VAR:
             literal = _literal_text(token.contents)
-            text = fill if literal is None else literal
+            text = marker if literal is None else literal
         else:
             in_comment = bool(bits and bits[0] == 'comment')
-            text = '' if in_comment else fill
+            text = '' if in_comment else marker
             if bits and bits[0] in ('trans', 'translate'):
                 try:
                     parts = token.split_contents()
                 except TemplateSyntaxError:
                     parts = []
                 literal = _literal_text(parts[1]) if len(parts) > 1 else None
-                text = fill if literal is None else literal
+                text = marker if literal is None else literal
         if text:
             pieces.append((pos, text, token.lineno))
             out.append(text)
@@ -325,12 +385,12 @@ class _MarkupScan(HTMLParser):
 
     def handle_data(self, data):
         if self._script_line is not None:
-            if MARKER in data:
+            if MARKER_RE.search(data):
                 self._add('dynamic-markup', 'A <script> may not have template output in its body.', self._script_line)
             elif data.strip():
                 self._add('inline-script', 'Inline <script> blocks are not allowed. Put the code in a static .js '
                           'file.', self._script_line)
-        if data.replace(MARKER, '').strip():
+        if MARKER_RE.sub('', data).strip():
             self._started = True
 
     def handle_comment(self, data):
@@ -361,8 +421,13 @@ class _MarkupScan(HTMLParser):
         for name, value in attrs:
             value = value or ''
             values[name] = value
-            if MARKER in name:
+            if MARKER_RE.search(name):
                 self._add('dynamic-markup', 'An attribute name may not be built by template output.', line)
+            if name in URL_ATTRS and (MARKER_BAD in value or MARKER_URL in value):
+                rest = URL_LEAD_RE.sub('', value)
+                if rest[:1] != MARKER_URL and (rest[:1] == MARKER_BAD or not URL_PREFIX_RE.match(rest)):
+                    self._add('dynamic-markup', f'{name}= must start with {{% url %}}, {{% static %}}, a *_url or '
+                              'get_absolute_url variable, or a literal /, #, ?, http(s)://, mailto: or tel:.', line)
             if name.startswith('on'):
                 self._add('inline-script', f'Inline event handler attribute {name!r} is not allowed.', line)
             if name == 'srcdoc':
@@ -384,19 +449,48 @@ class _MarkupScan(HTMLParser):
                 self._script_line = line
 
 
-def _check_title(path, token, errors):
-    """<title> is allowed, but its content must be plain text inside one TEXT token."""
-    text = token.contents
-    lowered = text.lower()
-    pos = 0
-    while (match := TITLE_OPEN_RE.search(text, pos)):
-        gt = text.find('>', match.end())
-        close = lowered.find('</title', gt + 1) if gt != -1 else -1
-        if close == -1 or '<' in text[gt + 1:close]:
-            errors.append(LintError(path, token.lineno + text.count('\n', 0, match.start()), 'forbidden-markup',
-                                    '<title> must hold plain text, opened and closed in the same piece of text.'))
-            return
-        pos = close
+def _check_titles(path, tokens, errors):
+    """<title> is allowed with template output inside it (it renders as escaped text there), but the text may hold no
+    `<`, and the tag must open and close outside any {% if %}/{% for %} branch."""
+    in_title, depth, opened = False, 0, 1
+
+    def fail(line, message):
+        errors.append(LintError(path, line, 'forbidden-markup', message))
+
+    for token in tokens:
+        if token.token_type == TokenType.BLOCK:
+            head = token.contents.split()[:1]
+            if head in (['if'], ['for']):
+                depth += 1
+            elif head in (['endif'], ['endfor']):
+                depth = max(depth - 1, 0)
+            continue
+        if token.token_type != TokenType.TEXT:
+            continue
+        text, lowered, pos = token.contents, token.contents.lower(), 0
+        while True:
+            if not in_title:
+                match = TITLE_OPEN_RE.search(text, pos)
+                if not match:
+                    break
+                line = token.lineno + text.count('\n', 0, match.start())
+                gt = text.find('>', match.end())
+                if gt == -1 or depth:
+                    return fail(line, '<title> must be complete and outside any {% if %}/{% for %} branch.')
+                in_title, opened, pos = True, line, gt + 1
+            else:
+                close = lowered.find('</title', pos)
+                segment = text[pos:] if close == -1 else text[pos:close]
+                if '<' in segment:
+                    return fail(token.lineno + text.count('\n', 0, pos), '<title> may hold plain text only.')
+                if close == -1:
+                    break
+                if depth:
+                    return fail(token.lineno + text.count('\n', 0, close),
+                                '</title> must be outside any {% if %}/{% for %} branch.')
+                in_title, pos = False, close + 7
+    if in_title:
+        fail(opened, '<title> is never closed.')
 
 
 def _scan(path, text, pieces, errors, **options):
@@ -417,11 +511,11 @@ def _check_markup(path, source, tokens, errors):
             if '<' in token.contents:
                 _scan(path, token.contents, [(0, token.contents, token.lineno)], errors,
                       allow_doctype=leading, check_unclosed=False)
-                _check_title(path, token, errors)
             leading = leading and not token.contents.strip()
         elif token.token_type == TokenType.VAR:
             leading = False
-    for fill in ('', ' ', MARKER):
+    _check_titles(path, tokens, errors)
+    for fill in ('', ' ', None):
         text, pieces = _reconstruct(tokens, fill)
         _scan(path, text, pieces, errors)
 
@@ -505,6 +599,10 @@ def validate_store_package(manifest, files):
     if tier != 'store':
         errors.append(LintError('theme.json', 1, 'manifest-tier', 'A store upload must declare "tier": "store".'))
     own = {name for name in files if name.startswith('templates/')}
+    if sum(len(files[name]) for name in own) > settings.THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES:
+        errors.append(LintError('templates', 1, 'package-too-large',
+                                f'Templates may total at most {settings.THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES} bytes.'))
+        return errors
     for path in sorted(files):
         if path.startswith('templates/') and path.rsplit('.', 1)[-1].lower() in ('html', 'txt'):
             _lint_template(path, files[path], own, errors)
