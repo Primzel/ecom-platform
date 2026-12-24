@@ -1,0 +1,31 @@
+{% load i18n %}
+{# Buttons only for what the user may do; the views and services check again. #}
+{% if version.status in previewable %}
+    <form method="post" action="{% url 'dashboard:store_themes:version_action' version.pk 'preview' %}" class="d-inline">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-outline-primary">{% trans "Preview" %}</button>
+    </form>
+{% endif %}
+{% if can_upload and version.status == 'installed' %}
+    <form method="post" action="{% url 'dashboard:store_themes:version_action' version.pk 'submit' %}" class="d-inline">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "Submit for review" %}</button>
+    </form>
+{% endif %}
+{% if can_publish and version.status == 'approved' %}
+    {% if pin and pin.version_id == version.pk %}
+        {% if pin.previous_version_id %}
+            <form method="post" action="{% url 'dashboard:store_themes:version_action' version.pk 'rollback' %}" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="lock_version" value="{{ pin.lock_version }}">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">{% trans "Roll back" %}</button>
+            </form>
+        {% endif %}
+    {% else %}
+        <form method="post" action="{% url 'dashboard:store_themes:version_action' version.pk 'make_live' %}" class="d-inline">
+            {% csrf_token %}
+            <input type="hidden" name="lock_version" value="{{ pin.lock_version|default_if_none:'' }}">
+            <button type="submit" class="btn btn-sm btn-primary">{% trans "Make live" %}</button>
+        </form>
+    {% endif %}
+{% endif %}

@@ -29,7 +29,15 @@ class ThemeChooserView(StaffRequiredMixin, View):
         tenant = connection.tenant
         pin = services.current_pin(tenant)
         previewing = request.session.get(services.PREVIEW_SESSION_KEY)
-        return {'versions': services.choosable_versions(tenant), 'pin': pin, 'previewing_id': previewing}
+        return {'versions': services.choosable_versions(tenant), 'pin': pin, 'previewing_id': previewing,
+                'show_my_themes': self.show_my_themes(request, tenant)}
+
+    @staticmethod
+    def show_my_themes(request, tenant):
+        """The "My themes" link: either custom-theme permission and the tier feature (the same check as the guards)."""
+        from apps.dashboard.store_themes.constants import PERM_PUBLISH, PERM_UPLOAD
+        from apps.themes.store_services import has_store_perm
+        return has_store_perm(request.user, (PERM_UPLOAD, PERM_PUBLISH), tenant)
 
     def get(self, request):
         return render(request, TEMPLATE, self.context(request))

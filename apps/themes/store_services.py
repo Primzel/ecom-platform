@@ -158,7 +158,7 @@ def _pk_of(value):
 
 # --- store side: upload --------------------------------------------------------------------------------------
 
-def _max_upload_bytes(tenant):
+def max_upload_bytes(tenant):
     """The plan's size limit, never above what the scanner accepts. Unlimited means the scanner's limit; 0 refuses."""
     limit = get_limit(tenant, LIMIT_MAX_BYTES)
     scanner = settings.THEME_CLAMD_STREAM_MAX_BYTES
@@ -203,7 +203,7 @@ def start_upload(fileobj, size, *, user):
     _require_store_perm(user, PERM_UPLOAD, 'upload')
     tenant = connection.tenant
     try:
-        max_bytes = _max_upload_bytes(tenant)
+        max_bytes = max_upload_bytes(tenant)
         if not isinstance(size, int) or isinstance(size, bool) or size < 0 or size > max_bytes:
             raise UploadRejected(f'The package is larger than {_size_text(max_bytes)}.')
         _check_rate(tenant)
