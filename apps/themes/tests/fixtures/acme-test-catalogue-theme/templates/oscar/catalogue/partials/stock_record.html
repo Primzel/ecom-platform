@@ -1,0 +1,14 @@
+{% load currency_filters i18n purchase_info_tags %}
+{% purchase_info_for_product request product as info %}
+{% if info.price.exists %}
+    {% if info.price.excl_tax == 0 %}
+        <p class="price_color">{% trans "Free" %}</p>
+    {% elif info.price.is_tax_known %}
+        <p class="price_color">{{ info.price.incl_tax|currency:info.price.currency }}</p>
+    {% else %}
+        <p class="price_color">{{ info.price.excl_tax|currency:info.price.currency }}</p>
+    {% endif %}
+    <p class="availability">{{ info.availability.short_message }}</p>
+{% else %}
+    <p class="price_color">{% trans "Unavailable" %}</p>
+{% endif %}

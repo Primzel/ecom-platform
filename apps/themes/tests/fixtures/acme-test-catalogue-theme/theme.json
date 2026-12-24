@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "name": "acme-test-catalogue-theme",
+  "version": "1.0.0",
+  "display_name": "ACME-TEST Catalogue Theme",
+  "author": "ACME-TEST Author",
+  "tier": "store",
+  "platform": ">=0.1,<1",
+  "parent": null,
+  "template_tags": ["currency_filters", "i18n", "image_tags", "product_tags", "purchase_info_tags"]
+}

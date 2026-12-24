@@ -1,0 +1,19 @@
+{% load i18n image_tags %}
+<article class="product_pod">
+    {% with image=product.primary_image %}
+        {% if image.is_missing %}
+            <a href="{{ product.get_absolute_url }}" class="acme-test-no-image">{{ product.get_title }}</a>
+        {% else %}
+            {% oscar_thumbnail image.original "x155" upscale=False as thumb %}
+            <a href="{{ product.get_absolute_url }}">
+                <img src="{{ thumb.url }}" alt="{{ product.get_title }}" class="img-thumbnail w-auto mx-auto my-0">
+            </a>
+        {% endif %}
+    {% endwith %}
+    <h3 class="mt-3">
+        <a href="{{ product.get_absolute_url }}" title="{{ product.get_title }}">{{ product.get_title|truncatewords:4 }}</a>
+    </h3>
+    <div class="product_price w-100">
+        {% include "oscar/catalogue/partials/stock_record.html" %}
+    </div>
+</article>

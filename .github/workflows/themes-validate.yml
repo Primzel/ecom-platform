@@ -43,3 +43,7 @@ jobs:
           for theme in themes/*/; do
             POSTGRES_HOST=localhost python manage.py theme build "$theme" --out "/tmp/$(basename "$theme").zip"
           done
+      - name: Store-tier render budget (perf)
+        # The catalogue listing rendered as a store-tier theme stays within 3% of the same templates as a platform
+        # theme (apps/themes/tests/test_store_performance.py). Tagged so the general test job can leave it out.
+        run: POSTGRES_HOST=localhost python manage.py test apps.themes --tag perf --noinput
