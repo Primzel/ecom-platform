@@ -1,0 +1,108 @@
+{% load i18n image_tags menu_tags %}
+{% comment %}
+The storefront footer. Links come from the footer menu; everything else from the store's footer settings
+(`footer`, see apps.dashboard.settings.footer_services). A block with nothing configured is not rendered.
+No tracking, tag-manager or third-party scripts here: those load only through the integrations tags.
+{% endcomment %}
+{% footer_menu_tree as footer_menu %}
+{# Footer#}
+<footer class="bg-dark pt-5">
+    {% if footer_menu.columns or footer.show_account_links and user.is_authenticated %}
+    <div class="container">
+        <div class="row pb-2">
+            {% for column in footer_menu.columns %}
+            <div class="col-md-3 col-sm-6">
+                <div class="widget widget-links widget-light pb-2 mb-4">
+                    <h3 class="widget-title text-light"><a class="text-light" href="{{ column.url }}"{% if column.new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ column.label }}</a></h3>
+                    <ul class="widget-list">
+                        {% for link in column.children %}
+                        <li class="widget-list-item"><a class="widget-list-link" href="{{ link.url }}"{% if link.new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ link.label }}</a></li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+            {% endfor %}
+            {% if footer.show_account_links and user.is_authenticated %}
+            <div class="col-md-3 col-sm-6">
+                <div class="widget widget-links widget-light pb-2 mb-4">
+                    <h3 class="widget-title text-light">{% trans "Account &amp; shipping info" %}</h3>
+                    <ul class="widget-list">
+                        <li class="widget-list-item"><a class="widget-list-link" href="{% url 'customer:profile-view' %}">{% trans "Your account" %}</a></li>
+                        <li class="widget-list-item"><a class="widget-list-link" href="{% url 'customer:address-list' %}">{% trans "Address Book" %}</a></li>
+                        <li class="widget-list-item"><a class="widget-list-link" href="{% url 'customer:email-list' %}">{% trans "Email History" %}</a></li>
+                        <li class="widget-list-item"><a class="widget-list-link" href="{% url 'customer:order-list' %}">{% trans "Order tracking" %}</a></li>
+                        <li class="widget-list-item"><a class="widget-list-link" href="{% url 'customer:alerts-list' %}">{% trans "Product Alerts" %}</a></li>
+                        <li class="widget-list-item"><a class="widget-list-link" href="{% url 'customer:notifications-inbox' %}">{% trans "Notifications" %}</a></li>
+                    </ul>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+    <div class="pt-5 bg-darker">
+        <div class="container">
+            {% if footer.features %}
+            <div class="row pb-3">
+                {% for box in footer.features %}
+                <div class="col-md-3 col-sm-6 mb-4">
+                    <div class="media"><i class="czi-{{ box.icon }} text-primary" style="font-size: 2.25rem;" aria-hidden="true"></i>
+                        <div class="media-body pl-3">
+                            <h6 class="font-size-base text-light mb-1">{{ box.title }}</h6>
+                            {% if box.text %}<p class="mb-0 font-size-ms text-light opacity-50">{{ box.text }}</p>{% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            <hr class="hr-light pb-4 mb-3">
+            {% endif %}
+            <div class="row pb-2">
+                <div class="col-md-6 text-center text-md-left mb-4">
+                    <div class="text-nowrap mb-4">
+                        {% if setting.logo %}
+                        {% with image=setting.logo %}
+                        {% oscar_thumbnail image.url 'x100' crop='center' quality=99 as thumb %}
+                        <a href="{{ homepage_url }}" class="d-inline-block align-middle mt-n1 mr-3" style="min-width: 7rem;">
+                            <img src="{{ thumb.url }}" class="d-block" width="117" alt="{{ setting.store_name }}">
+                        </a>
+                        {% endwith %}
+                        {% elif setting %}
+                        <a href="{{ homepage_url }}" class="d-inline-block align-middle mt-n1 mr-3 h5 text-light">{{ setting.store_name }}</a>
+                        {% endif %}
+                    </div>
+                    {% if footer.show_contact and setting.store_phone_number or footer.show_contact and setting.store_from_email %}
+                    <ul class="list-unstyled font-size-sm mb-3">
+                        {% if setting.store_phone_number %}<li class="mb-1"><i class="czi-phone text-primary mr-2" aria-hidden="true"></i><a class="text-light" href="tel:{{ setting.store_phone_number }}">{{ setting.store_phone_number }}</a></li>{% endif %}
+                        {% if setting.store_from_email %}<li><i class="czi-mail text-primary mr-2" aria-hidden="true"></i><a class="text-light" href="mailto:{{ setting.store_from_email }}">{{ setting.store_from_email }}</a></li>{% endif %}
+                    </ul>
+                    {% endif %}
+                    {% if footer_menu.links %}
+                    <div class="widget widget-links widget-light">
+                        <ul class="widget-list d-flex flex-wrap justify-content-center justify-content-md-start">
+                            {% for link in footer_menu.links %}
+                            <li class="widget-list-item mr-4"><a class="widget-list-link" href="{{ link.url }}"{% if link.new_tab %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ link.label }}</a></li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                    {% endif %}
+                </div>
+                <div class="col-md-6 text-center text-md-right mb-4">
+                    {% if footer.social %}
+                    <div class="mb-3">
+                        {% for network in footer.social %}<a class="social-btn sb-light sb-{{ network.icon }} ml-2 mb-2" href="{{ network.url }}" target="_blank" rel="noopener noreferrer" aria-label="{{ network.label }}"><i class="czi-{{ network.icon }}" aria-hidden="true"></i></a>{% endfor %}
+                    </div>
+                    {% endif %}
+                    {% if footer.show_payment_methods and payment_methods %}
+                    <ul class="list-inline mb-0" aria-label="{% trans 'Payment methods' %}">
+                        {% for method in payment_methods %}<li class="list-inline-item"><span class="badge badge-light">{{ method.title }}</span></li>{% endfor %}
+                    </ul>
+                    {% endif %}
+                </div>
+            </div>
+            <div class="pb-4 font-size-xs text-light opacity-50 text-center text-md-left">
+                {% if footer.copyright_text %}{{ footer.copyright_text }}{% else %}{% now "Y" as year %}{% if setting.store_name %}{% blocktrans with store=setting.store_name %}© {{ year }} {{ store }}. All rights reserved.{% endblocktrans %}{% elif shop_name %}{% blocktrans with store=shop_name %}© {{ year }} {{ store }}. All rights reserved.{% endblocktrans %}{% else %}{% blocktrans %}© {{ year }}. All rights reserved.{% endblocktrans %}{% endif %}{% endif %}
+            </div>
+        </div>
+    </div>
+</footer>

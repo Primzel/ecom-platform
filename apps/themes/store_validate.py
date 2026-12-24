@@ -56,6 +56,8 @@ SAFE_LOOP_SEQUENCES = frozenset({'products', 'page_obj'})
 SAFE_VAR_RE = re.compile(r'\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\|\s*safe\s*')
 REFLECTED_FORM_PARTS = frozenset({'data', 'value', 'initial', 'cleaned_data'})
 KWARG_RE = re.compile(r'(\w+)=')
+# Names a trusted URL path relies on without a binding in the file: an include's `with` may not rebind them.
+TRUSTED_URL_NAMES = frozenset({'homepage_url', 'thumb', 'footer'})
 STRUCTURAL_TAGS = frozenset({'if', 'elif', 'else', 'endif', 'for', 'endfor', 'empty', 'with', 'endwith', 'block',
                              'endblock', 'load', 'extends', 'spaceless', 'endspaceless', 'autoescape',
                              'endautoescape', 'ifchanged', 'endifchanged', 'endblocktrans', 'endblocktranslate',
@@ -66,7 +68,11 @@ URL_ATTRS = frozenset({'href', 'src', 'action', 'formaction', 'poster', 'data', 
 URL_LEAD_RE = re.compile(r'^[\x04-\x20\x7f]*')
 URL_PREFIX_RE = re.compile(r'^(?:/|#|\?|https?://|mailto:|tel:)', re.I)
 BOOLEAN_ATTRS = 'selected|checked|disabled|required|hidden|readonly|multiple|open'
-BOOLEAN_BRANCH_RE = re.compile(r"""(?:\s*(?:%s)(?![\w-])(?:=(?:"[^"<>]*"|'[^'<>]*'))?)*\s*""" % BOOLEAN_ATTRS, re.I)
+_QUOTED = r"""(?:"[^"<>]*"|'[^'<>]*')"""
+BOOLEAN_BRANCH_RE = re.compile(
+    r"""(?:\s*(?:(?:%s)(?![\w-])(?:=%s)?|target=(["'])_blank\1"""
+    r"""|rel=(["'])(?:noopener|noopener noreferrer|nofollow noopener noreferrer)\2))*\s*""" % (BOOLEAN_ATTRS, _QUOTED),
+    re.I)
 TITLE_OPEN_RE = re.compile(r'<title\b', re.I)
 OPENER_RE = re.compile(r'\{[{%#]')
 CLOSERS = {'{{': '}}', '{%': '%}', '{#': '#}'}
@@ -259,10 +265,15 @@ def _check_dynamic(path, line, node, expression, errors):
 
 def _check_nodes(path, template, own, errors, scope):
     nodes = template.nodelist.get_nodes_by_type(Node)
+    shadowable = TRUSTED_URL_NAMES | scope.shadowable_names()
     skip = set()  # include/extends names: judged by include-target, not literal-markup
     for node in nodes:
         if isinstance(node, (IncludeNode, LoaderExtendsNode)):
             _check_target(path, node, own, errors, skip)
+            if isinstance(node, IncludeNode):
+                for name in sorted(shadowable & set(node.extra_context)):
+                    errors.append(LintError(path, _node_line(node), 'dynamic-markup',
+                                            f'{{% include %}} may not rebind {name!r} with `with`.'))
     for node, variables, filters in _owned_expressions(nodes):
         line = _node_line(node)
         for variable in variables:
@@ -324,12 +335,22 @@ def _boolean_conditionals(tokens):
     return transparent
 
 
+class _ForLoop:
+    __slots__ = ('names', 'seq', 'node')
+
+    def __init__(self, names, seq):
+        self.names, self.seq, self.node = names, seq, False
+
+
 class _Scope:
-    """Which names a template rebinds, read from lexer tokens (so it works even where compilation fails). A name bound
-    by with/as/firstof/cycle/include-with or a keyword argument is `other`; for-loops are kept as (names, sequence)."""
+    """Which names a template rebinds, read from lexer tokens (so it works even where compilation fails). `bound` maps
+    a name to the kinds of binding it has (url / thumb / menu / footer_menu from `... as name`, else other); a name
+    bound by with/firstof/cycle/include-with or a keyword argument is also in `other`. For-loops are `_ForLoop`s."""
+
+    AS_KINDS = {'url': 'url', 'oscar_thumbnail': 'thumb', 'menu_tree': 'menu', 'footer_menu_tree': 'footer_menu'}
 
     def __init__(self, tokens):
-        self.other, self.url_as, self.thumb = set(), set(), set()
+        self.other, self.bound = set(), {}
         self.entries = []
         self._loops_at = {}
         stack, in_comment = [], False
@@ -351,29 +372,50 @@ class _Scope:
             if head == 'comment':
                 in_comment = True
             elif head == 'for':
-                entry = self._for_entry(bits)
-                self.entries.append(entry)
-                stack.append(entry)
+                loop = self._for_loop(bits)
+                self.entries.append(loop)
+                stack.append(loop)
             elif head == 'endfor':
                 if stack:
                     stack.pop()
             else:
                 if len(bits) >= 3 and bits[-2] == 'as':
-                    {'url': self.url_as, 'oscar_thumbnail': self.thumb}.get(head, self.other).add(bits[-1])
-                self.other.update(m.group(1) for m in map(KWARG_RE.match, bits[1:]) if m)
-        self.for_vars = {name for names, _seq in self.entries for name in names}
+                    self._bind(bits[-1], self.AS_KINDS.get(head, 'other'))
+                for match in map(KWARG_RE.match, bits[1:]):
+                    if match:
+                        self._bind(match.group(1), 'other')
+        self.for_vars = {name for loop in self.entries for name in loop.names}
         roots = settings.THEME_STORE_CONTEXT_ROOTS
+        self.roots = roots
         self.url_roots = {r for r in roots if r != 'request' and 'form' not in r.lower()}
-        self.bad_rich = {n for e in self.entries if not self._rich(e) for n in e[0]}
-        self.bad_url = {n for e in self.entries if not self._url_loop(e) for n in e[0]}
-        self.form_vars = {n for names, seq in self.entries if self.form_like(self._root(seq)) for n in names}
+        self.bad_rich = {n for e in self.entries if not self._rich(e) for n in e.names}
+        self.bad_url = {n for e in self.entries if not self._url_loop(e) for n in e.names}
+        self._trust_node_loops()
+        self.form_vars = {n for e in self.entries if self.form_like(self._root(e.seq)) for n in e.names}
+
+    def _bind(self, name, kind):
+        self.bound.setdefault(name, set()).add(kind)
+        if kind == 'other':
+            self.other.add(name)
+
+    @property
+    def url_as(self):
+        return {n for n, kinds in self.bound.items() if kinds == {'url'}}
+
+    @property
+    def thumb(self):
+        return {n for n, kinds in self.bound.items() if kinds == {'thumb'}}
+
+    def shadowable_names(self):
+        """Names a trusted URL path may rely on: an include's `with` must not rebind them."""
+        return {n for n, kinds in self.bound.items() if kinds & {'url', 'thumb', 'menu', 'footer_menu'}}
 
     @staticmethod
-    def _for_entry(bits):
+    def _for_loop(bits):
         if 'in' not in bits:
-            return ([], '')
+            return _ForLoop([], '')
         i = bits.index('in')
-        return (' '.join(bits[1:i]).replace(',', ' ').split(), bits[i + 1] if len(bits) > i + 1 else '')
+        return _ForLoop(' '.join(bits[1:i]).replace(',', ' ').split(), bits[i + 1] if len(bits) > i + 1 else '')
 
     @staticmethod
     def _root(seq):
@@ -381,18 +423,58 @@ class _Scope:
         return match.group() if match else ''
 
     def form_like(self, name):
-        return 'form' in name.lower() or name in self.form_vars if hasattr(self, 'form_vars') else 'form' in name.lower()
+        return 'form' in name.lower() or name in getattr(self, 'form_vars', ())
 
     def _rich(self, entry):
-        seq = entry[1]
+        seq = entry.seq
         return seq in SAFE_LOOP_SEQUENCES and seq not in self.other and seq not in self.for_vars
 
     def _url_loop(self, entry):
-        root = self._root(entry[1])
+        root = self._root(entry.seq)
         return root in self.url_roots and root not in self.other and root not in self.for_vars
 
+    def _bound_only(self, name, kind):
+        return self.bound.get(name) == {kind} and name not in self.for_vars
+
+    def _trusted_node_names(self):
+        bad = {n for e in self.entries if not e.node for n in e.names}
+        return {n for e in self.entries if e.node for n in e.names} - bad - set(self.bound)
+
+    def _node_sequence(self, seq, nodes):
+        """Is `seq` a list of server-validated menu/social rows? (menu_tree / footer_menu_tree results, the rows,
+        columns, links and children of those, and footer.social)"""
+        base, *filters = seq.split('|')
+        if not re.fullmatch(r'\w+(?:\.\w+)*', base) or any(f.split(':')[0] != 'menu_rows' for f in filters):
+            return False
+        parts = base.split('.')
+        root = parts[0]
+        if len(parts) == 1:
+            return self._bound_only(root, 'menu') or root in nodes
+        if len(parts) == 2 and not filters:
+            if parts[1] in ('columns', 'links'):
+                return self._bound_only(root, 'footer_menu')
+            if parts[1] == 'children':
+                return root in nodes
+            if base == 'footer.social':
+                return root in self.roots and root not in self.bound and root not in self.for_vars \
+                    and root not in self.other
+        return False
+
+    def _trust_node_loops(self):
+        changed = True
+        while changed:  # trust only ever grows, so this ends
+            changed = False
+            nodes = self._trusted_node_names()
+            for loop in self.entries:
+                if not loop.node and self._node_sequence(loop.seq, nodes):
+                    loop.node, changed = True, True
+
     def _active(self, token, name, test):
-        return any(name in e[0] and test(e) for e in self._loops_at.get(id(token), ()))
+        return any(name in e.names and test(e) for e in self._loops_at.get(id(token), ()))
+
+    def node_url(self, name, token):
+        return name in self._trusted_node_names() and name not in self.other \
+            and self._active(token, name, lambda e: e.node)
 
     def safe_allowed(self, path, token):
         parts = tuple(path.split('.'))
@@ -406,14 +488,15 @@ class _Scope:
     def url_trusted(self, path, token):
         parts = path.split('.')
         root, last = parts[0], parts[-1]
-        if any(part == 'request' or 'form' in part.lower() for part in parts) or root in self.other \
-                or root in self.bad_url:
+        if any(part == 'request' or 'form' in part.lower() for part in parts) or root in self.other:
+            return False
+        if len(parts) == 2 and last == 'url':
+            return (root in self.thumb and root not in self.for_vars) or self.node_url(root, token)
+        if root in self.bad_url:
             return False
         if len(parts) == 1:
-            return (root == 'homepage_url' and root in self.url_roots and root not in self.for_vars) \
-                or (root in self.url_as and root not in self.for_vars)
-        if len(parts) == 2 and last == 'url':
-            return root in self.thumb and root not in self.for_vars
+            return (root == 'homepage_url' and root in self.url_roots and root not in self.for_vars
+                    and root not in self.bound) or (root in self.url_as and root not in self.for_vars)
         if last == 'get_absolute_url':
             return (root in self.url_roots and root not in self.for_vars) or self._active(token, root, self._url_loop)
         return False

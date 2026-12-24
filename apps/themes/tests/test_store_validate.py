@@ -80,6 +80,15 @@ HOSTILE_CASES = {
     'url-prefix-in-if.html': ('dynamic-markup', 3),
     'url-trusted-then-untrusted.html': ('dynamic-markup', 3),
     'url-trusted-in-if-else-evil.html': ('dynamic-markup', 3),
+    'menu-shadow-with-name.html': ({'dynamic-markup', 'variable'} - {'variable'}, 3),
+    'menu-rebound-as.html': ('dynamic-markup', 3),
+    'menu-footer-shadowed.html': ('dynamic-markup', 3),
+    'menu-loop-var-reused.html': ('dynamic-markup', 3),
+    'menu-url-outside-loop.html': ('dynamic-markup', 3),
+    'menu-footer-columns-rebound.html': ('dynamic-markup', 3),
+    'include-rebinds-homepage-url.html': ('dynamic-markup', 3),
+    'branch-target-variable.html': ('dynamic-markup', 3),
+    'branch-href-literal.html': ('dynamic-markup', 3),
     'markup-title-in-if.html': ('forbidden-markup', 3),
     'markup-title-close-in-if.html': ('forbidden-markup', 3),
     'markup-title-unclosed.html': ('forbidden-markup', 3),
@@ -376,3 +385,19 @@ class StoreValidateTests(SimpleTestCase):
             '{{ field.html_name }}{{ field.help_text }}{% endfor %}',
             '{{ form.q }}{{ form.non_field_errors }}',
         ])
+
+    def test_store_menu_and_footer_patterns_pass(self):
+        manifest, files = load_package(THEME)
+        for name in ('templates/partials/acme-test-nav.html', 'templates/partials/acme-test-footer.html'):
+            self.assertIn(name, files)
+        self.assertEqual(validate_store_package(manifest, files), [])
+
+    def test_new_tab_attributes_in_a_start_tag_are_allowed(self):
+        self.assert_passes([
+            '{% load menu_tags %}{% menu_tree as m %}{% for i in m %}<a href="{{ i.url }}"{% if i.new_tab %} '
+            'target="_blank" rel="noopener noreferrer"{% endif %}>{{ i.label }}</a>{% endfor %}',
+            '<a href="/a" {% if x %}target="_blank"{% else %}rel="nofollow noopener noreferrer"{% endif %}>x</a>',
+        ])
+
+    def test_unrelated_include_with_keywords_are_allowed(self):
+        self.assert_passes(['{% include "partials/acme-test-card.html" with item=product only %}'])
