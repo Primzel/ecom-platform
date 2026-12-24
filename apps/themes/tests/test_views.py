@@ -69,6 +69,9 @@ class ChooserViewTests(ThemeTestMixin, TenantTestCase):
         self.assertEqual(self.post(action='apply', version_id=self.v1.pk, lock_version='').status_code, 302)
         self.assertEqual(self.post(action='apply', version_id=self.v2.pk, lock_version='1').status_code, 302)
         self.assertEqual(TenantThemePin.objects.get().version_id, self.v2.pk)
+        # The rollback button names the theme as well as the version it returns to.
+        self.assertContains(self.client.get(self.url),
+                            f'Go back to {self.v1.theme.display_name} {self.v1.version}')
         self.assertEqual(self.post(action='rollback', lock_version='2').status_code, 302)
         self.assertEqual(TenantThemePin.objects.get().version_id, self.v1.pk)
 

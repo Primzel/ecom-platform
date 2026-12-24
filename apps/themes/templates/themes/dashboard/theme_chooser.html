@@ -27,7 +27,7 @@
                     <input type="hidden" name="action" value="rollback">
                     <input type="hidden" name="lock_version" value="{{ pin.lock_version }}">
                     <button type="submit" class="btn btn-outline-secondary btn-sm">
-                        {% blocktrans with version=pin.previous_version.version %}Go back to {{ version }}{% endblocktrans %}
+                        {% blocktrans with theme=pin.previous_version.theme.display_name version=pin.previous_version.version %}Go back to {{ theme }} {{ version }}{% endblocktrans %}
                     </button>
                 </form>
             {% endif %}
