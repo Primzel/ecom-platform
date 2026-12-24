@@ -388,10 +388,12 @@ def _boolean_conditionals(tokens):
 
 
 class _ForLoop:
-    __slots__ = ('names', 'seq', 'node')
+    """`untrusted`: an unpacking loop ({% for a, b in … %}: each name is a part of an item, not an item) or a loop that
+    never renders (outside every block of a template that extends another). Its names never carry trust."""
+    __slots__ = ('names', 'seq', 'node', 'untrusted')
 
-    def __init__(self, names, seq):
-        self.names, self.seq, self.node = names, seq, False
+    def __init__(self, names, seq, untrusted=False):
+        self.names, self.seq, self.node, self.untrusted = names, seq, False, untrusted or len(names) != 1
 
 
 class _Scope:
@@ -406,6 +408,9 @@ class _Scope:
         self.entries = []
         self._loops_at = {}
         stack, in_comment = [], False
+        # In a template that {% extends %} another, only its blocks render: a binding outside every block never runs,
+        # so the name it seems to bind is really whatever the context holds. Such bindings count as `other`.
+        extends, block_depth = False, 0
         for token in tokens:
             bits = []
             if token.token_type == TokenType.BLOCK:
@@ -421,10 +426,17 @@ class _Scope:
             if not bits:
                 continue
             head = bits[0]
+            inert = extends and block_depth == 0
+            if head == 'extends':
+                extends = True
+            elif head == 'block':
+                block_depth += 1
+            elif head == 'endblock':
+                block_depth = max(block_depth - 1, 0)
             if head == 'comment':
                 in_comment = True
             elif head == 'for':
-                loop = self._for_loop(bits)
+                loop = self._for_loop(bits, inert)
                 self.entries.append(loop)
                 stack.append(loop)
             elif head == 'endfor':
@@ -432,7 +444,11 @@ class _Scope:
                     stack.pop()
             else:
                 if len(bits) >= 3 and bits[-2] == 'as':
-                    self._bind(bits[-1], self.AS_KINDS.get(head, 'other'))
+                    self._bind(bits[-1], 'other' if inert else self.AS_KINDS.get(head, 'other'))
+                elif 'as' in bits[1:-1]:
+                    # `{% cycle a b as name silent %}` and any other tag that binds a name before trailing flags: an
+                    # untrusted rebinding, never one of the trusted `as` kinds.
+                    self._bind(bits[len(bits) - 1 - bits[::-1].index('as') + 1], 'other')
                 for match in map(KWARG_RE.match, bits[1:]):
                     if match:
                         self._bind(match.group(1), 'other')
@@ -463,11 +479,12 @@ class _Scope:
         return {n for n, kinds in self.bound.items() if kinds & {'url', 'thumb', 'menu', 'footer_menu'}}
 
     @staticmethod
-    def _for_loop(bits):
+    def _for_loop(bits, inert=False):
         if 'in' not in bits:
-            return _ForLoop([], '')
+            return _ForLoop([], '', True)
         i = bits.index('in')
-        return _ForLoop(' '.join(bits[1:i]).replace(',', ' ').split(), bits[i + 1] if len(bits) > i + 1 else '')
+        return _ForLoop(' '.join(bits[1:i]).replace(',', ' ').split(), bits[i + 1] if len(bits) > i + 1 else '',
+                        inert)
 
     @staticmethod
     def _root(seq):
@@ -479,11 +496,12 @@ class _Scope:
 
     def _rich(self, entry):
         seq = entry.seq
-        return seq in SAFE_LOOP_SEQUENCES and seq not in self.other and seq not in self.for_vars
+        return (not entry.untrusted and seq in SAFE_LOOP_SEQUENCES and seq not in self.other
+                and seq not in self.for_vars)
 
     def _url_loop(self, entry):
         root = self._root(entry.seq)
-        return root in self.url_roots and root not in self.other and root not in self.for_vars
+        return not entry.untrusted and root in self.url_roots and root not in self.other and root not in self.for_vars
 
     def _bound_only(self, name, kind):
         return self.bound.get(name) == {kind} and name not in self.for_vars
@@ -518,7 +536,7 @@ class _Scope:
             changed = False
             nodes = self._trusted_node_names()
             for loop in self.entries:
-                if not loop.node and self._node_sequence(loop.seq, nodes):
+                if not loop.node and not loop.untrusted and self._node_sequence(loop.seq, nodes):
                     loop.node, changed = True, True
 
     def _active(self, token, name, test):
