@@ -10,6 +10,7 @@ interleaving the two tiers so drift in machine load hits both alike, and compare
 """
 import statistics
 import time
+from unittest import mock
 
 from django.db import connection
 from django.template import Context
@@ -21,6 +22,7 @@ from django_tenants.test.client import TenantClient
 from django_tenants.utils import schema_context
 
 from apps.themes import resolver, store_services
+from apps.themes.loader import ThemeTemplateLoader
 from apps.themes.models import TenantThemePin, Theme, ThemeUploadJob, ThemeVersion
 from apps.themes.testing import platform_superuser
 from apps.themes.tests import catalogue_theme as ct
@@ -115,8 +117,9 @@ class ShopperQueryCountTests(TierComparisonTestCase):
 
 
 class LoaderRequestMemoTests(TierComparisonTestCase):
-    """Within one request the theme loader compiles each template file once ({% render_product %} loads the product
-    card for every product); every request, and every render outside a request, still reads the theme afresh."""
+    """Within one request the theme loader reads and checks each template file once ({% render_product %} loads the
+    product card for every product). Across requests the file is read again; the same bytes reuse the compiled template
+    (apps.themes.compiled_cache, see test_compiled_cache)."""
 
     def load(self, version, name='oscar/catalogue/partials/product.html', state=True):
         active = resolver._active.set(version)
@@ -131,12 +134,16 @@ class LoaderRequestMemoTests(TierComparisonTestCase):
     def test_same_request_reuses_the_compiled_template(self):
         for version in (self.platform_version, self.store_version):
             with self.subTest(tier=version.theme.tier):
-                first, second = self.load(version)
+                with mock.patch.object(ThemeTemplateLoader, 'get_contents', autospec=True,
+                                       side_effect=ThemeTemplateLoader.get_contents) as read:
+                    first, second = self.load(version)
                 self.assertIs(first, second)
-                other_request = self.load(version)[0]
-                self.assertIsNot(other_request, first)
-                outside = self.load(version, state=False)
-                self.assertIsNot(outside[0], outside[1])
+                self.assertEqual(read.call_count, 1, 'one read per file per request')
+                with mock.patch.object(ThemeTemplateLoader, 'get_contents', autospec=True,
+                                       side_effect=ThemeTemplateLoader.get_contents) as read:
+                    self.load(version)
+                    self.load(version, state=False)
+                self.assertEqual(read.call_count, 3, 'every other request, and every load outside one, reads again')
 
     def test_memo_is_keyed_by_file_so_versions_never_mix(self):
         token = resolver._state.set(resolver.new_request_state())
@@ -166,8 +173,8 @@ class CatalogueRenderBudgetTests(TierComparisonTestCase):
 
     def renderer(self, version, values, request):
         """A function that renders the listing once with `version` active and returns (seconds, html). The top
-        template is compiled once; what it extends and includes loads as on every request (the theme loader is never
-        cached)."""
+        template is compiled once; what it extends and includes loads as on every request (the theme loader reads each
+        file every request; identical bytes reuse the compiled template, apps.themes.compiled_cache)."""
         def render():
             active = resolver._active.set(version)
             state = resolver._state.set(resolver.new_request_state())

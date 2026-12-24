@@ -2,9 +2,10 @@
 templates/ (next loader), then app templates.
 
 Never wrap this loader in django.template.loaders.cached.Loader: that caches by template name only and would serve
-one store's theme to another. Templates are read from the local disk cache on each request, as before; within one
-request a file is compiled once (resolver.request_templates: keyed by its absolute path, which names the theme
-version, and dropped with the request), so {% render_product %} does not recompile the product card per product.
+one store's theme to another. Templates are read from the local disk cache on each request, as before (within one
+request, once per file: resolver.request_templates). The compiled Template is reused across requests only for the
+same bytes at the same path, by the same template class and engine (apps.themes.compiled_cache), so a changed file is
+always compiled afresh.
 
 Templates found in a store-tier theme are built as StoreTierTemplate (apps.themes.safe_template): reduced context,
 guarded variable lookups. Platform and partner theme templates, and every platform template, stay plain Templates.
@@ -39,6 +40,7 @@ from django.template.loaders.filesystem import Loader as FileSystemLoader
 from django.utils._os import safe_join
 from django_tenants.utils import get_public_schema_name
 
+from apps.themes import compiled_cache
 from apps.themes.audit import audit
 from apps.themes.cache import get_cache
 from apps.themes.errors import ReviewSandboxUnavailable, ThemeError
@@ -159,17 +161,21 @@ class ThemeTemplateLoader(FileSystemLoader):
             if skip is not None and origin in skip:
                 tried.append((origin, 'Skipped to avoid recursion'))
                 continue
-            key = (origin.name, template_class)
-            if compiled is not None and key in compiled:
-                return compiled[key]
+            request_key = (origin.name, template_class)
+            if compiled is not None and request_key in compiled:
+                return compiled[request_key]  # read and checked earlier in this request
             try:
                 contents = self.get_contents(origin)
             except TemplateDoesNotExist:
                 tried.append((origin, 'Source does not exist'))
                 continue
-            template = template_class(contents, origin, origin.template_name, self.engine)
+            key = (origin.name, compiled_cache.digest(contents), template_class, self.engine)
+            template = compiled_cache.get(key)
+            if template is None:
+                template = template_class(contents, origin, origin.template_name, self.engine)
+                compiled_cache.put(key, template)
             if compiled is not None:
-                compiled[key] = template
+                compiled[request_key] = template
             return template
         raise TemplateDoesNotExist(template_name, tried=tried)
 

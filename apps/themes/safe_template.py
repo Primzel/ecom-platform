@@ -15,6 +15,8 @@ from decimal import Decimal
 from types import ModuleType
 
 from django.conf import LazySettings, Settings, settings
+from django.core.signals import setting_changed
+from django.dispatch import receiver
 from django.core.paginator import Page
 from django.db import models
 from django.http import HttpRequest
@@ -345,7 +347,7 @@ def _owned_types():
 # Per-class facts for the lookup checks: (internal, model, address, user, queryset, owner check, reflected kind,
 # untrusted). Computed once per class with issubclass, in the order of the per-object checks; an object whose class
 # overrides __class__ (LazyObject, mocks) gets them computed per object with isinstance instead.
-_F_INTERNAL, _F_MODEL, _F_ADDRESS, _F_USER, _F_QUERYSET, _F_OWNED, _F_REFLECTED, _F_UNTRUSTED = range(8)
+_F_INTERNAL, _F_MODEL, _F_ADDRESS, _F_USER, _F_QUERYSET, _F_OWNED, _F_REFLECTED, _F_UNTRUSTED, _F_PLAIN = range(9)
 _R_FORM, _R_BOUND, _R_QUERY_DICT = 1, 2, 3
 _FACTS = {}
 
@@ -366,9 +368,13 @@ def _compute_facts(subject, check):
     form, bound, query_dict = _reflected_types()
     reflected = (_R_FORM if check(subject, form) else _R_BOUND if check(subject, bound)
                  else _R_QUERY_DICT if check(subject, query_dict) else None)
-    return (check(subject, _INTERNAL_TYPES), check(subject, models.Model), check(subject, _address_types()),
-            check(subject, _user_types()), check(subject, _QUERYSET_TYPES), owned, reflected,
-            check(subject, _untrusted_types()))
+    internal, model = check(subject, _INTERNAL_TYPES), check(subject, models.Model)
+    # Plain: a value _blocked and _refused_value always pass, decided by its class alone (strings, numbers, dates,
+    # safe strings, None...): not internal, not a model row, not a container or queryset, holding no shared data.
+    plain = (check is issubclass and not internal and not model and owned is None
+             and _shared_class(subject) == (_STRUCT_LEAF, False))
+    return (internal, model, check(subject, _address_types()), check(subject, _user_types()),
+            check(subject, _QUERYSET_TYPES), owned, reflected, check(subject, _untrusted_types()), plain)
 
 
 def _facts(value):
@@ -647,6 +653,8 @@ def holds_shared(value):
     structure, verdict = _shared_class(type(value))
     if structure == _STRUCT_LEAF and verdict is not None:
         return verdict  # most values: decided by their class alone
+    if type(value) in _SMALL_CONTAINERS and _small_and_plain(value, 2):
+        return False  # {{ forloop.counter }}: a fresh small dict of numbers on every iteration
     memo = _shared_memo.get()
     if memo is not None:
         hit = memo.get(id(value))
@@ -656,6 +664,27 @@ def holds_shared(value):
     if memo is not None and len(memo) < _SHARED_MEMO_MAX:
         memo[id(value)] = (value, result)
     return result
+
+
+_SMALL_CONTAINERS = (dict, list, tuple)  # exact types only: subclasses take the full walk
+_SMALL_MAX = 16
+
+
+def _small_and_plain(value, depth):
+    """True if `value` (an exact dict, list or tuple of at most _SMALL_MAX entries) holds only plain values (see
+    _F_PLAIN) as keys and items, or such small containers nested up to `depth` levels: the walk in holds_shared would
+    answer False for it (same coverage, well within _HOLDS_SHARED_DEPTH and _HOLDS_SHARED_BUDGET). Anything else:
+    False, and holds_shared walks it as usual."""
+    if len(value) > _SMALL_MAX:
+        return False
+    items = [part for pair in value.items() for part in pair] if type(value) is dict else value
+    for item in items:
+        if (_FACTS.get(type(item)) or _facts(item))[_F_PLAIN]:
+            continue
+        if depth and type(item) in _SMALL_CONTAINERS and _small_and_plain(item, depth - 1):
+            continue
+        return False
+    return True
 
 
 # Answers of holds_shared during one outermost store render: {id(value): (value, answer)}. None outside a store render.
@@ -684,6 +713,16 @@ def _holds_other_user(context, value):
 _STRUCT_SLOW, _STRUCT_LEAF, _STRUCT_MAP, _STRUCT_ITER = range(4)
 _SHARED_CLASSES = {}  # class -> (structure, verdict); dropped when THEME_SHARED_ONLY_APP_LABELS is replaced
 _SHARED_LABELS = [None]
+
+
+@receiver(setting_changed)
+def _shared_labels_changed(setting, **kwargs):
+    """Answers computed from THEME_SHARED_ONLY_APP_LABELS are dropped when it changes (reading the setting on every
+    lookup was a measurable part of the store render)."""
+    if setting == 'THEME_SHARED_ONLY_APP_LABELS':
+        _SHARED_CLASSES.clear()
+        _FACTS.clear()
+        _SHARED_LABELS[0] = None
 _USER_CLASSES = {}  # class -> (structure, verdict)
 _PRINTABLE_CLASSES = {}  # class -> (verdict, structure)
 
@@ -710,12 +749,12 @@ def _contains_structure(cls):
 def _shared_class(cls):
     """(structure, verdict) for holds_shared: verdict is _shared_item for every instance of `cls` (True, False) or None
     (decided per object: querysets and managers, and anything _STRUCT_SLOW)."""
-    labels = settings.THEME_SHARED_ONLY_APP_LABELS
-    if labels is not _SHARED_LABELS[0]:
-        _SHARED_CLASSES.clear()
-        _SHARED_LABELS[0] = labels
-    answer = _SHARED_CLASSES.get(cls)
+    answer = _SHARED_CLASSES.get(cls)  # dropped when THEME_SHARED_ONLY_APP_LABELS changes (_shared_labels_changed)
     if answer is None:
+        labels = settings.THEME_SHARED_ONLY_APP_LABELS
+        if labels is not _SHARED_LABELS[0]:  # replaced without a setting_changed signal: start afresh too
+            _SHARED_CLASSES.clear()
+            _SHARED_LABELS[0] = labels
         structure = _contains_structure(cls)
         if structure == _STRUCT_SLOW:
             verdict = None
@@ -843,12 +882,14 @@ class SafeVariable(Variable):
             facts = None  # _facts(current), recomputed whenever `current` changes
             root = self.lookups[0]
             for index, bit in enumerate(self.lookups):
-                if is_denied_name(bit) or (bit == 'body' and is_request_body(current, bit, index, root)):
+                if bit[:1] == '_' or bit in DENIED_NAMES or (bit == 'body' and is_request_body(current, bit, index, root)):
                     return self._refuse(context, bit)
-                facts = _facts(current)
-                if index and _reflected_lookup(current, bit, facts):
+                facts = _FACTS.get(type(current)) or _facts(current)
+                # (The facts decide when the helpers below can only answer "allowed": skip the call then.)
+                if index and facts[_F_REFLECTED] is not None and _reflected_lookup(current, bit, facts):
                     return self._refuse(context, bit)
-                if index and not trusted and not _traversal_allowed(current, bit, facts):
+                if (index and not trusted and (facts[_F_ADDRESS] or facts[_F_MODEL])
+                        and not _traversal_allowed(current, bit, facts)):
                     return self._refuse(context, bit)
                 if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted):
                     return self._refuse(context, bit)
@@ -874,8 +915,8 @@ class SafeVariable(Variable):
                             current = current[int(bit)]
                         except (IndexError, ValueError, KeyError, TypeError):
                             raise VariableDoesNotExist('Failed lookup for key [%s] in %r', (bit, current))
-                facts = _facts(current)
-                if _blocked(current, index == 0, facts) or _refused_value(current, facts):
+                facts = _FACTS.get(type(current)) or _facts(current)
+                if not facts[_F_PLAIN] and (_blocked(current, index == 0, facts) or _refused_value(current, facts)):
                     return self._refuse(context, bit)
                 if callable(current):
                     if getattr(current, 'do_not_call_in_templates', False):
@@ -897,12 +938,12 @@ class SafeVariable(Variable):
                                     current = context.template.engine.string_if_invalid
                                 else:
                                     raise
-                    facts = _facts(current)
-                    if _blocked(current, False, facts) or _refused_value(current, facts):
+                    facts = _FACTS.get(type(current)) or _facts(current)
+                    if not facts[_F_PLAIN] and (_blocked(current, False, facts) or _refused_value(current, facts)):
                         return self._refuse(context, bit)
                 if index == 0:
                     trusted = ((bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current))
-                               or _carried_trust(context, current))
+                               or (not facts[_F_PLAIN] and _carried_trust(context, current)))
                 else:
                     trusted = _still_trusted(trusted, bit, current, facts)
                 owner_check = facts[_F_OWNED]
@@ -956,7 +997,7 @@ class SafeFilterExpression(FilterExpression):
             obj = self.var
         # The resolved variable was already checked for shared data by SafeVariable (every Variable here is one).
         # Another user is refused here, before any filter or tag can turn them into text (|lower, firstof, cycle…).
-        if _holds_other_user(context, obj):
+        if not (_FACTS.get(type(obj)) or _facts(obj))[_F_PLAIN] and _holds_other_user(context, obj):
             return _log_refusal(context, self.token, 'user')
         for func, args in self.filters:
             structural = func in STRUCTURAL_FILTERS
@@ -985,7 +1026,9 @@ class SafeFilterExpression(FilterExpression):
                 obj = mark_safe(new_obj)
             else:
                 obj = new_obj
-            if _blocked(obj, is_root=False) or _holds_other_user(context, obj) or _refused_value(obj):
+            facts = _FACTS.get(type(obj)) or _facts(obj)  # plain values (most filter results: strings, numbers) pass all three by class
+            if not facts[_F_PLAIN] and (_blocked(obj, False, facts) or _holds_other_user(context, obj)
+                                        or _refused_value(obj, facts)):
                 return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
         return obj
 

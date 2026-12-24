@@ -19,7 +19,7 @@ from django.conf import settings
 from oscar.core.loading import get_model
 
 from apps.themes import safe_template
-from apps.themes.tests.test_safe_template import UserRows, request_render, store_render
+from apps.themes.tests.test_safe_template import UserRows, django_engine, request_render, store_render
 
 EGGS_SHIPPING_ADDRESS = (Path(settings.BASE_DIR) / 'themes' / 'eggs' / 'templates' / 'oscar' / 'checkout'
                          / 'shipping_address.html')
@@ -229,3 +229,75 @@ class DisplayNameTests(AddressRows):
         self.assertEqual(self.each('{{ x.email }}|{{ x.phone_number }}|{{ x.line1 }}', [self.foreign]), '||')
         for name in ('name', 'printable_name', 'iso_3166_1_a2'):
             self.assertNotIn(name, safe_template.OWNED_ATTRIBUTES)
+
+
+class SharedCompiledTemplateTests(AddressRows):
+    """Task 14 fix round 1: the loader shares one compiled StoreTierTemplate between requests (and shoppers). Nothing a
+    render learns (the shopper, trusted roots, objects trusted by identity) may stay on the compiled nodes: shopper B
+    rendering the object shopper A just rendered sees only B's own data."""
+
+    SOURCE = ('{% for address in addresses %}[{{ address.line1 }}|{{ address.postcode }}|{{ address.phone_number }}]'
+              '{% endfor %}{% with a=order.shipping_address %}<{{ a.line1 }}|{{ a.phone_number }}>{% endwith %}'
+              '{{ user.last_name }}')
+
+    def setUp(self):
+        super().setUp()
+        ShippingAddress = get_model('order', 'ShippingAddress')
+        self.orders = {}
+        for user, line1, phone in ((self.me, '1 ACME-TEST Street', '+12025550123'),
+                                   (self.other, '9 ACME-OTHER Road', '+12025550199')):
+            address = ShippingAddress(first_name=user.first_name, last_name=user.last_name, line1=line1,
+                                      postcode='AC0 0XX', phone_number=phone, country=self.country)
+            self.orders[user.pk] = SimpleNamespace(email=user.email, user=user, shipping_address=address,
+                                                   billing_address=address)
+
+    def render_shared(self, template, user):
+        from django.template import Context
+        values = self.context(user)
+        values.update(addresses=self.view_addresses(user), order=self.orders[user.pk])
+        context = Context(values)
+        context.request = self.request
+        return template.render(context)
+
+    def node_state(self, template):
+        """Every attribute (name -> value identity) of every compiled node, variable and filter expression."""
+        state = {}
+        objects = list(safe_template._iter_expressions(template.nodelist))
+        objects += template.nodelist.get_nodes_by_type(object)
+        for obj in objects:
+            attributes = getattr(obj, '__dict__', None)
+            if attributes is None:  # __slots__: read the slots instead
+                attributes = {name: getattr(obj, name, None) for cls in type(obj).__mro__
+                              for name in getattr(cls, '__slots__', ())}
+            state[id(obj)] = {name: id(value) for name, value in attributes.items()}
+        self.assertGreater(len(state), 5)
+        return state
+
+    def test_shopper_b_never_sees_what_shopper_a_rendered(self):
+        template = safe_template.StoreTierTemplate(self.SOURCE, engine=django_engine())
+        before = self.node_state(template)
+        first = self.render_shared(template, self.me)
+        self.assertIn('[1 ACME-TEST Street|', first)
+        self.assertIn('<1 ACME-TEST Street|+12025550123>', first)
+        for user in (self.other, self.me, self.other):  # interleaved, the same compiled object throughout
+            rendered = self.render_shared(template, user)
+            mine, theirs = (('ACME-TEST', 'ACME-OTHER') if user == self.me else ('ACME-OTHER', 'ACME-TEST'))
+            with self.subTest(user=user.username):
+                self.assertIn(mine, rendered)
+                self.assertNotIn(theirs, rendered)
+                self.assertNotIn('2025550123' if user != self.me else '2025550199', rendered)
+        self.assertEqual(self.node_state(template), before, 'a render changed the shared compiled nodes')
+
+    def test_a_foreign_order_is_not_trusted_through_a_shared_template(self):
+        """Shopper A's trusted address object, rendered first, must not be trusted when B's render meets it."""
+        template = safe_template.StoreTierTemplate('{% for p in products %}{{ p.line1 }}|{% endfor %}',
+                                                   engine=django_engine())
+        warm = safe_template.StoreTierTemplate('{% with a=order.shipping_address %}{{ a.line1 }}{% endwith %}',
+                                               engine=django_engine())
+        self.assertIn('1 ACME-TEST Street', self.render_shared(warm, self.me))
+        from django.template import Context
+        values = self.context(self.other)
+        values['products'] = [self.orders[self.me.pk].shipping_address]
+        context = Context(values)
+        context.request = self.request
+        self.assertNotIn('ACME-TEST Street', template.render(context))

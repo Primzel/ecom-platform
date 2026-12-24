@@ -156,3 +156,8 @@ CELERY_BEAT_SCHEDULE = {
         'options': {'queue': 'themes_uploads'},
     },
 }
+
+# Compiled theme templates kept per process (apps.themes.compiled_cache), keyed by file path, content digest, template
+# class and engine: every request still reads the file, and only identical bytes reuse a compiled template. A bounded
+# LRU; 0 keeps nothing.
+THEME_COMPILED_TEMPLATE_CACHE_SIZE = int(os.getenv('THEME_COMPILED_TEMPLATE_CACHE_SIZE', '512'))

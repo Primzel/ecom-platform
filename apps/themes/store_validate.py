@@ -161,8 +161,14 @@ def _check_script_blocks(path, tokens, errors):
 
 def is_platform_template(name):
     """True for template names that a store-tier store always renders from the platform (payment templates)."""
+    return _is_platform_template(name or '', tuple(settings.THEME_STORE_PLATFORM_TEMPLATES))
+
+
+@lru_cache(maxsize=4096)
+def _is_platform_template(name, patterns):
+    # The loader asks for every template a store-tier page loads; the answer depends only on these arguments.
     clean = posixpath.normpath(name) if name else ''
-    return any(_glob_match(clean, pattern) for pattern in settings.THEME_STORE_PLATFORM_TEMPLATES)
+    return any(_glob_match(clean, pattern) for pattern in patterns)
 
 
 def _glob_match(name, pattern):
