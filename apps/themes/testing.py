@@ -7,6 +7,8 @@ import os
 import tempfile
 from types import SimpleNamespace
 
+from django.db import DEFAULT_DB_ALIAS
+from django.db.backends.base.creation import TEST_DATABASE_PREFIX
 from django.test import override_settings
 from django.test.runner import DiscoverRunner
 from django_tenants.utils import schema_context
@@ -151,5 +153,20 @@ class ThemeAwareTestRunner(DiscoverRunner):
 
     def setup_databases(self, **kwargs):
         config = super().setup_databases(**kwargs)
-        install_platform_themes()
+        # Only into a test database this run set up: with no database created (a label of SimpleTestCases only, or a
+        # test module that failed to import) the default connection still points at the developer's real database.
+        if created_test_database(config):
+            install_platform_themes()
         return config
+
+
+def created_test_database(old_config, alias=DEFAULT_DB_ALIAS):
+    """True if Django's setup_databases (its return value, old_config) set up a test database for `alias` whose
+    NAME is a test database name: the `test_` prefix, or the TEST NAME configured for that database."""
+    for connection, _old_name, _destroy in old_config or ():
+        if connection.alias != alias:
+            continue
+        name = connection.settings_dict.get('NAME') or ''
+        configured = (connection.settings_dict.get('TEST') or {}).get('NAME')
+        return name.startswith(TEST_DATABASE_PREFIX) or (bool(configured) and name == configured)
+    return False
