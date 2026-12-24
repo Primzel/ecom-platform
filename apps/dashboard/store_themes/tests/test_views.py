@@ -4,6 +4,7 @@ Store B has no schema in these tests (only store A's is built), so isolation is 
 real HTTP, ask for rows that belong to store B; and store B's staff (a stand-in user, with connection.tenant set to
 store B, as the services tests do) call the views directly for store A's ids. Both must be 404.
 """
+import json
 import shutil
 import tempfile
 import uuid
@@ -201,6 +202,21 @@ class PermissionMatrixTests(ViewTestCase):
         self.installed.refresh_from_db()
         self.assertEqual(self.installed.status, ThemeVersion.STATUS_INSTALLED)
 
+    def test_job_status_feature_off_is_403_json_for_json_clients(self):
+        job = ThemeUploadJob.objects.for_store(self.tenant).first()
+        sst.set_entitlement(self.tenant, FEATURE, False)
+        self.login(self.both)
+        response = self.client.get(job_url(job.pk), HTTP_ACCEPT='application/json')
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {'error': 'feature_unavailable'})
+        # The same check in the view itself (without TierMiddleware in front) answers JSON too.
+        request = RequestFactory().get(job_url(job.pk), HTTP_ACCEPT='application/json')
+        request.user = self.both
+        request.tenant = self.tenant
+        response = views.JobStatusView.as_view()(request, job_id=job.pk)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(json.loads(response.content), {'error': 'feature_unavailable'})
+
     def test_feature_check_in_the_view_itself(self):
         """Even without TierMiddleware in front, the view refuses (FeatureDisabled renders the upsell)."""
         from apps.subscriptions.guards import FeatureDisabled
@@ -215,6 +231,21 @@ class PermissionMatrixTests(ViewTestCase):
         customer = sst.store_user('acme-test-customer', PERM_UPLOAD, PERM_PUBLISH, staff=False)
         self.login(customer)
         self.assertIn(self.client.get(page_url()).status_code, (302, 403))
+
+
+class FormTargetTests(ViewTestCase):
+    def test_upload_form_and_page_links_point_at_the_page(self):
+        for index in range(21):
+            ThemeVersion.objects.create(
+                theme=Theme.objects.get_or_create(name=f's{self.tenant.pk}-acme-test-page', tier=Theme.TIER_STORE,
+                                                  owner_tenant=self.tenant,
+                                                  defaults={'display_name': 'ACME-TEST Page'})[0],
+                version=f'1.0.{index}', manifest={}, sha256='0' * 64, key_id='acme-test-key-store')
+        self.login(self.uploader)
+        content = self.client.get(page_url()).content.decode()
+        self.assertIn(f'<form method="post" action="{page_url()}" enctype="multipart/form-data">', content)
+        self.assertIn(f'href="{page_url()}?page=2"', content)
+        self.assertNotIn('href="?page=', content)
 
 
 class ChooserTabTests(ViewTestCase):
@@ -381,18 +412,28 @@ class CsrfTests(ViewTestCase):
 
 
 class LockVersionTests(ViewTestCase):
-    def test_stale_make_live_is_409(self):
+    def test_stale_make_live_redirects_to_the_page_with_the_conflict(self):
+        """Never re-render the page at the action URL: its forms and links would then post to the action view."""
         first = self.approved_version(name='acme-test-first')
         second = self.approved_version(name='acme-test-second')
         services.pin(first, user=self.publisher, lock_version=None)
         self.login(self.publisher)
         response = self.client.post(action_url(second.pk, 'make_live'), {'lock_version': '7'})
-        self.assertEqual(response.status_code, 409)
-        self.assertContains(response, 'changed by someone else', status_code=409)
-        self.assertEqual(TenantThemePin.objects.get(tenant=self.tenant).version_id, first.pk)
+        self.assertRedirects(response, page_url(), fetch_redirect_response=False)
+        self.assertContains(self.client.get(page_url()), 'changed by someone else')
+        pin = TenantThemePin.objects.get(tenant=self.tenant)
+        self.assertEqual((pin.version_id, pin.lock_version), (first.pk, 1))
+
+    def test_stale_make_live_is_409_json_for_ajax(self):
+        first = self.approved_version(name='acme-test-first')
+        second = self.approved_version(name='acme-test-second')
+        services.pin(first, user=self.publisher, lock_version=None)
+        self.login(self.publisher)
         response = self.client.post(action_url(second.pk, 'make_live'), {'lock_version': '7'},
                                     HTTP_ACCEPT='application/json')
         self.assertEqual(response.status_code, 409)
+        self.assertIn('changed by someone else', response.json()['error'])
+        self.assertEqual(TenantThemePin.objects.get(tenant=self.tenant).version_id, first.pk)
 
     def test_make_live_and_rollback_with_current_lock(self):
         first = self.approved_version(name='acme-test-first')
@@ -402,7 +443,9 @@ class LockVersionTests(ViewTestCase):
         self.assertEqual(self.client.post(action_url(second.pk, 'make_live'), {'lock_version': '1'}).status_code, 302)
         content = self.client.get(page_url()).content.decode()
         self.assertIn(action_url(second.pk, 'rollback'), content)
-        self.assertEqual(self.client.post(action_url(second.pk, 'rollback'), {'lock_version': '1'}).status_code, 409)
+        response = self.client.post(action_url(second.pk, 'rollback'), {'lock_version': '1'})  # stale
+        self.assertRedirects(response, page_url(), fetch_redirect_response=False)
+        self.assertEqual(TenantThemePin.objects.get(tenant=self.tenant).version_id, second.pk)
         self.assertEqual(self.client.post(action_url(second.pk, 'rollback'), {'lock_version': '2'}).status_code, 302)
         self.assertEqual(TenantThemePin.objects.get(tenant=self.tenant).version_id, first.pk)
 

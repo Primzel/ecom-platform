@@ -36,7 +36,8 @@ from apps.dashboard.ajax import StaffRequiredMixin, optional_id
 from apps.dashboard.store_themes.constants import (FEATURE, LIMIT_THEMES_MAX, LIMIT_UPLOADS_PER_HOUR,
                                                    LIMIT_VERSIONS_KEPT, PERM_PUBLISH, PERM_UPLOAD)
 from apps.dashboard.store_themes.forms import UploadForm
-from apps.subscriptions.guards import require_feature
+from apps.subscriptions.guards import FeatureDisabled, require_feature
+from apps.subscriptions.middleware import upgrade_response
 from apps.subscriptions.resolver import get_limit
 from apps.themes import services, store_services
 from apps.themes.errors import (LimitExceeded, NotAllowed, PackageInvalid, PinConflict, ThemeError,
@@ -121,7 +122,12 @@ class StoreThemesGate:
     """After StaffRequiredMixin in the MRO: the tier feature, then either custom-theme permission."""
 
     def dispatch(self, request, *args, **kwargs):
-        require_feature(connection.tenant, FEATURE)  # FeatureDisabled → the upsell page (TierMiddleware)
+        try:
+            require_feature(connection.tenant, FEATURE)
+        except FeatureDisabled:
+            if wants_json(request):
+                return upgrade_response(request, FEATURE)  # 403 {"error": "feature_unavailable"}
+            raise  # the upsell page, rendered by TierMiddleware.process_exception
         if not any(request.user.has_perm(perm) for perm in READ_PERMS):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
@@ -167,14 +173,20 @@ def page_context(request, form=None, error=None):
 
 
 def error_response(request, message, status):
-    """JSON for AJAX. Otherwise a 409/413 re-renders the page with that status; anything else is a message and a
-    redirect back to the page."""
+    """JSON with `status` for AJAX; otherwise a message and a redirect to the My themes page. Never re-render the page
+    at another URL (an action URL): its upload form and links would then post to that view instead."""
     if wants_json(request):
         return JsonResponse({'error': str(message)}, status=status)
-    if status in (409, 413):
-        return render(request, PAGE_TEMPLATE, page_context(request, error=message), status=status)
     messages.error(request, message)
     return redirect('dashboard:store_themes:my_themes')
+
+
+def upload_error_response(request, message, status):
+    """Upload errors. A 413 re-renders the page with that status: this view is the page URL, so the form still posts
+    back here. Everything else is error_response."""
+    if status == 413 and not wants_json(request):
+        return render(request, PAGE_TEMPLATE, page_context(request, error=message), status=status)
+    return error_response(request, message, status)
 
 
 @method_decorator(csrf_exempt, name='dispatch')  # CSRF is enforced in post(), after the size checks; see the module doc
@@ -190,11 +202,11 @@ class MyThemesView(StaffRequiredMixin, StoreThemesGate, View):
         try:
             max_bytes = store_services.max_upload_bytes(connection.tenant)
         except UploadRejected as error:
-            return error_response(request, str(error), 400)
+            return upload_error_response(request, str(error), 400)
         status = content_length_status(request, max_bytes)
         if status is not None:
             message = too_large_message(max_bytes) if status == 413 else _('The upload size is missing or invalid.')
-            return error_response(request, message, status)
+            return upload_error_response(request, message, status)
         handler = LimitedTemporaryFileUploadHandler(max_bytes, request)
         request.upload_handlers = [handler]
 
@@ -204,9 +216,10 @@ class MyThemesView(StaffRequiredMixin, StoreThemesGate, View):
         return protected(request)
 
     def upload(self, request, handler, max_bytes):
-        form = UploadForm(request.POST, request.FILES)
+        request.FILES  # noqa: B018 (parse the body: the size-capped handler sets `exceeded`)
         if handler.exceeded:
-            return error_response(request, too_large_message(max_bytes), 413)
+            return upload_error_response(request, too_large_message(max_bytes), 413)
+        form = UploadForm(request.POST, request.FILES)
         if not form.is_valid():
             if wants_json(request):
                 return JsonResponse({'error': ' '.join(form.errors.get('package', [])) or _('Choose a .zip file.')},
@@ -216,9 +229,9 @@ class MyThemesView(StaffRequiredMixin, StoreThemesGate, View):
         try:
             job = store_services.start_upload(package, package.size, user=request.user)
         except USER_ERRORS as error:
-            return error_response(request, str(error), 400)
+            return upload_error_response(request, str(error), 400)
         except ThemeError:
-            return error_response(request, unavailable_message(), 503)
+            return upload_error_response(request, unavailable_message(), 503)
         if wants_json(request):
             return JsonResponse({'job_id': str(job.pk)}, status=202)
         messages.success(request, _('Your theme was uploaded. We are checking it now.'))

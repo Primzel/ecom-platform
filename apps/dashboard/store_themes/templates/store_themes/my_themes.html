@@ -31,7 +31,7 @@
     {% if can_upload %}
         <div class="card card-body mb-4">
             <h3 class="h5">{% trans "Upload a theme" %}</h3>
-            <form method="post" enctype="multipart/form-data">
+            <form method="post" action="{% url 'dashboard:store_themes:my_themes' %}" enctype="multipart/form-data">
                 {% csrf_token %}
                 <div class="form-group">
                     <label for="{{ form.package.id_for_label }}">{{ form.package.label }}</label>
@@ -73,9 +73,9 @@
     {% if page_obj.has_other_pages %}
         <nav aria-label="{% trans 'Theme versions pages' %}">
             <ul class="pagination">
-                {% if page_obj.has_previous %}<li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}">{% trans "Previous" %}</a></li>{% endif %}
+                {% if page_obj.has_previous %}<li class="page-item"><a class="page-link" href="{% url 'dashboard:store_themes:my_themes' %}?page={{ page_obj.previous_page_number }}">{% trans "Previous" %}</a></li>{% endif %}
                 <li class="page-item disabled"><span class="page-link">{% blocktrans with number=page_obj.number total=page_obj.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span></li>
-                {% if page_obj.has_next %}<li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}">{% trans "Next" %}</a></li>{% endif %}
+                {% if page_obj.has_next %}<li class="page-item"><a class="page-link" href="{% url 'dashboard:store_themes:my_themes' %}?page={{ page_obj.next_page_number }}">{% trans "Next" %}</a></li>{% endif %}
             </ul>
         </nav>
     {% endif %}

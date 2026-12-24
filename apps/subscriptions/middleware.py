@@ -1,7 +1,7 @@
 import logging
 
 from django.contrib import messages
-from django.http import Http404, HttpResponseForbidden
+from django.http import Http404, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django_tenants.utils import get_public_schema_name
@@ -15,7 +15,15 @@ from apps.subscriptions.resolver import get_entitlements
 logger = logging.getLogger('primzel.subscriptions')
 
 
+def _wants_json(request):
+    return ('application/json' in request.headers.get('Accept', '')
+            or request.headers.get('X-Requested-With') == 'XMLHttpRequest')
+
+
 def upgrade_response(request, key):
+    """The upsell page; a JSON client (fetch/XHR) gets a 403 with a fixed error code instead of HTML."""
+    if _wants_json(request):
+        return JsonResponse({'error': 'feature_unavailable'}, status=403)
     from apps.subscriptions.models import SubscriptionSettings
     definition = registry.get(key)
     return render(request, 'subscriptions/upgrade.html', {
