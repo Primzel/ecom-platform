@@ -16,8 +16,9 @@ process_upload is the Celery task body and runs on the public schema. It never h
    build, sign and compute the review report;
 3. commit: one transaction locks the store's tenant row (serialising one store's uploads, so caps can't race) and
    the job, checks the job is still `processing` and belongs to the tenant, re-checks version order and caps,
-   archives over-cap versions, writes the theme store, creates the rows and publishes the assets. If anything after
-   the store write fails, the written package is deleted again (best effort) before the error propagates.
+   archives over-cap versions, writes the theme store, creates the rows and verifies the package through the cache.
+   If anything after the store write fails, the written package is deleted again (best effort) before the error
+   propagates. Assets are published only when the platform approves the version (approve_store, on commit).
 Nothing is written to the theme store or the registry before the scan passes, so a retry after ScannerUnavailable
 (the job stays `processing`) simply starts again from the quarantine file. A package already in the store for a
 version with no ThemeVersion row is an orphan of an earlier failed attempt: identical bytes are reused, other bytes
@@ -439,7 +440,10 @@ def _commit(job_pk, tenant, prepared):
                 theme=theme, version=prepared.version, manifest=prepared.manifest,
                 sha256=sha256(prepared.package), key_id=prepared.key_id, status=ThemeVersion.STATUS_INSTALLED,
                 uploaded_by_id=job.uploaded_by_id, review_report=prepared.report)
-            services.publish_assets(theme_version)  # verifies signature and checksum through the cache
+            # Verifies signature and checksum through the cache. Assets are NOT published here: an unreviewed store
+            # version's files are served only to its uploader and the reviewer (views.preview_asset) until
+            # approve_store publishes them.
+            get_cache().ensure(theme_version)
             job.status = ThemeUploadJob.STATUS_SUCCEEDED
             job.theme = theme
             job.errors = []
@@ -624,14 +628,21 @@ def _locked_submitted(version_id, action, user):
     return locked
 
 
-def _warm(version_id):
+def _publish_approved(version_id, user_id=None):
+    """On commit of an approval: warm the cache and publish the version's assets (first time they are public). A
+    failure is logged and audited; pin() publishes again (idempotent) before the version can go live."""
     version = ThemeVersion.objects.select_related('theme').filter(pk=version_id).first()
-    if version is None:
+    if version is None or not version.is_approved:
         return
     try:
-        get_cache().ensure(version)
-    except ThemeError:
-        logger.warning('Could not warm the theme cache for approved store theme version %s.', version_id)
+        services.publish_assets(version)
+    except ThemeError as error:
+        logger.warning('Could not publish the assets of approved store theme version %s (%s).', version_id,
+                       type(error).__name__)
+        audit('publish_assets', theme=version.theme.name, version=version.version, result='error',
+              reason=type(error).__name__, target_id=version_id)
+        return
+    audit('publish_assets', theme=version.theme.name, version=version.version, target_id=version_id)
 
 
 def approve_store(version, *, user):
@@ -653,7 +664,7 @@ def approve_store(version, *, user):
         # Defence in depth: the allowance goes to the owner by construction, but the shared guard stays the one rule.
         services._require_store_owner(owner, theme, 'approve', user)
         TenantThemeAllowance.objects.get_or_create(tenant=owner, theme=theme)
-        transaction.on_commit(partial(_warm, locked.pk))
+        transaction.on_commit(partial(_publish_approved, locked.pk))  # assets go public only now
     audit('approve', theme=theme.name, version=locked.version, user=user, schema=owner.schema_name,
           target_id=version_id)
     return locked
@@ -676,4 +687,9 @@ def reject(version, note, *, user):
         locked.save(update_fields=['status', 'reviewed_at', 'reviewed_by_id', 'review_note'])
     audit('reject', theme=locked.theme.name, version=locked.version, user=user,
           schema=locked.theme.owner_tenant.schema_name, target_id=version_id)
+    try:
+        # Nothing is published before approval; this removes anything an earlier deployment published at upload.
+        services.unpublish_assets(locked, user=user, reason='rejected')
+    except ThemeError:
+        logger.warning('Could not remove the assets of rejected store theme version %s.', version_id)
     return locked

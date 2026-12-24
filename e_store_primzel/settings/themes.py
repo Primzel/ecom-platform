@@ -121,7 +121,14 @@ THEME_STORE_SCRIPT_BLOCKS = frozenset({'onbodyload', 'extratracking'})
 # refuses a store package that contains one (rule `platform-template`). Glob patterns, as THEME_STORE_PUBLIC_TEMPLATES.
 THEME_STORE_PLATFORM_TEMPLATES = (
     'oscar/checkout/payment_details.html', 'oscar/checkout/preview.html', 'oscar/checkout/partials/*.html',
+    'oscar/checkout/payment_method.html',
 )
+
+# Extra img-src sources for pages rendered with a store-tier theme (apps.dashboard.integrations.csp.store_img_sources),
+# comma-separated origins: e.g. a media CDN. The static and media origins and the store's own S3 media bucket are
+# already included. Every source added here is a place theme JS can send data to in an image URL: keep it short.
+THEME_STORE_CSP_IMG_SOURCES = tuple(
+    source.strip() for source in os.getenv('THEME_STORE_CSP_IMG_SOURCES', '').split(',') if source.strip())
 
 # Largest store template the upload lint will read, in bytes (rule `file-too-large`).
 THEME_STORE_MAX_TEMPLATE_BYTES = 512 * 1024

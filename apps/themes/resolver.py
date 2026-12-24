@@ -33,6 +33,9 @@ variables are reset; every attribute is always set by the time the response leav
 - `theme_preview_js_version_id` (int or None): the version id that decision was made for. JS may be allowed only when
   this equals `theme_served_version_id`: if the loader fell back to another version, the binding no longer matches;
 - `theme_review_sandbox` (bool): a reviewer sandbox render (its JS policy is the CSP's; never the preview JS rule);
+- `theme_sandbox_version_id` (int or None): the version the sandbox claim names (None outside the sandbox);
+- `theme_served_asset` (ServedAsset or None): name, version, status and owner of the served version, so the CSP can
+  name its published asset prefix without a query;
 - `theme_served_version_id` (int or None) and `theme_served_tier` (str or None): the version whose templates the
   loader actually used (after any fallback); None for platform templates. When no template was loaded, the resolved
   version. Recorded by the loader in this request's state, copied onto the request before the state is reset.
@@ -59,6 +62,20 @@ from apps.themes.models import Theme, ThemeVersion
 logger = logging.getLogger(__name__)
 
 _UNSET = object()
+
+
+class ServedAsset(tuple):
+    """What the CSP needs about the served version, read from objects already loaded (no query): (name, version,
+    status, owner tenant id)."""
+    __slots__ = ()
+
+    def __new__(cls, name, version, status, owner_id):
+        return super().__new__(cls, (name, version, status, owner_id))
+
+    name = property(lambda self: self[0])
+    version = property(lambda self: self[1])
+    status = property(lambda self: self[2])
+    owner_id = property(lambda self: self[3])
 
 _active = contextvars.ContextVar('active_theme', default=_UNSET)
 # Per-request state, a fresh dict set by the middleware (None outside a request):
@@ -267,10 +284,12 @@ def is_review_sandbox():
 
 # --- resolution ---------------------------------------------------------------------------------------------------
 
-def _set_flags(request, *, runs_js=False, js_version_id=None, sandbox=False, uncacheable=False):
+def _set_flags(request, *, runs_js=False, js_version_id=None, sandbox=False, sandbox_version_id=None,
+               uncacheable=False):
     request.theme_preview_runs_js = runs_js
     request.theme_preview_js_version_id = js_version_id if runs_js else None
     request.theme_review_sandbox = sandbox
+    request.theme_sandbox_version_id = sandbox_version_id if sandbox else None
     request._theme_uncacheable = uncacheable
 
 
@@ -305,7 +324,7 @@ def _resolve(request):
     if is_review_sandbox():
         version = _review_sandbox_theme(request)
         if version is not None:
-            _set_flags(request, sandbox=True, uncacheable=True)
+            _set_flags(request, sandbox=True, sandbox_version_id=version.pk, uncacheable=True)
             return version
     else:
         query = getattr(request, 'GET', None)
@@ -394,6 +413,8 @@ class ActiveThemeMiddleware:
             served = state['served'] if state['served'] is not _UNSET else active_theme()
             request.theme_served_version_id = served.pk if served is not None else None
             request.theme_served_tier = served.theme.tier if served is not None else None
+            request.theme_served_asset = (None if served is None else ServedAsset(
+                served.theme.name, served.version, served.status, served.theme.owner_tenant_id))
             _state.reset(state_token)
             _active.reset(token)
 

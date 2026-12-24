@@ -402,7 +402,9 @@ class FailureTests(StoreServiceTestCase):
     def test_failure_after_store_put_removes_the_package(self):
         from apps.themes.store import get_store
         job = self.upload()
-        with mock.patch('apps.themes.services.publish_assets', side_effect=RuntimeError('ACME-TEST')), \
+        # The last step after ThemeStore.put() is warming the cache (assets are published only on approval).
+        broken = mock.Mock(ensure=mock.Mock(side_effect=RuntimeError('ACME-TEST')))
+        with mock.patch('apps.themes.store_services.get_cache', return_value=broken), \
                 self.assertLogs('apps.themes.store_services', 'ERROR'):
             job = self.process(job)
         self.assert_failed(job, 'internal-error')

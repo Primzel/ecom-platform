@@ -7,6 +7,8 @@ Authorisation is checked here as well as in views (deny by default):
   current store's pin.
 Every call, allowed or denied, writes an audit event.
 """
+import logging
+
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import connection, transaction
@@ -18,13 +20,15 @@ from django_tenants.utils import get_public_schema_name, get_tenant_model
 from apps.themes.assets import get_asset_target
 from apps.themes.audit import audit
 from apps.themes.cache import get_cache
-from apps.themes.errors import (ManifestInvalid, NotAllowed, PinConflict, SignatureInvalid, ThemeError,
-                                 ThemeUnavailable, VersionExists)
+from apps.themes.errors import (ManifestInvalid, NotAllowed, PackageInvalid, PinConflict, SignatureInvalid,
+                                 ThemeError, ThemeUnavailable, VersionExists)
 from apps.themes.manifest import check_name_version, check_platform
 from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeVersion
 from apps.themes.package import digest, read_package, sha256
 from apps.themes.signing import key_tier, verify
 from apps.themes.store import get_store
+
+logger = logging.getLogger(__name__)
 
 PREVIEW_SESSION_KEY = 'theme_preview'
 
@@ -95,11 +99,29 @@ def _install(name, version, user):
 
 
 def publish_assets(theme_version):
-    """Unpack a registered version into the local cache (verifying it) and publish its static files. Shared by the
-    platform install and the store upload pipeline."""
+    """Unpack a registered version into the local cache (verifying it) and publish its static files. Used by the
+    platform install and, for store-tier versions, only once the platform has approved them (approve_store, pin).
+    A store-tier version is never published unless approved, and never with an SVG file (they can carry script)."""
     folder = get_cache().ensure(theme_version)
+    if theme_version.theme.tier == Theme.TIER_STORE:
+        if not theme_version.is_approved:
+            raise NotAllowed('Store theme assets are published only once the platform has approved the version.')
+        if any(path.suffix.lower() == '.svg' for path in (folder / 'static').rglob('*')):
+            raise PackageInvalid('Store themes may not contain SVG files.')
     get_asset_target().publish(theme_version.theme.name, theme_version.version, folder / 'static')
     return folder
+
+
+def unpublish_assets(theme_version, *, user=None, reason='-'):
+    """Remove a version's published static files (revoke, reject, takedown, purge). Raises ThemeUnavailable if the
+    asset target can't be reached; audited either way (names and versions only)."""
+    name, version = theme_version.theme.name, theme_version.version
+    try:
+        get_asset_target().unpublish(name, version)
+    except ThemeError:
+        audit('unpublish_assets', theme=name, version=version, user=user, result='error', reason=reason)
+        raise
+    audit('unpublish_assets', theme=name, version=version, user=user, reason=reason)
 
 
 def approve(theme_version, *, user):
@@ -126,6 +148,11 @@ def revoke(theme_version, *, user):
         theme_version.status = ThemeVersion.STATUS_REVOKED
         theme_version.save(update_fields=['status'])
     audit('revoke', theme=name, version=version, user=user)
+    if theme_version.theme.tier == Theme.TIER_STORE:
+        try:
+            unpublish_assets(theme_version, user=user, reason='revoked')  # a revoked store version serves nothing
+        except ThemeError:  # audited; the revoke itself stands (rerun `theme takedown` to retry the removal)
+            logger.warning('Could not remove the assets of revoked store theme version %s.', theme_version.pk)
     return theme_version
 
 
@@ -190,7 +217,10 @@ def _require_store_tier_publish(tenant, theme_versions, action, user):
 
 def _ensure_available(theme_version, action, user):
     try:
-        get_cache().ensure(theme_version)
+        if theme_version.theme.tier == Theme.TIER_STORE and theme_version.is_approved:
+            publish_assets(theme_version)  # idempotent; repairs an approval whose on-commit publish failed
+        else:
+            get_cache().ensure(theme_version)
     except ThemeUnavailable:
         audit(action, theme=theme_version.theme.name, version=theme_version.version, user=user, result='error')
         raise

@@ -1,13 +1,24 @@
 """Content-Security-Policy for storefront pages, built from the tags that page is allowed to run.
 
-Pages rendered with a store-tier theme (store-uploaded code, SC-18, AC-6) get two extra rules:
-- the header is always enforcing, whatever INTEGRATIONS_CSP_MODE says;
-- in a staff (dashboard-capable) session, and in the PAYMENT zone for everyone, `script-src` drops `'self'` (which
-  admits every same-origin path, including the store theme's asset prefix) for explicit path sources: STATIC_URL,
-  the nonce and the base sources (ajax.googleapis.com narrowed to JQUERY_CDN_PREFIX). The one exception is the
-  uploader previewing their own version, outside PAYMENT: that version's asset prefix (and no other) is added. Store templates cannot carry inline script (upload lint), so
-  the nonce only admits platform inline script.
+Pages rendered with a store-tier theme (store-uploaded code, SC-18, AC-6, SC-7) get a stricter, always enforcing
+policy (store_theme_policy):
+- `'self'` is never a script or style source: script-src is STATIC_URL, the nonce (platform inline script only: store
+  templates cannot carry inline script), the base sources (ajax.googleapis.com narrowed to JQUERY_CDN_PREFIX) and at
+  most ONE theme asset prefix, the served version's own. So an approved v1.0.0 page can never load another version's
+  or another store's files (/theme-assets/<name>/1.0.1/app.js);
+- the theme prefix is a script source only in the GENERAL zone (catalogue, basket, CMS pages), never on login,
+  registration, account, checkout or payment pages, and never in a dashboard-capable session, except the uploader
+  previewing their own version. It is the published prefix for an approved version owned by this store, and the
+  authenticated preview prefix (/theme-preview-assets/<id>/) for the uploader's preview or the reviewer's sandbox of
+  an unreviewed version;
+- default-src 'self', img-src ('self', data:, the static and media origins), font-src, style-src (STATIC_URL, the
+  theme prefix outside PAYMENT, 'unsafe-inline' for style attributes; store templates cannot contain <style>),
+  frame-ancestors 'self' and form-action are always set.
+Residual risk (documented in docs/themes.md): reviewed store JS can still reach the store's own origin ('self' in
+connect-src, img-src and default-src), so same-origin requests ride the visitor's cookies; the real fix is a separate
+cookieless asset origin (follow-up).
 """
+import re
 import secrets
 from urllib.parse import quote, urlsplit
 
@@ -25,6 +36,8 @@ from apps.themes.models import ThemeVersion
 # base source is narrowed to it: ajax.googleapis.com also serves old AngularJS builds, a known CSP bypass gadget.
 JQUERY_CDN_PREFIX = 'https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/'
 _RESTRICTED_NARROWING = {'https://ajax.googleapis.com': JQUERY_CDN_PREFIX}
+
+BUCKET_RE = re.compile(r'[a-z0-9][a-z0-9.-]{1,62}')
 
 MODES = {'report-only': 'Content-Security-Policy-Report-Only', 'enforce': 'Content-Security-Policy'}
 
@@ -50,10 +63,11 @@ def _is_payment(zone):
     return zone not in (zones.GENERAL, zones.CHECKOUT)  # PAYMENT, and any unknown zone
 
 
-def build_policy(nonce, zone, tags, script_base=None, form_action=None):
+def build_policy(nonce, zone, tags, script_base=None, form_action=None, extra=None):
     """`script_base` replaces the default base script sources ('self', nonce, base sources); payment and integration
-    sources are then added by the zone rules as usual. `form_action` adds a form-action directive. None (both) keeps
-    the policy platform and partner pages have always had."""
+    sources are then added by the zone rules as usual. `form_action` adds a form-action directive. `extra` is a
+    callable (connect sources, frame sources) -> [(directive, values)] appended before report-uri. None (all three)
+    keeps the policy platform and partner pages have always had."""
     if script_base is None:
         base = list(settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES)
         script = ["'self'", "'nonce-{}'".format(nonce)] + base
@@ -75,7 +89,10 @@ def build_policy(nonce, zone, tags, script_base=None, form_action=None):
                 hosts = ['https://' + host for host in row['allowed_hosts']]
                 script, connect, frame = script + hosts, connect + hosts, frame + hosts
     directives = [('script-src', script), ('connect-src', connect), ('frame-src', frame),
-                  ('object-src', ["'none'"]), ('base-uri', ["'self'"]), ('report-uri', [reverse('csp-report')])]
+                  ('object-src', ["'none'"]), ('base-uri', ["'self'"])]
+    if extra is not None:
+        directives += extra(connect, frame)
+    directives.append(('report-uri', [reverse('csp-report')]))
     if form_action is not None:
         directives.append(('form-action', form_action))
     return '; '.join('{} {}'.format(name, ' '.join(_unique(values))) for name, values in directives)
@@ -124,8 +141,30 @@ def is_dashboard_session(request):
     return bool(user.is_staff or user.is_superuser or user.has_perm('partner.dashboard_access'))
 
 
+def preview_asset_prefix(request, version_id):
+    """The authenticated preview prefix of an unreviewed store-tier version (apps.themes.views.preview_asset)."""
+    path = reverse('theme-preview-asset', kwargs={'version_id': version_id, 'path': 'x'})[:-1]
+    return _absolute_prefix(request, path)
+
+
+def _version_prefix(request, version_id, name, number, status):
+    """Published prefix for an approved version, the authenticated preview prefix for any other."""
+    try:
+        check_name_version(name, number)
+    except ManifestInvalid:
+        return None  # fail closed: no theme files
+    if status == ThemeVersion.STATUS_APPROVED:
+        return _asset_prefix(request, name, number)
+    return preview_asset_prefix(request, version_id)
+
+
+def _served_asset(request):
+    asset = getattr(request, 'theme_served_asset', None)
+    return asset if isinstance(asset, tuple) and len(asset) == 4 else None
+
+
 def _uploader_prefix(request):
-    """The served version's asset prefix when the uploader's JS binding names exactly that version, else None."""
+    """The served version's prefix when the uploader's JS binding names exactly that version, else None."""
     js_version_id = getattr(request, 'theme_preview_js_version_id', None)
     served_id = getattr(request, 'theme_served_version_id', None)
     if js_version_id is None or js_version_id != served_id:
@@ -134,10 +173,29 @@ def _uploader_prefix(request):
                .select_related('theme').filter(pk=served_id).first())
     if version is None:
         return None
-    try:
-        return _asset_prefix(request, version.theme.name, version.version)
-    except ManifestInvalid:
-        return None  # fail closed: no theme JS
+    return _version_prefix(request, version.pk, version.theme.name, version.version, version.status)
+
+
+def _sandbox_prefix(request):
+    """The reviewer sandbox: the version the signed claim names, when it is the one served."""
+    served_id = getattr(request, 'theme_served_version_id', None)
+    asset = _served_asset(request)
+    if (getattr(request, 'theme_review_sandbox', False) is not True or served_id is None or asset is None
+            or getattr(request, 'theme_sandbox_version_id', None) != served_id):
+        return None
+    return _version_prefix(request, served_id, asset.name, asset.version, asset.status)
+
+
+def _live_prefix(request):
+    """The published prefix of the served version: approved and owned by this store (read from the request, no
+    query). Anything else (an unreviewed preview for a publisher, another store's id) gets no prefix."""
+    asset = _served_asset(request)
+    tenant = getattr(connection, 'tenant', None)
+    if asset is None or asset.status != ThemeVersion.STATUS_APPROVED or tenant is None \
+            or asset.owner_id != tenant.pk:
+        return None
+    return _version_prefix(request, getattr(request, 'theme_served_version_id', None), asset.name, asset.version,
+                           asset.status)
 
 
 def store_form_action(zone):
@@ -155,20 +213,81 @@ def store_form_action(zone):
     return sources
 
 
-def store_theme_script_policy(request, nonce, zone, verified=True):
-    """Base script-src for a page rendered with a store-tier theme, or None to keep the normal base.
+def store_theme_sources(request, nonce, zone, verified=True):
+    """(script-src, style-src, theme prefix or None) for a page rendered with a store-tier theme.
 
-    Store theme JS never runs in a dashboard-capable session (except the uploader previewing their own version) or on
-    payment pages. `verified` is False when the templates were not rendered before this ran (a streaming response):
-    the served version is unknown, so no store prefix is ever added."""
-    if not _is_payment(zone) and not is_dashboard_session(request):
-        return None  # a shopper outside PAYMENT: 'self', nonce and integrations, enforced
+    `verified` is False when the templates were not rendered before this ran (a streaming response): the served
+    version is unknown, so no theme prefix is ever added."""
     if assets_overlap_static():  # also a system check (integrations.E002); never admit store files via STATIC_URL
         raise ImproperlyConfigured('THEME_ASSET_URL must not be under STATIC_URL.')
-    sources = [_absolute_prefix(request, settings.STATIC_URL), "'nonce-{}'".format(nonce)]
-    sources += [_RESTRICTED_NARROWING.get(source, source) for source in settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES]
-    if verified and not _is_payment(zone):
-        prefix = _uploader_prefix(request)
-        if prefix is not None:
-            sources.append(prefix)
+    static = _absolute_prefix(request, settings.STATIC_URL)
+    script = [static, "'nonce-{}'".format(nonce)]
+    script += [_RESTRICTED_NARROWING.get(source, source) for source in settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES]
+    style = [static, "'unsafe-inline'"]
+    if not verified:
+        return script, style, None
+    js_version_id = getattr(request, 'theme_preview_js_version_id', None)
+    if js_version_id is not None and js_version_id == getattr(request, 'theme_served_version_id', None):
+        prefix, js_allowed = _uploader_prefix(request), True  # the uploader previewing their own version
+    else:
+        prefix = _sandbox_prefix(request) or _live_prefix(request)
+        js_allowed = prefix is not None and not is_dashboard_session(request)
+    if prefix is not None:
+        if zone == zones.GENERAL and js_allowed:
+            script.append(prefix)
+        if not _is_payment(zone):
+            style.append(prefix)
+    return script, style, prefix
+
+
+def _origin_of(url):
+    if not isinstance(url, str) or not url:
+        return None
+    if url.startswith('//'):
+        url = 'https:' + url
+    parts = urlsplit(url)
+    if parts.scheme in ('http', 'https') and parts.netloc:
+        return '{}://{}'.format(parts.scheme, parts.netloc)
+    return None
+
+
+def store_img_sources(request):
+    """img-src for store-tier pages: this site, data: URIs, the static and media origins and, when media is on this
+    store's own S3 bucket, that bucket only (no wildcard bucket host: that would let theme JS send data to any
+    bucket), plus THEME_STORE_CSP_IMG_SOURCES."""
+    sources = ["'self'", 'data:']
+    for base in (settings.STATIC_URL, getattr(settings, 'MEDIA_URL', None)):
+        origin = _origin_of(base)
+        if origin:
+            sources.append(origin)
+    custom = getattr(settings, 'AWS_S3_CUSTOM_DOMAIN', None)
+    if custom:
+        sources.append('https://' + custom.strip('/'))
+    backend = (getattr(settings, 'STORAGES', {}).get('default') or {}).get('BACKEND', '')
+    if backend.endswith('MediaStorage'):
+        endpoint = _origin_of(getattr(settings, 'AWS_S3_ENDPOINT_URL', None))
+        bucket = getattr(getattr(connection, 'tenant', None), 's3_bucket_name', None)
+        if endpoint:
+            sources.append(endpoint)
+        elif bucket and BUCKET_RE.fullmatch(bucket):
+            region = getattr(settings, 'AWS_S3_REGION_NAME', None)
+            sources.append('https://{}.s3.amazonaws.com'.format(bucket))
+            if region and BUCKET_RE.fullmatch(region):
+                sources.append('https://{}.s3.{}.amazonaws.com'.format(bucket, region))
+    sources += list(getattr(settings, 'THEME_STORE_CSP_IMG_SOURCES', ()))
     return sources
+
+
+def store_theme_policy(request, nonce, zone, tags, verified=True):
+    """The whole header value for a page rendered with a store-tier theme (see the module docstring)."""
+    script, style, prefix = store_theme_sources(request, nonce, zone, verified)
+    images = store_img_sources(request)
+    fonts = ["'self'", 'data:', script[0]] + ([prefix] if prefix is not None and not _is_payment(zone) else [])
+
+    def extra(connect, frame):
+        # Integrations' beacons (GA) are image requests to their connect hosts; payment SDKs load their own images.
+        image_sources = images + [source for source in connect if source != "'self'"]
+        return [('default-src', ["'self'"]), ('style-src', style), ('img-src', image_sources), ('font-src', fonts),
+                ('frame-ancestors', ["'self'"])]
+
+    return build_policy(nonce, zone, tags, script, form_action=store_form_action(zone), extra=extra)

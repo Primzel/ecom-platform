@@ -2,6 +2,13 @@
 
 Targets: "cache" (dev and test: Django serves files from the local cache), file:///path (nginx serves the folder)
 and s3://bucket/prefix (a CDN serves the bucket). A published version is never changed, so it can be cached forever.
+
+Store-tier versions are published only when the platform approves them (store_services.approve_store) and unpublished
+when they are revoked, rejected, taken down or purged. Until approval their files are served only to the uploader or
+the reviewer, by apps.themes.views.preview_asset (SC-18, AC-4). Every target must serve files with
+`X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'` and `X-Frame-Options: DENY`:
+nginx/conf.d/default.conf does for file://; for s3:// the CDN in front of the bucket must add them (a response
+headers policy): S3 object metadata cannot carry those headers.
 """
 import posixpath
 from urllib.parse import quote, urlparse
@@ -19,6 +26,9 @@ class CacheAssetTarget:
 
     def publish(self, name, version, static_dir):
         check_name_version(name, version)
+
+    def unpublish(self, name, version):
+        check_name_version(name, version)  # the dev asset view stops serving a version once it is not approved
 
 
 def get_asset_target(url=None):

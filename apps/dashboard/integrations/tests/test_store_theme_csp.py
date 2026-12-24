@@ -30,7 +30,7 @@ from apps.dashboard.integrations.middleware import IntegrationsCspMiddleware
 from apps.dashboard.integrations.tests.test_csp import GA4_TAGS, directives
 from apps.themes import store_services
 from apps.themes.models import TenantThemePin, Theme, ThemeVersion
-from apps.themes.resolver import ActiveThemeMiddleware
+from apps.themes.resolver import ActiveThemeMiddleware, ServedAsset
 from apps.themes.testing import platform_superuser
 from apps.themes.tests import test_store_services
 from apps.themes.tests.test_store_resolver import StoreResolverTestCase, unavailable
@@ -89,6 +89,15 @@ def theme_prefix(version):
     return '{}/theme-assets/{}/{}/'.format(ORIGIN, version.theme.name, version.version)
 
 
+def preview_prefix(version):
+    """An unreviewed version's files: the authenticated preview view, never the published asset URL."""
+    return '{}/theme-preview-assets/{}/'.format(ORIGIN, version.pk)
+
+
+def theme_sources(sources):
+    return [s for s in sources if '/theme-assets/' in s or '/theme-preview-assets/' in s]
+
+
 class StoreCspTestCase(StoreResolverTestCase):
     def setUp(self):
         super().setUp()
@@ -112,6 +121,10 @@ class StoreCspTestCase(StoreResolverTestCase):
             req.theme_preview_runs_js = js_version_id is not None
             req.theme_preview_js_version_id = js_version_id
             req.theme_review_sandbox = sandbox
+            req.theme_sandbox_version_id = version.pk if sandbox and version is not None else None
+            req.theme_served_asset = (ServedAsset(version.theme.name, version.version, version.status,
+                                                  version.theme.owner_tenant_id)
+                                      if isinstance(version, ThemeVersion) else None)
             return response if response is not None else HttpResponse('<html></html>')
 
         with mock.patch.object(csp, 'new_nonce', return_value=NONCE):
@@ -173,13 +186,13 @@ class UploaderPreviewTests(StoreCspTestCase):
 
     def test_uploader_gets_exactly_their_version_prefix(self):
         d = self.store_policy(user=self.uploader, version=self.preview, js_version_id=self.preview.pk)
-        prefixes = [s for s in d['script-src'] if '/theme-assets/' in s]
-        self.assertEqual(prefixes, [theme_prefix(self.preview)])
+        prefixes = theme_sources(d['script-src'])
+        self.assertEqual(prefixes, [preview_prefix(self.preview)])  # unreviewed: the preview view, not published
         self.assertTrue(prefixes[0].endswith('/'))
         self.assertNotIn("'self'", d['script-src'])
-        # The prefix is a script source only.
+        # The prefix is never a connect, frame, object or base source.
         for name in ('connect-src', 'frame-src', 'object-src', 'base-uri'):
-            self.assertFalse([s for s in d[name] if '/theme-assets/' in s], name)
+            self.assertFalse(theme_sources(d[name]), name)
 
     def test_uploader_preview_costs_one_query(self):
         with data_queries(self, 1):
@@ -210,23 +223,23 @@ class UploaderPreviewTests(StoreCspTestCase):
 
     def test_protocol_relative_asset_and_static_urls_get_the_request_scheme(self):
         with override_settings(THEME_ASSET_URL='//assets.example.test/t/', STATIC_URL='//cdn.example.test/static/'):
-            d = self.store_policy(user=self.uploader, version=self.preview, js_version_id=self.preview.pk)
+            d = self.store_policy(version=self.live)  # a shopper on the published (approved) version
         self.assertIn('http://cdn.example.test/static/', d['script-src'])
-        self.assertIn('http://assets.example.test/t/{}/1.1.0/'.format(self.preview.theme.name), d['script-src'])
+        self.assertIn('http://assets.example.test/t/{}/1.0.0/'.format(self.live.theme.name), d['script-src'])
         self.assertFalse([s for s in d['script-src'] if s.startswith('http://testserver//')])
 
     def test_absolute_asset_and_static_urls(self):
         with override_settings(THEME_ASSET_URL='https://assets.example.test/t/',
                                STATIC_URL='https://cdn.example.test/static/'):
-            d = self.store_policy(user=self.uploader, version=self.preview, js_version_id=self.preview.pk)
+            d = self.store_policy(version=self.live)
         self.assertIn('https://cdn.example.test/static/', d['script-src'])
-        self.assertIn('https://assets.example.test/t/{}/1.1.0/'.format(self.preview.theme.name), d['script-src'])
+        self.assertIn('https://assets.example.test/t/{}/1.0.0/'.format(self.live.theme.name), d['script-src'])
         self.assertNotIn(ORIGIN + '/static/', d['script-src'])
 
     def test_asset_url_without_trailing_slash_still_ends_in_slash(self):
         with override_settings(THEME_ASSET_URL='/theme-assets'):
-            d = self.store_policy(user=self.uploader, version=self.preview, js_version_id=self.preview.pk)
-        self.assertIn(theme_prefix(self.preview), d['script-src'])
+            d = self.store_policy(version=self.live)
+        self.assertIn(theme_prefix(self.live), d['script-src'])
 
 
 class ShopperTests(StoreCspTestCase):
@@ -235,13 +248,19 @@ class ShopperTests(StoreCspTestCase):
             for user in (AnonymousUser(), self.shopper):
                 with self.subTest(zone=zone, user=str(user)):
                     d = self.store_policy(zone, user=user, tags=GA4_TAGS)
-                    self.assertIn("'self'", d['script-src'])
+                    self.assertNotIn("'self'", d['script-src'])  # STATIC_URL and the served version's prefix
                     self.assertNotIn("'unsafe-eval'", d['script-src'])
                     self.assertNotIn("'unsafe-inline'", d['script-src'])
-                    # Same policy, enforced, plus form-action (store markup could otherwise post forms off-site).
                     expected = directives(GOLDEN[zone])
-                    expected['form-action'] = ["'self'"]
-                    self.assertEqual(d, expected)
+                    self.assertEqual(d['script-src'][:2], [ORIGIN + '/static/', "'nonce-{}'".format(NONCE)])
+                    for source in expected['script-src']:
+                        if source not in ("'self'", 'https://ajax.googleapis.com'):  # narrowed to the jQuery path
+                            self.assertIn(source, d['script-src'])
+                    self.assertEqual(theme_sources(d['script-src']),
+                                     [theme_prefix(self.live)] if zone == zones.GENERAL else [])
+                    self.assertEqual(d['connect-src'], expected['connect-src'])
+                    self.assertEqual(d['form-action'], ["'self'"])
+                    self.assertEqual(d['default-src'], ["'self'"])
 
     def test_shopper_payment_has_no_self_and_no_store_prefix(self):
         d = self.store_policy(zones.PAYMENT, user=AnonymousUser(), tags=GA4_TAGS)
@@ -312,7 +331,9 @@ class SandboxTests(StoreCspTestCase):
         _, response = self.respond(version=submitted, sandbox=True)
         self.assertEqual(response['Referrer-Policy'], 'no-referrer')
         d = directives(response[ENFORCE])
-        self.assertIn("'self'", d['script-src'])  # a shopper session: the reviewer sees the theme's behaviour
+        # A shopper session: the reviewer sees the theme's behaviour, from that version's preview view only.
+        self.assertNotIn("'self'", d['script-src'])
+        self.assertEqual(theme_sources(d['script-src']), [preview_prefix(submitted)])
 
     def test_existing_referrer_policy_is_tightened(self):
         submitted = self.store_version('1.2.0', ThemeVersion.STATUS_SUBMITTED)
@@ -343,9 +364,11 @@ class StreamingTests(StoreCspTestCase):
         _, response = self.respond(zones.PAYMENT, response=self.stream())
         self.assertNotIn("'self'", directives(response[ENFORCE])['script-src'])
 
-    def test_shopper_general_streaming_keeps_self(self):
+    def test_shopper_general_streaming_has_no_self_and_no_prefix(self):
         _, response = self.respond(response=self.stream())
-        self.assertIn("'self'", directives(response[ENFORCE])['script-src'])
+        script = directives(response[ENFORCE])['script-src']
+        self.assertNotIn("'self'", script)
+        self.assertEqual(theme_sources(script), [])  # the served version is unknown before rendering
 
 
 class PlatformRegressionTests(StoreCspTestCase):

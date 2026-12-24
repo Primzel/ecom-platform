@@ -41,6 +41,12 @@ urlpatterns = [
 ]
 urlpatterns += staticfiles_urlpatterns()
 
+# Unreviewed store theme files, for their uploader (preview) and the platform reviewer (sandbox) only: always routed,
+# authorised per request (apps.themes.views.preview_asset). Published (approved) files are served at THEME_ASSET_URL.
+from apps.themes.views import preview_asset  # noqa: E402
+urlpatterns.insert(0, path('theme-preview-assets/<int:version_id>/<path:path>', preview_asset,
+                           name='theme-preview-asset'))
+
 if settings.THEME_SERVE_ASSETS:
     # Dev and test only: theme assets from the local cache. Production serves them with nginx or a CDN.
     from apps.themes.views import dev_asset
