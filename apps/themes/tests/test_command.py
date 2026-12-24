@@ -38,6 +38,13 @@ class CommandTests(ThemeTestMixin, TenantTestCase):
         with self.assertRaises(CommandError):
             run('keygen', '--key-id', 'x', '--tier', 'partner', '--out', str(self.tmp / 'k.pem'))
 
+    def test_keygen_store_tier(self):
+        out = run('keygen', '--key-id', 'acme-test-key-store', '--tier', 'store', '--out', str(self.tmp / 's.pem'))
+        self.assertEqual(stat.S_IMODE((self.tmp / 's.pem').stat().st_mode), 0o600)
+        trusted = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(trusted['acme-test-key-store']['tier'], 'store')
+        self.assertNotIn('PRIVATE KEY', out)
+
     def test_build_publish_install_approve(self):
         run('build', str(FIXTURE_THEME), '--out', str(self.tmp / 'theme.zip'))
         self.assertTrue((self.tmp / 'theme.zip').is_file())

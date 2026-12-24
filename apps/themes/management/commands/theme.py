@@ -1,6 +1,6 @@
 """manage.py theme <subcommand>: build, sign, publish, install and serve storefront themes.
 
-    keygen  --key-id ID --tier platform|partner --out PATH   make a signing key (private key written 0600)
+    keygen  --key-id ID --tier platform|partner|store --out PATH   make a signing key (private key written 0600)
     build   SRC [--out FILE] [--version V]                    package a theme folder (validates it)
     publish SRC --key PATH --key-id ID [--version V]          build, sign and publish to THEME_STORE
     install NAME VERSION                                      verify and register a published version
@@ -41,7 +41,8 @@ class Command(BaseCommand):
 
         keygen = sub.add_parser('keygen', help='Create an Ed25519 signing key pair.')
         keygen.add_argument('--key-id', required=True)
-        keygen.add_argument('--tier', required=True, choices=('platform', 'partner'))
+        # store: the platform's one key for signing store uploads server-side (apps.themes.store_signing).
+        keygen.add_argument('--tier', required=True, choices=('platform', 'partner', 'store'))
         keygen.add_argument('--out', required=True, help='Where to write the private key (must not exist).')
 
         build = sub.add_parser('build', help='Package and validate a theme folder.')
