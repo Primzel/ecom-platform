@@ -5,9 +5,12 @@ See "Template and JS safety -> Threat 1" in docs/superpowers/specs/2026-12-24-st
 Platform and partner templates never pass through here. Template tags still receive real objects: they are platform
 code. Everything here is module-level and adds no database queries.
 """
+import datetime
 import inspect
 import logging
+import uuid
 from collections.abc import Mapping, MappingView, Sequence
+from decimal import Decimal
 from types import ModuleType
 
 from django.conf import LazySettings, Settings, settings
@@ -23,13 +26,16 @@ from django.template.base import (
 from django.template.base import logger as django_logger
 from django.template.backends.base import BaseEngine
 from django.template.context import BaseContext
-from django.template.defaulttags import DebugNode
+from django.template import defaultfilters
+from django.template.base import TokenType
+from django.template.defaulttags import CycleNode, DebugNode, FirstOfNode
 from django.template.engine import Engine
 from django.template.exceptions import TemplateSyntaxError
 from django.template.library import Library
 from django.template.loader_tags import BlockNode
 from django.template.loaders.base import Loader
-from django.utils.functional import LazyObject, SimpleLazyObject
+from django.templatetags.i18n import BlockTranslateNode, TranslateNode
+from django.utils.functional import LazyObject, Promise, SimpleLazyObject, empty
 from django.utils.safestring import SafeData, mark_safe
 from django.utils.timezone import template_localtime
 
@@ -73,8 +79,9 @@ TRUSTED_ROOTS_ATTR = 'primzel_store_trusted_roots'
 # by identity with what the outermost store render received; `request` only if it is the real request), on a Django
 # form (field access) or, for `name`, on catalogue/checkout display objects (_name_types). Refused anywhere else,
 # including names a template binds itself ({% for r in … %}, {% with o=order %}), with two exceptions decided by the
-# object, never the name: a shopper-owned row (UserAddress, WishList) whose owner column is the shopper, and an address
-# this render already reached on a trusted path (TRUSTED_OBJECTS_ATTR).
+# object, never the name: a shopper-owned row (_owned_types) that belongs to the shopper, and a model instance this
+# render already reached on a trusted path (TRUSTED_OBJECTS_ATTR). Untrusted model instances may only follow
+# MODEL_TRAVERSAL, and only printable values (_printable) ever become text.
 PERSONAL_DATA_FIELDS = frozenset({'email', 'guest_email', 'phone_number', 'phone', 'mobile', 'name',
                                   'line1', 'line2', 'line3', 'line4', 'postcode', 'state'})
 PERSONAL_DATA_ROOTS = frozenset({'user', 'request', 'order', 'basket'})
@@ -85,15 +92,92 @@ PERSONAL_DATA_ROOTS = frozenset({'user', 'request', 'order', 'basket'})
 OWNED_ATTRIBUTES = frozenset({'user', 'basket', 'owner', 'shipping_address', 'billing_address'})
 _type_cache = {}
 
-# Shopper-owned rows: a UserAddress (user_id) or a WishList (owner_id) is trusted exactly when its owner column is the
-# real shopper's pk (REQUEST_USER_ATTR), checked on the item itself at every step that reaches one, however it was
-# reached (`{% for address in addresses %}`, an index, a crafted list). One that fails the check is refused like an
-# untrusted address: every lookup on it renders ''. No shopper (no real request, anonymous) owns nothing.
-# Addresses the guard itself reached on a trusted path (order.shipping_address) are remembered by identity for the
-# rest of the outermost store render, so `{% with address=order.shipping_address %}` keeps its trust. Never by name:
-# a rebound name holding another object is not in the registry. Bounded; when full, nothing more is trusted.
+# Shopper-owned rows (_owned_types): trusted exactly when the row itself says it belongs to this render's shopper,
+# checked on the item at every step that reaches one and again when it is printed, however it was reached
+# (`{% for address in addresses %}`, an index, `.first`, `|first`, a crafted list). A row that fails is refused like an
+# untrusted address: every lookup on it, and printing it, renders ''. No shopper (no real request, anonymous) owns
+# no user-owned row.
+#   UserAddress: user_id == shopper pk.            WishList: owner_id == shopper pk.
+#   Basket: pk of the trusted `basket` root or of an already loaded request.basket, or owner_id == shopper pk.
+#   basket Line: basket_id is one of those baskets. Order: pk of the trusted `order` root, or user_id == shopper pk.
+#   order Line: order_id is the trusted `order` root.
+# Model instances the guard itself reached on a trusted path (order.shipping_address, request.user) are remembered by
+# identity for the rest of the outermost store render, so `{% with address=order.shipping_address %}` keeps its trust
+# and the address may be printed. Never by name: a rebound name holding another object is not in the registry.
+# Bounded; when full, nothing more is trusted.
 TRUSTED_OBJECTS_ATTR = 'primzel_store_trusted_objects'
 TRUSTED_OBJECTS_MAX = 1000
+
+# Traversal allow-list for model instances that are NOT trusted (not on the shopper's own path, not a shopper-owned
+# row). Deny by default: a model class not listed here refuses every lookup (Order, Basket, basket/order Line,
+# PaymentEvent, VoucherApplication, ProductAlert, UserProductView, WishList lines, …), and a listed class refuses every
+# name not listed, which includes every reverse relation (`line_set`, `basket_lines`, `includes`, `excludes`,
+# `useraddress_set`, `stockrecords.*.line_set`, `wishlists_lines`, `alerts`, …). First matching class wins
+# (isinstance); the class -> entry map is cached, so the check is one dict lookup. Users follow USER_*_LOOKUPS instead;
+# addresses and shopper-owned rows are refused whole when untrusted. Each entry: (app_label, model), names, predicate
+# (optional: the instance must also pass it). Start from what the eggs and fixture store themes use.
+MODEL_TRAVERSAL = (
+    # Public catalogue data, as Oscar's own product pages show it. No reverse relation except the catalogue's own
+    # display relations (children, images, attribute values, approved-review manager, stock records, recommendations).
+    (('catalogue', 'Product'), frozenset({
+        'id', 'pk', 'title', 'slug', 'description', 'structure', 'is_public', 'is_discountable', 'get_is_discountable',
+        'get_title', 'get_absolute_url', 'get_product_class', 'product_class', 'is_parent', 'is_child',
+        'is_standalone', 'parent', 'children', 'has_options', 'options', 'rating', 'num_approved_reviews', 'reviews',
+        'primary_image', 'get_all_images', 'images', 'get_missing_image', 'attribute_values', 'attribute_summary',
+        'categories', 'get_categories', 'recommended_products', 'stockrecords', 'date_created', 'date_updated',
+        'meta_title', 'meta_description', 'get_meta_title', 'get_meta_description'}), None),
+    (('catalogue', 'Category'), frozenset({
+        'id', 'pk', 'name', 'slug', 'description', 'full_name', 'get_absolute_url', 'image', 'depth', 'is_public',
+        'get_children', 'get_descendants', 'get_descendants_and_self', 'get_ancestors', 'get_ancestors_and_self',
+        'get_parent', 'has_children', 'meta_title', 'meta_description', 'get_meta_title', 'get_meta_description'}),
+     None),
+    (('catalogue', 'ProductClass'), frozenset({'id', 'pk', 'name', 'slug', 'requires_shipping', 'track_stock'}), None),
+    (('catalogue', 'ProductAttribute'), frozenset({'id', 'pk', 'name', 'code', 'type', 'required'}), None),
+    (('catalogue', 'ProductAttributeValue'), frozenset({'id', 'pk', 'attribute', 'value', 'value_as_text',
+                                                        'value_as_html'}), None),
+    (('catalogue', 'AttributeOption'), frozenset({'id', 'pk', 'option'}), None),
+    (('catalogue', 'Option'), frozenset({'id', 'pk', 'name', 'code', 'type', 'required', 'is_required'}), None),
+    (('catalogue', 'ProductImage'), frozenset({'id', 'pk', 'original', 'caption', 'display_order', 'is_primary',
+                                               'product'}), None),
+    # Selling price and SKU only: no cost price, stock levels, allocations or order/basket lines.
+    (('partner', 'StockRecord'), frozenset({'id', 'pk', 'partner', 'partner_sku', 'price', 'price_currency',
+                                            'product'}), None),
+    (('partner', 'Partner'), frozenset({'id', 'pk', 'name', 'code', 'display_name', 'image'}), None),
+    # Approved reviews only (any other review refuses every lookup); never the reviewing user or their email.
+    # reviewer_name is the public attribution Oscar's own product page prints.
+    (('reviews', 'ProductReview'), frozenset({
+        'id', 'pk', 'title', 'body', 'score', 'date_created', 'reviewer_name', 'num_up_votes', 'num_down_votes',
+        'delta_votes', 'product', 'get_absolute_url'}), 'approved'),
+    (('address', 'Country'), frozenset({'pk', 'iso_3166_1_a2', 'iso_3166_1_a3', 'iso_3166_1_numeric', 'code', 'name',
+                                        'printable_name', 'is_shipping_country', 'display_order'}), None),
+    # Store-defined promotions: titles and dates. A voucher's code, offers and applications are never reachable.
+    (('offer', 'ConditionalOffer'), frozenset({'id', 'pk', 'name', 'slug', 'description', 'get_absolute_url',
+                                               'offer_type', 'start_datetime', 'end_datetime'}), None),
+    (('voucher', 'Voucher'), frozenset({'id', 'pk', 'name', 'start_datetime', 'end_datetime'}), None),
+    (('offer', 'Range'), frozenset({'id', 'pk', 'name', 'slug', 'description', 'get_absolute_url', 'is_public'}), None),
+    (('flatpages', 'FlatPage'), frozenset({'id', 'pk', 'url', 'title', 'content'}), None),
+    # The store's own public settings (the store's contact details, not a customer's).
+    (('settings', 'Setting'), frozenset({'pk', 'store_name', 'tagline', 'logo', 'logo_size', 'store_from_email',
+                                         'store_phone_number'}), None),
+)
+
+# Printable values: what `{{ }}`, a text-producing filter or a printing tag (firstof, cycle, trans, blocktrans) may turn
+# into text. Anything else renders '' (its __str__ could print another customer's data: an address, an order, a basket
+# owner's username). Containers (list, tuple, dict, set) print only if every member does. Display models below have a
+# __str__ that prints catalogue/store display data only (name, title, option, printable_name, store_name, url+title).
+_PRIMITIVE_TYPES = (str, int, float, Decimal, datetime.date, datetime.time, datetime.timedelta, uuid.UUID, range,
+                    Promise, type(None))
+PRINTABLE_MODELS = (('catalogue', 'Product'), ('catalogue', 'Category'), ('catalogue', 'ProductClass'),
+                    ('catalogue', 'AttributeOption'), ('partner', 'Partner'), ('address', 'Country'),
+                    ('offer', 'ConditionalOffer'), ('voucher', 'Voucher'), ('flatpages', 'FlatPage'),
+                    ('settings', 'Setting'))
+
+# Filters that pass values through or only count/test them, never calling str() on them: they may take any value (the
+# result is checked where it is printed). Every other filter (join, stringformat, add, slugify, safe, …, and every
+# library filter) may only take printable values and arguments.
+STRUCTURAL_FILTERS = frozenset({defaultfilters.first, defaultfilters.last, defaultfilters.slice_filter,
+                                defaultfilters.random, defaultfilters.length, defaultfilters.default,
+                                defaultfilters.default_if_none, defaultfilters.yesno, defaultfilters.pluralize})
 
 # What a store template sees of `payment_methods`: a projection, never PaymentMethod objects (their encrypted
 # secret_key / signing_secret_key decrypt on access). Plus payment_gateway as {'slug': …} for the gateway partials.
@@ -184,22 +268,176 @@ def _untrusted_types():
     return types
 
 
+def _loaded(value):
+    """`value`, or None if it is a LazyObject not evaluated yet (checking it must not run its query)."""
+    if isinstance(value, LazyObject) and value._wrapped is empty:
+        return None
+    return value
+
+
+def _root_pk(context, name):
+    roots = getattr(context, TRUSTED_ROOTS_ATTR, None) or {}
+    value = _loaded(roots.get(name))
+    return value.pk if isinstance(value, models.Model) else None
+
+
+def _trusted_basket_pks(context):
+    pks = {_root_pk(context, 'basket')}
+    request = getattr(context, 'request', None)
+    basket = _loaded(getattr(request, 'basket', None)) if request is not None else None
+    if isinstance(basket, models.Model):
+        pks.add(basket.pk)
+    pks.discard(None)
+    return pks
+
+
+def _user_owned(column):
+    def check(context, value):
+        pk = _shopper_pk(context)
+        return pk is not None and getattr(value, column, None) == pk
+    return check
+
+
+def _shopper_basket(context, value):
+    return (value.pk is not None and value.pk in _trusted_basket_pks(context)) or _user_owned('owner_id')(context, value)
+
+
+def _shopper_basket_line(context, value):
+    return value.basket_id is not None and value.basket_id in _trusted_basket_pks(context)
+
+
+def _shopper_order(context, value):
+    return (value.pk is not None and value.pk == _root_pk(context, 'order')) or _user_owned('user_id')(context, value)
+
+
+def _shopper_order_line(context, value):
+    return value.order_id is not None and value.order_id == _root_pk(context, 'order')
+
+
 def _owned_types():
-    """(model, owner column) for shopper-owned rows. Resolved once per process."""
+    """(model, owner check) for shopper-owned rows. Resolved once per process."""
     types = _type_cache.get('owned')
     if types is None:
         from oscar.core.loading import get_model
-        types = _type_cache['owned'] = ((get_model('address', 'UserAddress'), 'user_id'),
-                                        (get_model('wishlists', 'WishList'), 'owner_id'))
+        types = _type_cache['owned'] = (
+            (get_model('address', 'UserAddress'), _user_owned('user_id')),
+            (get_model('wishlists', 'WishList'), _user_owned('owner_id')),
+            (get_model('basket', 'Basket'), _shopper_basket),
+            (get_model('basket', 'Line'), _shopper_basket_line),
+            (get_model('order', 'Order'), _shopper_order),
+            (get_model('order', 'Line'), _shopper_order_line),
+        )
     return types
 
 
 def _owned_row(value):
-    """The owner column of a shopper-owned row, or None if `value` is not one."""
-    for model, column in _owned_types():
+    """The owner check of a shopper-owned row, or None if `value` is not one."""
+    for model, check in _owned_types():
         if isinstance(value, model):
-            return column
+            return check
     return None
+
+
+def _owner_trust(context, value):
+    """None if `value` is not a shopper-owned row, else whether it belongs to this render's shopper."""
+    check = _owned_row(value)
+    return None if check is None else bool(check(context, value))
+
+
+def _review_approved(value):
+    return value.status == type(value).APPROVED
+
+
+_PREDICATES = {'approved': _review_approved}
+
+
+def _traversal_entry(cls):
+    """(names, predicate) for an untrusted instance of model class `cls`, or None (not listed: every lookup refused)."""
+    cache = _type_cache.get('traversal')
+    if cache is None:
+        from oscar.core.loading import get_model
+        table = tuple((get_model(*key), names, _PREDICATES.get(predicate)) for key, names, predicate in MODEL_TRAVERSAL)
+        cache = _type_cache['traversal'] = {'table': table}
+    if cls not in cache:
+        cache[cls] = next(((names, predicate) for model, names, predicate in cache['table']
+                           if issubclass(cls, model)), None)
+    return cache[cls]
+
+
+def _traversal_allowed(value, part):
+    """May `part` be looked up on `value`, which is not trusted?"""
+    if isinstance(value, _address_types()):
+        return False
+    if not isinstance(value, models.Model) or isinstance(value, _user_types()):
+        return True  # plain objects follow the other rules; users follow USER_*_LOOKUPS
+    if _owned_row(value) is not None:
+        return False
+    entry = _traversal_entry(type(value))
+    if entry is None:
+        return False
+    names, predicate = entry
+    return part in names and (predicate is None or predicate(value))
+
+
+def _printable_types():
+    types = _type_cache.get('printable')
+    if types is None:
+        from django.contrib.messages.storage.base import Message
+        from django.db.models.fields.files import FieldFile
+        from django.forms import BaseForm
+        from django.forms.boundfield import BoundField
+        from django.forms.formsets import BaseFormSet
+        from django.forms.utils import ErrorDict, ErrorList
+        from oscar.core.loading import get_model
+        from phonenumber_field.phonenumber import PhoneNumber
+        types = _type_cache['printable'] = (
+            tuple(get_model(*key) for key in PRINTABLE_MODELS),
+            # Platform UI objects: they render escaped widgets, labels, errors, messages and file names. PhoneNumber
+            # prints the number: reaching one needs a personal-field lookup, allowed only on a trusted path.
+            (BaseForm, BaseFormSet, BoundField, ErrorList, ErrorDict, Message, FieldFile, PhoneNumber),
+        )
+    return types
+
+
+def _printable_leaf(context, value):
+    if isinstance(value, _PRIMITIVE_TYPES):
+        return True
+    display, platform = _printable_types()
+    if isinstance(value, display) or isinstance(value, platform):
+        return True
+    user_types = _user_types()
+    if isinstance(value, user_types):
+        return isinstance(value, user_types[1]) or _is_request_user(context, value)
+    owned = _owner_trust(context, value)
+    if owned is not None:
+        return owned
+    return isinstance(value, models.Model) and _carried_trust(context, value)
+
+
+def _printable(context, value):
+    """May `value` be turned into text? A primitive, a display model, a platform UI object, the shopper, a shopper-owned
+    row that belongs to the shopper, a model reached on the shopper's trusted path in this render; or a list, tuple,
+    dict or set of those (bounded walk, as _contains; over the limits fails closed)."""
+    budget = [_HOLDS_SHARED_BUDGET]
+
+    def walk(item, depth):
+        if _printable_leaf(context, item):
+            return True
+        if isinstance(item, dict):
+            children = [part for pair in item.items() for part in pair]
+        elif isinstance(item, (list, tuple, set, frozenset, MappingView)):
+            children = list(item)
+        else:
+            return False
+        if depth >= _HOLDS_SHARED_DEPTH:
+            return not children
+        for child in children:
+            budget[0] -= 1
+            if budget[0] < 0 or not walk(child, depth + 1):
+                return False
+        return True
+
+    return walk(value, 0)
 
 
 def _shopper_pk(context):
@@ -208,11 +446,6 @@ def _shopper_pk(context):
     if request_user is None or not isinstance(request_user, _user_types()[0]):
         return None
     return request_user.pk
-
-
-def _owned_by_shopper(context, value, column):
-    pk = _shopper_pk(context)
-    return pk is not None and getattr(value, column, None) == pk
 
 
 def _carried_trust(context, value):
@@ -366,6 +599,9 @@ def _log_refusal(context, variable, part):
 class SafeVariable(Variable):
     """Variable whose lookups refuse denied names and any step into or out of a shared-schema object.
 
+    Untrusted model instances follow MODEL_TRAVERSAL only (unlisted models and names, including reverse relations,
+    are refused); shopper-owned rows are trusted per item (_owner_trust).
+
     _resolve_lookup is Django 5.2's Variable._resolve_lookup (django/template/base.py) with three checks added inside
     the one loop: a denied part is refused before it is looked up; after each step (and after each call) the current
     value is refused if it is shared-schema data or a list, tuple, set or dict directly holding some; and every step
@@ -385,7 +621,7 @@ class SafeVariable(Variable):
                     return self._refuse(context, bit)
                 if index and _reflected_lookup(current, bit):
                     return self._refuse(context, bit)
-                if index and not trusted and (isinstance(current, _address_types()) or _owned_row(current)):
+                if index and not trusted and not _traversal_allowed(current, bit):
                     return self._refuse(context, bit)
                 if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted):
                     return self._refuse(context, bit)
@@ -440,10 +676,10 @@ class SafeVariable(Variable):
                                or _carried_trust(context, current))
                 else:
                     trusted = _still_trusted(trusted, bit, current)
-                column = _owned_row(current)
-                if column is not None:  # the owner column decides, whatever the path said
-                    trusted = _owned_by_shopper(context, current, column)
-            if trusted and isinstance(current, _address_types()):
+                owned = _owner_trust(context, current)
+                if owned is not None:  # the row itself decides, whatever the path said
+                    trusted = owned
+            if trusted and isinstance(current, models.Model):
                 _remember_trusted(context, current)
         except Exception as e:
             template_name = getattr(context, 'template_name', None) or 'unknown'
@@ -494,6 +730,9 @@ class SafeFilterExpression(FilterExpression):
         if _holds_other_user(context, obj):
             return _log_refusal(context, self.token, 'user')
         for func, args in self.filters:
+            structural = func in STRUCTURAL_FILTERS
+            if not structural and not _printable(context, obj):
+                return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
             arg_vals = []
             for lookup, arg in args:
                 if not lookup:
@@ -502,6 +741,8 @@ class SafeFilterExpression(FilterExpression):
                     value = arg.resolve(context)
                     if _holds_other_user(context, value):
                         return _log_refusal(context, self.token, 'user')
+                    if not structural and not _printable(context, value):
+                        return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
                     arg_vals.append(value)
             if getattr(func, 'expects_localtime', False):
                 obj = template_localtime(obj, context.use_tz)
@@ -518,9 +759,39 @@ class SafeFilterExpression(FilterExpression):
         return obj
 
 
+class SafePrintedFilterExpression(SafeFilterExpression):
+    """A SafeFilterExpression whose value a tag turns into text (firstof, cycle, trans, blocktrans): a value that is
+    not printable (_printable) renders ''."""
+
+    __slots__ = ()
+
+    def resolve(self, context, ignore_failures=False):
+        obj = super().resolve(context, ignore_failures)
+        if not _printable(context, obj):
+            return _log_refusal(context, self.token, 'print')
+        return obj
+
+
+class SafeBlockTranslateNode(BlockTranslateNode):
+    """{% blocktrans %} in a store template: a body variable read straight from the context ({{ x }} inside the tag,
+    bound earlier by {% with %} or {% for %}) renders '' unless printable. `with`/`count` values are
+    SafePrintedFilterExpressions."""
+
+    def render(self, context, nested=False):
+        names = {token.contents for token in list(self.singular) + list(self.plural or ())
+                 if token.token_type == TokenType.VAR}
+        hidden = {name: '' for name in names
+                  if name not in self.extra_context and name != self.countervar
+                  and not _printable(context, context.get(name))}
+        for name in hidden:
+            _log_refusal(context, name, 'print')
+        with context.push(hidden):
+            return super().render(context, nested)
+
+
 class SafeVariableNode(VariableNode):
-    """{{ … }} output in a store template: printing another user (str() is the username), or a container holding
-    one, renders ''. Tags and filters still receive the real objects."""
+    """{{ … }} output in a store template: printing another user (str() is the username), a container holding one, or
+    any value that is not printable (_printable) renders ''. Tags and filters still receive the real objects."""
 
     def render(self, context):
         try:
@@ -529,7 +800,34 @@ class SafeVariableNode(VariableNode):
             return ''
         if _holds_other_user(context, output):
             return _log_refusal(context, self.filter_expression.token, 'user')
+        if not _printable(context, output):
+            return _log_refusal(context, self.filter_expression.token, 'print')
         return render_value_in_context(output, context)
+
+
+_PRINTING_TAG_NODES = (FirstOfNode, CycleNode, TranslateNode, BlockTranslateNode)
+
+
+def _mark_printing_tags(nodes):
+    """Tags that turn their arguments into text get SafePrintedFilterExpressions (and blocktrans its safe node).
+    `nodes` comes from the same walk as the variables (_iter_expressions), so tags nested in any library's block
+    tag are found too."""
+    printed = []
+    for node in nodes:
+        if isinstance(node, FirstOfNode):
+            printed.extend(node.vars)
+        elif isinstance(node, CycleNode):
+            printed.extend(node.cyclevars)
+        elif isinstance(node, TranslateNode):
+            printed.append(node.filter_expression)
+        elif isinstance(node, BlockTranslateNode):
+            printed.extend(node.extra_context.values())
+            if node.counter is not None:
+                printed.append(node.counter)
+            node.__class__ = SafeBlockTranslateNode
+    for expression in printed:
+        if isinstance(expression, SafeFilterExpression):
+            expression.__class__ = SafePrintedFilterExpression
 
 
 _WALK_MODULES = ('django.template', 'oscar', 'apps.', 'primzel')
@@ -559,7 +857,7 @@ def _iter_expressions(nodelist):
         if depth > 12 or id(obj) in seen or isinstance(obj, _NO_WALK):
             return
         seen.add(id(obj))
-        if isinstance(obj, VariableNode):
+        if isinstance(obj, (VariableNode,) + _PRINTING_TAG_NODES):
             yield obj
         if isinstance(obj, Variable):
             yield obj
@@ -633,6 +931,7 @@ class StoreTierTemplate(Template):
             raise
         for block in nodelist.get_nodes_by_type(BlockNode):
             block.store_tier = True  # {% scriptblock %} (integrations_tags) never renders a store-tier block
+        printing = []
         for obj in _iter_expressions(nodelist):
             if isinstance(obj, Variable):
                 obj.__class__ = SafeVariable
@@ -640,6 +939,9 @@ class StoreTierTemplate(Template):
                 obj.__class__ = SafeFilterExpression
             elif type(obj) is VariableNode:
                 obj.__class__ = SafeVariableNode
+            elif isinstance(obj, _PRINTING_TAG_NODES):
+                printing.append(obj)
+        _mark_printing_tags(printing)
         return nodelist
 
     def _render(self, context):

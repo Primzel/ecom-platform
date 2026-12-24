@@ -582,17 +582,21 @@ class QuerysetAndPaymentLeakTests(ClearLogOnceMixin, TenantTestCase):
             store_render('{{ product }}', {'payment_methods': self.methods(), 'product': 'ACME-TEST'})
 
     def test_queryset_lookups_are_allow_listed(self):
-        products = self.PaymentMethod.objects.filter(pk=self.method.pk)
+        # A catalogue queryset: PaymentMethod rows are not on the model traversal allow-list at all.
+        from apps.dashboard.configurable_menu.tests.utils import Product, make_product
+        products = Product.objects.filter(pk=make_product('ACME-TEST Pay').pk)
         allowed = ('{{ products.count }}|{{ products.first.title }}|{{ products.last.title }}|{{ products.exists }}|'
                    '{{ products.all|length }}|{{ products.0.title }}|{% for p in products.all %}{{ p.title }}'
                    '{% endfor %}')
         self.assertEqual(store_render(allowed, {'products': products}),
                          '1|ACME-TEST Pay|ACME-TEST Pay|True|1|ACME-TEST Pay|ACME-TEST Pay')
+        self.assertEqual(store_render('{{ products.0.title }}',
+                                      {'products': self.PaymentMethod.objects.filter(pk=self.method.pk)}), '')
         for name in ('values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'get', 'filter',
                      'update', 'delete', 'model', 'db', 'none', 'select_for_update', 'explain', 'using'):
             with self.subTest(name=name):
                 self.assertEqual(store_render('{{ products.%s }}' % name, {'products': products}), '')
-        self.assertTrue(self.PaymentMethod.objects.filter(pk=self.method.pk).exists())
+        self.assertTrue(products.exists())
 
     def test_values_querysets_are_refused_however_they_arrive(self):
         rows = self.PaymentMethod.objects.values('title', 'secret_key')
@@ -693,10 +697,11 @@ class UserLookupTests(UserRows):
                          'acme-test-me@example.test|acme-test-me@example.test|acme-test-me|Ada ACME-TEST|ACME-TEST|'
                          'Ada|True|acme-test-me')
 
-    def test_other_users_first_name_only(self):
+    def test_review_users_are_unreachable(self):
+        # Fix round 13b-1: `user` is not on the ProductReview traversal allow-list (it was first name only before).
         rendered = self.render('{% for r in product.reviews.all %}{{ r.user.first_name }}|{{ r.user.email }}|'
                                '{{ r.user.get_short_name }}|{{ r.user.is_authenticated }}{% endfor %}')
-        self.assertEqual(rendered, 'Bo||Bo|True')
+        self.assertEqual(rendered, '|||')
 
     def test_anonymous_user(self):
         from django.contrib.auth.models import AnonymousUser
