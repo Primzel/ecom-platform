@@ -55,6 +55,13 @@ HOSTILE_CASES = {
     'markup-iframe.html': ('forbidden-markup', 3),
     'markup-template.html': ('forbidden-markup', 3),
     'markup-title-tag-inside.html': ('forbidden-markup', 3),
+    'unsafe-search-form-safe.html': ('unsafe-output', 3),
+    'unsafe-literal-safe.html': ('unsafe-output', 3),
+    'unsafe-safe-after-filter.html': ('unsafe-output', 3),
+    'unsafe-autoescape-off.html': ('unsafe-output', 3),
+    'unsafe-safeseq.html': ('unsafe-output', 3),
+    'unsafe-title-safe.html': ('unsafe-output', 3),
+    'unsafe-attr-safe.html': ('unsafe-output', 3),
     'markup-title-in-if.html': ('forbidden-markup', 3),
     'markup-title-close-in-if.html': ('forbidden-markup', 3),
     'markup-title-unclosed.html': ('forbidden-markup', 3),
@@ -330,3 +337,10 @@ class StoreValidateTests(SimpleTestCase):
             files[f'templates/acme-test-big-{number}.html'] = b'a' * (500 * 1024)
         errors = validate_store_package(manifest, files)
         self.assertEqual([e.rule for e in errors], ['package-too-large'])
+
+    def test_safe_is_allowed_only_for_rich_text_fields(self):
+        self.assert_passes([
+            '{{ product.description|safe }}', '{{ flatpage.content|safe }}', '{{ category.description|safe }}',
+            '{{ page.body_html|safe }}<div>{{ item.html|safe }}</div>', '{% autoescape on %}{{ x }}{% endautoescape %}',
+            '<title>{{ product.title }}</title><a title="{{ product.title }}">x</a>',
+        ])

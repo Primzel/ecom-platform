@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 from django.conf import settings
 from django.template import Engine, TemplateSyntaxError
 from django.template.backends.django import get_installed_libraries
-from django.template.base import DebugLexer, Node, NodeList, Template, TokenType
+from django.template.base import DebugLexer, Node, NodeList, Template, TokenType, VariableNode
 from django.template.loader_tags import ExtendsNode as LoaderExtendsNode, IncludeNode
 from django.utils.functional import Promise
 
@@ -45,8 +45,12 @@ DYNAMIC_LITERAL_FILTERS = frozenset({'add', 'cut', 'slice', 'make_list', 'join',
 MARKER_BAD = '\x00'      # output of unknown origin
 MARKER_URL = '\x01'      # output known to be a URL: {% url %}, {% static %}, a *_url / get_absolute_url variable
 MARKER_STRUCT = '\x02'   # a tag that outputs nothing itself: if, for, with, block...
-MARKER_RE = re.compile(r'[\x00-\x02]')
-MARKER_TAG_RE = re.compile(r'</?[a-zA-Z0-9]*[\x00-\x02]')
+MARKER_SAFE = '\x03'     # output of |safe (unescaped rich text)
+MARKER_RE = re.compile(r'[\x00-\x03]')
+MARKER_TAG_RE = re.compile(r'</?[a-zA-Z0-9]*[\x00-\x03]')
+SAFE_LAST_RE = re.compile(r'\|\s*safe\s*$')
+# Store-edited rich-text fields whose value may be output with |safe, and only as the sole filter on a {{ }}.
+RICH_TEXT_FIELDS = frozenset({'description', 'content', 'body_html', 'html'})
 STRUCTURAL_TAGS = frozenset({'if', 'elif', 'else', 'endif', 'for', 'endfor', 'empty', 'with', 'endwith', 'block',
                              'endblock', 'load', 'extends', 'spaceless', 'endspaceless', 'autoescape',
                              'endautoescape', 'ifchanged', 'endifchanged', 'endblocktrans', 'endblocktranslate',
@@ -54,7 +58,7 @@ STRUCTURAL_TAGS = frozenset({'if', 'elif', 'else', 'endif', 'for', 'endfor', 'em
 URL_TAGS = frozenset({'url', 'static', 'theme_static'})
 URL_VAR_RE = re.compile(r"""^\s*([A-Za-z_][\w.]*)\s*(?:\|\s*(?:urlencode|iriencode)\s*(?::\s*(?:"[^"]*"|'[^']*'))?\s*)*$""")
 URL_ATTRS = frozenset({'href', 'src', 'action', 'formaction', 'poster', 'data', 'xlink:href', 'srcset', 'ping'})
-URL_LEAD_RE = re.compile(r'^[\x02-\x20\x7f]*')
+URL_LEAD_RE = re.compile(r'^[\x02\x04-\x20\x7f]*')
 URL_PREFIX_RE = re.compile(r'^(?:/|#|\?|https?://|mailto:|tel:)', re.I)
 BOOLEAN_ATTRS = 'selected|checked|disabled|required|hidden|readonly|multiple|open'
 BOOLEAN_BRANCH_RE = re.compile(r"""(?:\s*(?:%s)(?![\w-])(?:=(?:"[^"<>]*"|'[^'<>]*'))?)*\s*""" % BOOLEAN_ATTRS, re.I)
@@ -109,6 +113,9 @@ def _check_tokens(path, tokens, errors):
         if token.token_type != TokenType.BLOCK:
             continue
         bits = token.contents.split()
+        if bits and bits[0] == 'autoescape' and bits[1:2] != ['on']:
+            errors.append(LintError(path, token.lineno, 'unsafe-output',
+                                    '{% autoescape %} may only be switched on in store themes.'))
         if bits and bits[0] == 'filter':
             errors.append(LintError(path, token.lineno, 'dynamic-markup',
                                     '{% filter %} blocks rewrite rendered markup and are not allowed.'))
@@ -214,6 +221,20 @@ def _check_literals(path, line, node, values, errors):
                                 'String literals may not contain < > or script schemes (javascript:, vbscript:, srcdoc=).'))
 
 
+def _check_unsafe_output(path, line, node, expression, errors):
+    """|safeseq never; |safe only alone on a {{ }} whose last lookup is a store-edited rich-text field."""
+    names = [getattr(func, '__name__', '') for func, _args in expression.filters]
+    if 'safeseq' in names:
+        errors.append(LintError(path, line, 'unsafe-output', 'The |safeseq filter is not allowed.'))
+    if 'safe' not in names:
+        return
+    lookups = getattr(expression.var, 'lookups', None) or ()
+    if not (isinstance(node, VariableNode) and expression is node.filter_expression and names == ['safe']
+            and lookups[-1:] and lookups[-1] in RICH_TEXT_FIELDS):
+        errors.append(LintError(path, line, 'unsafe-output',
+                                '|safe is only allowed alone on a description, content, body_html or html field.'))
+
+
 def _check_dynamic(path, line, node, expression, errors):
     """Filters that edit a literal into new text, and {% with %}/{% include with %} assignments carrying markup."""
     if _literal_of(expression) is not None:
@@ -250,6 +271,7 @@ def _check_nodes(path, template, own, errors):
         for expression in filters:
             _check_filter(path, line, expression, errors)
             _check_dynamic(path, line, node, expression, errors)
+            _check_unsafe_output(path, line, node, expression, errors)
             if id(expression) not in skip:
                 value = _literal_of(expression)
                 literals += [value] if value is not None else []
@@ -296,6 +318,8 @@ def _boolean_conditionals(tokens):
 def _marker(token, bits):
     """Pass-3 stand-in for a tag or variable that produces output."""
     if token.token_type == TokenType.VAR:
+        if SAFE_LAST_RE.search(token.contents):
+            return MARKER_SAFE
         match = URL_VAR_RE.match(token.contents)
         last = match.group(1).rsplit('.', 1)[-1] if match else ''
         return MARKER_URL if last == 'get_absolute_url' or last.endswith('url') else MARKER_BAD
@@ -423,6 +447,8 @@ class _MarkupScan(HTMLParser):
             values[name] = value
             if MARKER_RE.search(name):
                 self._add('dynamic-markup', 'An attribute name may not be built by template output.', line)
+            if MARKER_SAFE in value:
+                self._add('unsafe-output', '|safe output may not be used inside an attribute value.', line)
             if name in URL_ATTRS and (MARKER_BAD in value or MARKER_URL in value):
                 rest = URL_LEAD_RE.sub('', value)
                 if rest[:1] != MARKER_URL and (rest[:1] == MARKER_BAD or not URL_PREFIX_RE.match(rest)):
@@ -465,6 +491,8 @@ def _check_titles(path, tokens, errors):
             elif head in (['endif'], ['endfor']):
                 depth = max(depth - 1, 0)
             continue
+        if token.token_type == TokenType.VAR and in_title and SAFE_LAST_RE.search(token.contents):
+            errors.append(LintError(path, token.lineno, 'unsafe-output', '|safe output may not be used in <title>.'))
         if token.token_type != TokenType.TEXT:
             continue
         text, lowered, pos = token.contents, token.contents.lower(), 0
