@@ -69,6 +69,9 @@ THEME_STORE_CONTEXT_ROOTS = frozenset({
     # Catalogue, basket and checkout views
     'product', 'products', 'category', 'page_obj', 'paginator', 'summary', 'num_results', 'basket', 'order',
     'flatpage',
+    # Checkout shipping address: the shopper's saved UserAddress rows. Each row is trusted only if its user_id is the
+    # real shopper's pk (apps.themes.safe_template, checked per item); any other row renders empty.
+    'addresses',
     # Context processors: store settings (setting, payment_methods, footer), Oscar metadata, search, checkout, preview
     'setting', 'payment_methods', 'footer', 'shop_name', 'shop_tagline', 'homepage_url', 'language_neutral_url_path',
     'search_form', 'anon_checkout_allowed', 'theme_preview',

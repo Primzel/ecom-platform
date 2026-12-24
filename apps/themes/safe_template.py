@@ -72,7 +72,9 @@ TRUSTED_ROOTS_ATTR = 'primzel_store_trusted_roots'
 # Personal-data field names. Allowed only when the lookup's root is the shopper's own object (PERSONAL_DATA_ROOTS,
 # by identity with what the outermost store render received; `request` only if it is the real request), on a Django
 # form (field access) or, for `name`, on catalogue/checkout display objects (_name_types). Refused anywhere else,
-# including names a template binds itself ({% for r in … %}, {% with o=order %}).
+# including names a template binds itself ({% for r in … %}, {% with o=order %}), with two exceptions decided by the
+# object, never the name: a shopper-owned row (UserAddress, WishList) whose owner column is the shopper, and an address
+# this render already reached on a trusted path (TRUSTED_OBJECTS_ATTR).
 PERSONAL_DATA_FIELDS = frozenset({'email', 'guest_email', 'phone_number', 'phone', 'mobile', 'name',
                                   'line1', 'line2', 'line3', 'line4', 'postcode', 'state'})
 PERSONAL_DATA_ROOTS = frozenset({'user', 'request', 'order', 'basket'})
@@ -82,6 +84,16 @@ PERSONAL_DATA_ROOTS = frozenset({'user', 'request', 'order', 'basket'})
 # reaching a catalogue model or a review. An Oscar address may be read only while trusted.
 OWNED_ATTRIBUTES = frozenset({'user', 'basket', 'owner', 'shipping_address', 'billing_address'})
 _type_cache = {}
+
+# Shopper-owned rows: a UserAddress (user_id) or a WishList (owner_id) is trusted exactly when its owner column is the
+# real shopper's pk (REQUEST_USER_ATTR), checked on the item itself at every step that reaches one, however it was
+# reached (`{% for address in addresses %}`, an index, a crafted list). One that fails the check is refused like an
+# untrusted address: every lookup on it renders ''. No shopper (no real request, anonymous) owns nothing.
+# Addresses the guard itself reached on a trusted path (order.shipping_address) are remembered by identity for the
+# rest of the outermost store render, so `{% with address=order.shipping_address %}` keeps its trust. Never by name:
+# a rebound name holding another object is not in the registry. Bounded; when full, nothing more is trusted.
+TRUSTED_OBJECTS_ATTR = 'primzel_store_trusted_objects'
+TRUSTED_OBJECTS_MAX = 1000
 
 # What a store template sees of `payment_methods`: a projection, never PaymentMethod objects (their encrypted
 # secret_key / signing_secret_key decrypt on access). Plus payment_gateway as {'slug': …} for the gateway partials.
@@ -151,6 +163,9 @@ def _name_types():
             get_model('catalogue', 'ProductAttribute'), get_model('partner', 'Partner'),
             get_model('offer', 'Range'), BoundField,
             get_class('shipping.methods', 'Base'), get_class('checkout.surcharges', 'BaseSurcharge'),
+            # Store-defined offer and voucher titles, and country names: never customer data. (A WishList's name is
+            # the customer's own text: it renders only from the shopper's own list, see _owned_types.)
+            get_model('offer', 'ConditionalOffer'), get_model('voucher', 'Voucher'), get_model('address', 'Country'),
         )
     return types
 
@@ -167,6 +182,48 @@ def _untrusted_types():
             get_model('offer', 'Range'), get_model('reviews', 'ProductReview'),
         )
     return types
+
+
+def _owned_types():
+    """(model, owner column) for shopper-owned rows. Resolved once per process."""
+    types = _type_cache.get('owned')
+    if types is None:
+        from oscar.core.loading import get_model
+        types = _type_cache['owned'] = ((get_model('address', 'UserAddress'), 'user_id'),
+                                        (get_model('wishlists', 'WishList'), 'owner_id'))
+    return types
+
+
+def _owned_row(value):
+    """The owner column of a shopper-owned row, or None if `value` is not one."""
+    for model, column in _owned_types():
+        if isinstance(value, model):
+            return column
+    return None
+
+
+def _shopper_pk(context):
+    """pk of the real request's authenticated user, or None. Forces the lazy user only when called."""
+    request_user = getattr(context, REQUEST_USER_ATTR, None)
+    if request_user is None or not isinstance(request_user, _user_types()[0]):
+        return None
+    return request_user.pk
+
+
+def _owned_by_shopper(context, value, column):
+    pk = _shopper_pk(context)
+    return pk is not None and getattr(value, column, None) == pk
+
+
+def _carried_trust(context, value):
+    registry = getattr(context, TRUSTED_OBJECTS_ATTR, None)
+    return bool(registry) and registry.get(id(value)) is value
+
+
+def _remember_trusted(context, value):
+    registry = getattr(context, TRUSTED_OBJECTS_ATTR, None)
+    if registry is not None and id(value) not in registry and len(registry) < TRUSTED_OBJECTS_MAX:
+        registry[id(value)] = value  # holds a reference, so the id can't be reused during the render
 
 
 def _address_types():
@@ -328,7 +385,7 @@ class SafeVariable(Variable):
                     return self._refuse(context, bit)
                 if index and _reflected_lookup(current, bit):
                     return self._refuse(context, bit)
-                if index and not trusted and isinstance(current, _address_types()):
+                if index and not trusted and (isinstance(current, _address_types()) or _owned_row(current)):
                     return self._refuse(context, bit)
                 if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted):
                     return self._refuse(context, bit)
@@ -379,9 +436,15 @@ class SafeVariable(Variable):
                     if _blocked(current, is_root=False):
                         return self._refuse(context, bit)
                 if index == 0:
-                    trusted = bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current)
+                    trusted = ((bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current))
+                               or _carried_trust(context, current))
                 else:
                     trusted = _still_trusted(trusted, bit, current)
+                column = _owned_row(current)
+                if column is not None:  # the owner column decides, whatever the path said
+                    trusted = _owned_by_shopper(context, current, column)
+            if trusted and isinstance(current, _address_types()):
+                _remember_trusted(context, current)
         except Exception as e:
             template_name = getattr(context, 'template_name', None) or 'unknown'
             django_logger.debug("Exception while resolving variable '%s' in template '%s'.", bit, template_name,
@@ -602,6 +665,7 @@ class StoreTierTemplate(Template):
             setattr(context, REQUEST_USER_ATTR, getattr(getattr(context, 'request', None), 'user', None))
             setattr(context, TRUSTED_ROOTS_ATTR, {name: flat[name] for name in PERSONAL_DATA_ROOTS - {'request'}
                                                   if name in flat and name not in hidden})
+            setattr(context, TRUSTED_OBJECTS_ATTR, {})
         try:
             with context.push(hidden):
                 return super()._render(context)
@@ -610,3 +674,4 @@ class StoreTierTemplate(Template):
             if outermost:
                 setattr(context, REQUEST_USER_ATTR, None)
                 setattr(context, TRUSTED_ROOTS_ATTR, None)
+                setattr(context, TRUSTED_OBJECTS_ATTR, None)
