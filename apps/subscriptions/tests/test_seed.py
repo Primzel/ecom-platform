@@ -21,7 +21,9 @@ class SeedTests(TestCase):
         free = Tier.objects.get(slug='free')
         self.assertTrue(free.is_fallback)
         self.assertFalse(legacy.is_public)
-        for row in TierEntitlement.objects.filter(tier=legacy).select_related('entitlement'):
+        # Custom themes are opt-in per tier (migration 0008), so existing stores stay off.
+        for row in (TierEntitlement.objects.filter(tier=legacy).exclude(entitlement__key__startswith='themes.custom_')
+                    .select_related('entitlement')):
             self.assertIn(row.value(), (True, None), row.entitlement.key)
         free_values = {r.entitlement.key: r.value() for r in free.values.select_related('entitlement')}
         self.assertEqual(free_values['catalogue.max_products'], 25)

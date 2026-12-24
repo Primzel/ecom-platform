@@ -10,6 +10,8 @@ DASHBOARD_PREFIX_FEATURES = {
     'integrations/activity/': None,
     'integrations/scripts/': 'integrations.custom_scripts',
     'integrations/': 'integrations.catalog',
+    # The chooser at theme/ stays ungated; only the store's own custom themes need the entitlement.
+    'theme/my/': 'themes.custom_themes',
     'banners/': 'dashboard.banners',
     'menus/': 'dashboard.navigation_menus',
     'partner-configurable-menu/': 'dashboard.navigation_menus',
