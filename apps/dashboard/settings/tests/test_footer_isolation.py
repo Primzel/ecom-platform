@@ -3,16 +3,18 @@
 Both stores' footer rows and footer menus are saved at the same frozen instant, so their versions (and so the
 version part of every cache key) are identical. The schema name is then the only thing keeping the two stores'
 cache entries apart, which is exactly what these tests pin down. All data is obviously fake (ACME-TEST, example.test).
+
+Both stores are pinned to the installed, signed eggs theme and render through the real template engine, so the
+footer comes from ThemeTemplateLoader exactly as on a storefront page. Each render also checks that the eggs footer
+(not Oscar's default) was rendered, so a theme that stops resolving fails loudly instead of passing on an empty footer.
 """
 import datetime
-from pathlib import Path
 from unittest import mock
 
-from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
 from django.db import connection
-from django.template import Context, Engine, engines
+from django.template import Context, engines
 from django.test import RequestFactory
 from django_tenants.utils import get_tenant_domain_model, get_tenant_model, schema_context, tenant_context
 
@@ -24,8 +26,12 @@ from apps.dashboard.settings.models import FooterSettings
 from apps.dashboard.settings.tests.utils import TenantTestCase
 from apps.subscriptions.resolver import invalidate_tenant
 from apps.subscriptions.testing import put_on_unlimited_tier
+from apps.themes import services as theme_services
+from apps.themes.models import TenantThemePin
+from apps.themes.resolver import active_theme, newest_approved
+from apps.themes.testing import install_platform_themes, platform_superuser
 
-THEMES = Path(settings.BASE_DIR) / 'templates'
+EGGS_FOOTER_MARKER = '<footer class="bg-dark pt-5">'  # the eggs footer; Oscar's default is <footer class="container">
 OTHER_SCHEMA = 'acme_test_footer_b'
 FROZEN = datetime.datetime(2026, 1, 1, 12, 0, tzinfo=datetime.timezone.utc)
 TAG_A, TAG_B = 'ACME-TEST-001', 'ACME-TEST-002'
@@ -87,13 +93,21 @@ class FooterIsolationTests(TenantTestCase):
             self.addCleanup(invalidate_tenant, tenant)
         cache.clear()
         self.addCleanup(cache.clear)
-        default = engines['django'].engine
-        # The loader order the eggs theme uses: its own templates, then the shared ones, then the apps.
-        self.engine = Engine(dirs=[str(THEMES / 'eggs' / 'templates'), str(THEMES)], app_dirs=True,
-                             libraries=default.libraries, builtins=default.builtins)
+        self.engine = engines['django'].engine  # the real loader chain: ThemeTemplateLoader first
+        self.pin_to_eggs()
         with mock.patch('django.utils.timezone.now', return_value=FROZEN):
             self.configure(self.tenant, 'acme-test-001-admin', STORE_A)
             self.configure(self.other, 'acme-test-002-admin', STORE_B)
+
+    def pin_to_eggs(self):
+        install_platform_themes()  # idempotent: restores the run's themes if another class cleaned the registry
+        with schema_context('public'):
+            eggs = newest_approved('eggs')
+            self.assertIsNotNone(eggs, 'the eggs theme is not installed for this test run')
+            for tenant in (self.tenant, self.other):
+                theme_services.admin_pin(tenant, eggs, user=platform_superuser())
+                self.addCleanup(TenantThemePin.objects.filter(tenant=tenant).delete)
+        self.eggs = eggs
 
     def configure(self, tenant, username, store_values):
         with tenant_context(tenant):
@@ -116,8 +130,11 @@ class FooterIsolationTests(TenantTestCase):
             request = RequestFactory().get('/')
             request.tenant = tenant
             request.user = AnonymousUser()
+            self.assertEqual(active_theme(), self.eggs)  # resolved per store from its own pin, never from a global
             context = Context(dict(store(request), request=request, user=request.user, homepage_url='/'))
-            return self.engine.get_template('oscar/partials/footer.html').render(context)
+            html = self.engine.get_template('oscar/partials/footer.html').render(context)
+        self.assertIn(EGGS_FOOTER_MARKER, html, 'the eggs footer did not render for {}'.format(tenant.schema_name))
+        return html
 
     def assert_shows_only(self, html, own, other_tag):
         for name in ('copyright', 'box_title', 'box_text', 'social_url', 'column', 'column_link', 'column_url',
