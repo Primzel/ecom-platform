@@ -83,6 +83,32 @@ THEME_STORE_PUBLIC_TEMPLATES = (
     'base.html', 'layout.html', 'oscar/layout.html', 'oscar/partials/*.html',
 )
 
+# The only template names a store-tier theme may ship (AC-6, CM-7, SC-18). An allow-list: the storefront templates the
+# eggs theme and Oscar's storefront use, plus theme-owned folders (theme/, partials/, layout/) that no platform view
+# renders. The upload lint refuses any other file (rule `template-path`), and on a store-tier store the loader never
+# serves one: the platform's template is used instead. Glob patterns matched per path segment (`*` never crosses a
+# `/`); a final `**` matches one or more segments. THEME_STORE_REFUSED_TEMPLATES always wins over this list, and
+# payment templates (THEME_STORE_PLATFORM_TEMPLATES) stay platform-only.
+THEME_STORE_TEMPLATE_ALLOW = (
+    'base.html', 'layout.html',
+    'oscar/base.html', 'oscar/layout.html', 'oscar/layout_2_col.html', 'oscar/layout_3_col.html',
+    'oscar/partials/**',
+    'oscar/catalogue/**', 'oscar/basket/**', 'oscar/checkout/**', 'oscar/customer/**', 'oscar/offer/**',
+    'oscar/search/**', 'oscar/promotions/**', 'oscar/wishlists/**',
+    'oscar/registration/password_reset_form.html', 'oscar/registration/password_reset_done.html',
+    'oscar/registration/password_reset_confirm.html', 'oscar/registration/password_reset_complete.html',
+    'flatpages/**',
+    'theme/**', 'partials/**', 'layout/**',
+)
+
+# Template names a store-tier theme may never ship or override, whatever THEME_STORE_TEMPLATE_ALLOW says: staff and
+# admin pages, Django's auth (registration/) pages and error pages. Same glob syntax.
+THEME_STORE_REFUSED_TEMPLATES = (
+    'admin/**', 'dashboard/**', 'oscar/dashboard/**', 'registration/**',
+    '400.html', '403.html', '403_csrf.html', '404.html', '500.html',
+    'oscar/403.html', 'oscar/404.html', 'oscar/500.html', 'oscar/error.html',
+)
+
 # Blocks that a platform template a store theme can extend renders INSIDE a <script> element (Oscar's onbodyload in
 # oscar/base.html, extratracking in oscar/partials/google_analytics.html). Platform inline scripts carry the CSP nonce,
 # so a store template may never define one (upload lint rule `script-block`), and the platform renders the nonced ones

@@ -172,9 +172,33 @@ def _is_platform_template(name, patterns):
 
 
 def _glob_match(name, pattern):
-    """fnmatch per path segment: `*` never crosses a `/`."""
+    """fnmatch per path segment: `*` never crosses a `/`. A final `**` segment matches one or more segments."""
     parts, pattern_parts = name.split('/'), pattern.split('/')
+    if pattern_parts[-1] == '**':
+        head = pattern_parts[:-1]
+        return len(parts) > len(head) and all(fnmatchcase(a, b) for a, b in zip(parts, head))
     return len(parts) == len(pattern_parts) and all(fnmatchcase(a, b) for a, b in zip(parts, pattern_parts))
+
+
+def is_store_template_allowed(name):
+    """True when a store-tier theme may ship (and the loader may serve) a template with this name: it matches
+    THEME_STORE_TEMPLATE_ALLOW, matches none of THEME_STORE_REFUSED_TEMPLATES, and is a safe relative path.
+    Payment templates are refused separately (is_platform_template)."""
+    return _is_store_template_allowed(name or '', tuple(settings.THEME_STORE_TEMPLATE_ALLOW),
+                                      tuple(settings.THEME_STORE_REFUSED_TEMPLATES))
+
+
+@lru_cache(maxsize=4096)
+def _is_store_template_allowed(name, allow, refused):
+    # Asked by the loader for every template a store-tier page loads; depends only on these arguments.
+    if not name or '\\' in name or '\x00' in name or name.startswith('/'):
+        return False
+    clean = posixpath.normpath(name)
+    if clean != name.rstrip('/') or clean == '..' or clean.startswith('../'):
+        return False  # '.', '..' or '//' segments: never a name a theme file can have
+    if any(_glob_match(clean, pattern) for pattern in refused):
+        return False
+    return any(_glob_match(clean, pattern) for pattern in allow)
 
 
 def _template_name(own, name):
@@ -183,7 +207,8 @@ def _template_name(own, name):
     if not name or '\\' in name or '\x00' in name or clean.startswith('/') or clean == '..' or clean.startswith('../') \
             or '/../' in f'/{name}/':
         return clean, 'is not a safe template path'
-    if clean.startswith(ALWAYS_REFUSED_PREFIXES):
+    if clean.startswith(ALWAYS_REFUSED_PREFIXES) or any(
+            _glob_match(clean, pattern) for pattern in settings.THEME_STORE_REFUSED_TEMPLATES):
         return clean, 'is a platform administration template'
     if f'templates/{clean}' in own:
         return clean, None
@@ -874,6 +899,15 @@ def validate_store_package(manifest, files):
         if is_platform_template(path[len('templates/'):]):
             errors.append(LintError(path, 1, 'platform-template',
                                     'Payment templates are always rendered from the platform and cannot be replaced.'))
+        elif not is_store_template_allowed(path[len('templates/'):]):
+            errors.append(LintError(path, 1, 'template-path',
+                                    'Store themes may only ship storefront templates (THEME_STORE_TEMPLATE_ALLOW) and '
+                                    'templates in their own theme/, partials/ or layout/ folders. Staff, admin, '
+                                    'error and email templates are always the platform\'s.'))
+    for path in sorted(files):
+        if path.startswith('static/') and path.lower().endswith('.svg'):
+            errors.append(LintError(path, 1, 'svg', 'SVG files are not allowed in store themes (they can carry '
+                                                    'script). Use PNG, JPEG, GIF or WebP images.'))
     for path in sorted(files):
         if path.startswith('templates/') and path.rsplit('.', 1)[-1].lower() in ('html', 'txt'):
             _lint_template(path, files[path], own, errors)

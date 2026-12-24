@@ -11,7 +11,10 @@ query when a session key or the review token is present.
 
 Previews (AC-3, AC-4) are re-authorised on every request, never only when they start:
 - store-tier versions only through `ThemeVersion.objects.for_store(connection.tenant)`, in `installed`, `submitted` or
-  `approved`, for active staff holding the upload or publish permission while the store has the custom-themes feature;
+  `approved`, for active staff holding the upload or publish permission while the store has the custom-themes feature,
+  and only for the version's uploader or a holder of the publish permission (may_preview_store_version). Its JS runs
+  only for the uploader (preview_runs_js), and never on dashboard or admin pages: resolve() returns the platform
+  templates there for any store-tier version;
 - platform and partner versions: approved and allowed for the store (unchanged).
 A preview that fails a check is dropped from the session and audited as `preview_denied`.
 
@@ -114,6 +117,17 @@ def may_preview_store_tier(user, tenant):
     return has_store_perm(user, (PERM_UPLOAD, PERM_PUBLISH), tenant)
 
 
+def may_preview_store_version(user, tenant, version):
+    """may_preview_store_tier, and the user uploaded this version or holds the publish permission: a plain uploader
+    never previews another staff member's unreviewed code (their JS would not run, but their markup would render in
+    this staff session)."""
+    from apps.dashboard.store_themes.constants import PERM_PUBLISH
+    if not may_preview_store_tier(user, tenant):
+        return False
+    own = version.uploaded_by_id is not None and version.uploaded_by_id == getattr(user, 'pk', None)
+    return own or user.has_perm(PERM_PUBLISH)
+
+
 def _preview_theme(request, tenant):
     from apps.themes.models import TenantThemeAllowance
     from apps.themes.services import PREVIEW_SESSION_KEY
@@ -136,7 +150,7 @@ def _preview_theme(request, tenant):
         if version is not None:
             if version.status not in PREVIEWABLE_STORE_STATUSES:
                 reason = 'status'
-            elif not may_preview_store_tier(user, tenant):
+            elif not may_preview_store_version(user, tenant, version):
                 reason = 'permission'
             else:
                 return version
@@ -260,8 +274,30 @@ def _set_flags(request, *, runs_js=False, js_version_id=None, sandbox=False, unc
     request._theme_uncacheable = uncacheable
 
 
+def _on_dashboard(request):
+    """Dashboard and admin paths (the CSP's DASHBOARD zone, same function): a store-tier theme never renders there."""
+    path = getattr(request, 'path_info', None)
+    if not isinstance(path, str):
+        return False  # not an HTTP request (tests' stand-ins): the storefront rules apply
+    from apps.dashboard.integrations.zones import is_dashboard_path
+    return is_dashboard_path(path)
+
+
 def resolve(request):
-    """The theme version for a request: sandbox review, preview, then pin, then legacy, then None."""
+    """The theme version for a request: sandbox review, preview, then pin, then legacy, then None.
+
+    A store-tier version (pin, preview or sandbox) is never applied to a dashboard or admin page (AC-6, SC-18): those
+    render with the platform templates, and the request contract says so (no JS binding, no sandbox flag). The
+    preview stays in the session for the next storefront page."""
+    version = _resolve(request)
+    if version is not None and version.theme.tier not in (Theme.TIER_PLATFORM, Theme.TIER_PARTNER) \
+            and _on_dashboard(request):
+        _set_flags(request, uncacheable=getattr(request, '_theme_uncacheable', False))
+        return None
+    return version
+
+
+def _resolve(request):
     _set_flags(request)
     tenant = getattr(connection, 'tenant', None)
     if tenant is None or tenant.schema_name == get_public_schema_name():

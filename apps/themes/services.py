@@ -254,7 +254,7 @@ def start_preview(request, theme_version):
 
     Platform and partner versions: approved and allowed for the store. Store-tier versions: the store guard (upload or
     publish permission, custom-themes feature), found through for_store(tenant) (another store's version is a 404),
-    and in `installed`, `submitted` or `approved`."""
+    in `installed`, `submitted` or `approved`, and only by the version's uploader or a publish-permission holder."""
     name, version = theme_version.theme.name, theme_version.version
     user = request.user
     _require_staff(user, 'preview_start', name, version)
@@ -282,6 +282,12 @@ def _require_store_previewable(tenant, theme_version, user):
         audit('preview_start', theme=owned.theme.name, version=owned.version, user=user, result='denied',
               target_id=pk)
         raise NotAllowed('This theme version cannot be previewed.')
+    from apps.themes.resolver import may_preview_store_version
+    if not may_preview_store_version(user, tenant, owned):
+        # Another staff member's version: only its uploader or a publisher may preview it.
+        audit('preview_start', theme=owned.theme.name, version=owned.version, user=user, result='denied',
+              target_id=pk)
+        raise PermissionDenied
     return owned
 
 

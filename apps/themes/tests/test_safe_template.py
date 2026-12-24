@@ -384,8 +384,8 @@ class LoaderTierTests(ClearLogOnceMixin, TenantTestCase):
     def setUp(self):
         super().setUp()
         self.folder = Path(tempfile.mkdtemp(prefix='acme-test-guard-'))
-        (self.folder / 'templates/acme_test').mkdir(parents=True)
-        (self.folder / 'templates/acme_test/guard.html').write_text(
+        (self.folder / 'templates/theme/acme_test').mkdir(parents=True)
+        (self.folder / 'templates/theme/acme_test/guard.html').write_text(
             '[{{ sandbox_secret }}|{{ request.tenant.schema_name }}|{{ product }}]')
         cache = SimpleNamespace(ensure=lambda version: self.folder)
         self.cache_patch = mock.patch('apps.themes.loader.get_cache', return_value=cache)
@@ -403,10 +403,10 @@ class LoaderTierTests(ClearLogOnceMixin, TenantTestCase):
 
     def test_store_theme_templates_are_guarded(self):
         active = self.activate('store')
-        template = get_template('acme_test/guard.html')
+        template = get_template('theme/acme_test/guard.html')
         self.assertIsInstance(template.template, StoreTierTemplate)
         self.assertEqual(active.call_count, 1)
-        self.assertEqual(render_to_string('acme_test/guard.html', self.context()), '[||ACME-TEST]')
+        self.assertEqual(render_to_string('theme/acme_test/guard.html', self.context()), '[||ACME-TEST]')
 
     def test_platform_templates_stay_plain_under_a_store_theme(self):
         self.activate('store')
@@ -417,13 +417,13 @@ class LoaderTierTests(ClearLogOnceMixin, TenantTestCase):
         for tier in ('platform', 'partner'):
             with self.subTest(tier=tier):
                 self.activate(tier)
-                self.assertIs(type(get_template('acme_test/guard.html').template), Template)
-                self.assertEqual(render_to_string('acme_test/guard.html', self.context()),
+                self.assertIs(type(get_template('theme/acme_test/guard.html').template), Template)
+                self.assertEqual(render_to_string('theme/acme_test/guard.html', self.context()),
                                  f'[{SECRET}|{self.tenant.schema_name}|ACME-TEST]')
 
     def test_unknown_tier_fails_closed(self):
         self.activate('acme-test-unknown')
-        self.assertIsInstance(get_template('acme_test/guard.html').template, StoreTierTemplate)
+        self.assertIsInstance(get_template('theme/acme_test/guard.html').template, StoreTierTemplate)
 
 
 class OpaqueRows:
@@ -536,10 +536,10 @@ class LoaderQueryTests(LoaderTierTests):
         from django.test.utils import CaptureQueriesContext
         self.activate('platform')
         with CaptureQueriesContext(connection) as platform_queries:
-            render_to_string('acme_test/guard.html', self.context())
+            render_to_string('theme/acme_test/guard.html', self.context())
         self.activate('store')
         with self.assertNumQueries(len(platform_queries)):
-            render_to_string('acme_test/guard.html', self.context())
+            render_to_string('theme/acme_test/guard.html', self.context())
 
 
 PAYMENT_SECRET = 'sk_test_ACME-TEST-0000'

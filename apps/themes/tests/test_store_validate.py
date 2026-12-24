@@ -170,8 +170,8 @@ def load_package(root):
 
 def lint_one(name, source=None):
     manifest, files = load_package(THEME)
-    files['templates/hostile.html'] = source if source is not None else (HOSTILE / name).read_bytes()
-    return [e for e in validate_store_package(manifest, files) if e.path == 'templates/hostile.html']
+    files['templates/partials/hostile.html'] = source if source is not None else (HOSTILE / name).read_bytes()
+    return [e for e in validate_store_package(manifest, files) if e.path == 'templates/partials/hostile.html']
 
 
 class StoreValidateTests(SimpleTestCase):
@@ -228,22 +228,23 @@ class StoreValidateTests(SimpleTestCase):
 
     def test_collects_every_error_and_never_raises(self):
         manifest, files = load_package(THEME)
-        files['templates/a.html'] = b'{% debug %}\n{{ request.session }}\n<script>x()</script>'
-        files['templates/b.html'] = b'\xff\xfe not utf8'
-        files['templates/c.html'] = b'{% if %}'
+        files['templates/partials/a.html'] = b'{% debug %}\n{{ request.session }}\n<script>x()</script>'
+        files['templates/partials/b.html'] = b'\xff\xfe not utf8'
+        files['templates/partials/c.html'] = b'{% if %}'
         files['static/js/a.js'] = b'eval(1)'
         errors = validate_store_package(manifest, files)
         self.assertEqual({(e.path, e.rule) for e in errors}, {
-            ('templates/a.html', 'forbidden-tag'), ('templates/a.html', 'variable'),
-            ('templates/a.html', 'inline-script'), ('templates/b.html', 'encoding'),
-            ('templates/c.html', 'syntax'), ('static/js/a.js', 'js-pattern')})
+            ('templates/partials/a.html', 'forbidden-tag'), ('templates/partials/a.html', 'variable'),
+            ('templates/partials/a.html', 'inline-script'), ('templates/partials/b.html', 'encoding'),
+            ('templates/partials/c.html', 'syntax'), ('static/js/a.js', 'js-pattern')})
         self.assertTrue(all(isinstance(e, LintError) and e.message for e in errors))
 
     def test_lint_error_is_frozen_and_serialisable(self):
-        error = LintError(path='templates/a.html', line=1, rule='variable', message='m')
+        error = LintError(path='templates/partials/a.html', line=1, rule='variable', message='m')
         with self.assertRaises(Exception):
             error.line = 2
-        self.assertEqual(error.as_dict(), {'path': 'templates/a.html', 'line': 1, 'rule': 'variable', 'message': 'm'})
+        self.assertEqual(error.as_dict(), {'path': 'templates/partials/a.html', 'line': 1, 'rule': 'variable',
+                                           'message': 'm'})
 
     def test_include_of_public_and_own_templates_is_allowed(self):
         self.assertEqual(lint_one(None, b'{% include "oscar/partials/alert_messages.html" %}'), [])
@@ -404,7 +405,7 @@ class StoreValidateTests(SimpleTestCase):
     def test_total_template_size_is_capped_before_linting(self):
         manifest, files = load_package(THEME)
         for number in range(11):
-            files[f'templates/acme-test-big-{number}.html'] = b'a' * (500 * 1024)
+            files[f'templates/partials/acme-test-big-{number}.html'] = b'a' * (500 * 1024)
         errors = validate_store_package(manifest, files)
         self.assertEqual([e.rule for e in errors], ['package-too-large'])
 

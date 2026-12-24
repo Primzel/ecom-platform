@@ -48,10 +48,16 @@ def zone_for_name(name):
     return CHECKOUT
 
 
+def is_dashboard_path(path):
+    """True for dashboard and admin paths: the DASHBOARD zone. Also used by apps.themes.resolver, which never applies a
+    store-tier theme (pin, preview or sandbox) there, so the two classifications can't drift."""
+    admin = admin_root()
+    return path.startswith(dashboard_root()) or bool(admin and path.startswith(admin))
+
+
 def zone_for(request, flatpage=False):
     path = request.path_info
-    admin = admin_root()
-    if path.startswith(dashboard_root()) or (admin and path.startswith(admin)):
+    if is_dashboard_path(path):
         return DASHBOARD
     if path.startswith(PAYMENT_PATH_PREFIXES):
         return PAYMENT

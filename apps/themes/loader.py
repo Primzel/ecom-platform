@@ -23,8 +23,9 @@ not follow it there).
 
 A reviewer sandbox render never falls back: ReviewSandboxUnavailable propagates and the middleware answers 503.
 
-On a store-tier store, payment templates (settings.THEME_STORE_PLATFORM_TEMPLATES) are never looked up in the theme:
-the platform's own are served.
+On a store-tier store, payment templates (settings.THEME_STORE_PLATFORM_TEMPLATES) and every name outside
+settings.THEME_STORE_TEMPLATE_ALLOW (or inside THEME_STORE_REFUSED_TEMPLATES) are never looked up in the theme: the
+platform's own are served.
 
 Every resolution is recorded with resolver.record_served(), which becomes `request.theme_served_version_id` and
 `request.theme_served_tier` (the CSP contract; see apps.themes.resolver).
@@ -48,7 +49,7 @@ from apps.themes.models import Theme
 from apps.themes.resolver import (active_theme, is_sandbox_render, record_served, request_fallbacks,
                                   request_templates)
 from apps.themes.safe_template import StoreTierTemplate
-from apps.themes.store_validate import is_platform_template
+from apps.themes.store_validate import is_platform_template, is_store_template_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -150,9 +151,11 @@ class ThemeTemplateLoader(FileSystemLoader):
         # class chosen always come from the same (served) theme version.
         theme_version, dirs = _serving(active_theme())
         guarded = theme_version is not None and theme_version.theme.tier not in _TRUSTED_TIERS
-        if guarded and is_platform_template(template_name):
+        if guarded and (is_platform_template(template_name) or not is_store_template_allowed(template_name)):
             # Payment templates (THEME_STORE_PLATFORM_TEMPLATES): never from a store theme; the next loader serves the
-            # platform's own (PCI DSS 6.4.3, and they hold nonced inline scripts).
+            # platform's own (PCI DSS 6.4.3, and they hold nonced inline scripts). Likewise any name outside
+            # THEME_STORE_TEMPLATE_ALLOW (dashboard, admin, error, email templates...): the platform's is served, even
+            # if a store package somehow holds one (AC-6, SC-18).
             raise TemplateDoesNotExist(template_name, tried=[])
         template_class = StoreTierTemplate if guarded else Template
         compiled = request_templates()
