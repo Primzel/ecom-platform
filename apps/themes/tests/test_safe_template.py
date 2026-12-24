@@ -92,6 +92,31 @@ class DeniedRoutesTests(ClearLogOnceMixin, TenantTestCase):
         self.assertEqual(store_render('{% with r=request %}{{ r.body }}{% endwith %}{{ request.body }}',
                                       {'request': real}), '')
 
+    def test_reflected_sources_render_empty_and_form_widgets_render(self):
+        from django import forms
+
+        class SearchForm(forms.Form):
+            q = forms.CharField(label='ACME-TEST label', required=False)
+
+        form = SearchForm(data={'q': 'ACME-TEST-REFLECTED'})
+        form.is_valid()
+        context = self.context()
+        context.update(search_form=form, form=form)
+        context['request'].resolver_match = SimpleNamespace(kwargs={'url': SECRET})
+        for source in ('{{ search_form.data.q }}', '{{ search_form.q.value }}', '{{ form.cleaned_data.q }}',
+                       '{{ form.initial }}', '{{ request.resolver_match.kwargs.url }}',
+                       '{% for f in form %}{{ f.value }}{{ f.data }}{{ f.initial }}{% endfor %}'):
+            with self.subTest(source=source):
+                self.assertEqual(store_render(source, context), '')
+        self.assertIn('name="q"', store_render('{{ search_form.q }}', context))
+        self.assertEqual(store_render('{% for field in form %}{{ field.label }}{% endfor %}', context),
+                         'ACME-TEST label')
+
+    def test_query_dict_lookups_are_refused_through_any_alias(self):
+        from django.http import QueryDict
+        query = QueryDict('q=ACME-TEST-REFLECTED')
+        self.assertEqual(store_render('{{ product.q }}{{ product.urlencode }}', {'product': query}), '')
+
     def test_allowed_lookups_still_render(self):
         self.assertEqual(store_render('{{ user.username }}|{{ basket.num_lines }}|{{ request.path }}|'
                                       '{{ product.title }}', self.context()),

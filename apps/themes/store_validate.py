@@ -49,8 +49,13 @@ MARKER_SAFE = '\x03'     # output of |safe (unescaped rich text)
 MARKER_RE = re.compile(r'[\x00-\x03]')
 MARKER_TAG_RE = re.compile(r'</?[a-zA-Z0-9]*[\x00-\x03]')
 SAFE_LAST_RE = re.compile(r'\|\s*safe\s*$')
-# Store-edited rich-text fields whose value may be output with |safe, and only as the sole filter on a {{ }}.
-RICH_TEXT_FIELDS = frozenset({'description', 'content', 'body_html', 'html'})
+# |safe is allowed only as the sole filter on one of these exact paths (or `description` of a loop variable over
+# products/page_obj), never on a name rebound by with/as/firstof/cycle.
+SAFE_PATHS = frozenset({('product', 'description'), ('category', 'description'), ('flatpage', 'content')})
+SAFE_LOOP_SEQUENCES = frozenset({'products', 'page_obj'})
+SAFE_VAR_RE = re.compile(r'\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\|\s*safe\s*')
+REFLECTED_FORM_PARTS = frozenset({'data', 'value', 'initial', 'cleaned_data'})
+KWARG_RE = re.compile(r'(\w+)=')
 STRUCTURAL_TAGS = frozenset({'if', 'elif', 'else', 'endif', 'for', 'endfor', 'empty', 'with', 'endwith', 'block',
                              'endblock', 'load', 'extends', 'spaceless', 'endspaceless', 'autoescape',
                              'endautoescape', 'ifchanged', 'endifchanged', 'endblocktrans', 'endblocktranslate',
@@ -58,7 +63,7 @@ STRUCTURAL_TAGS = frozenset({'if', 'elif', 'else', 'endif', 'for', 'endfor', 'em
 URL_TAGS = frozenset({'url', 'static', 'theme_static'})
 URL_VAR_RE = re.compile(r"""^\s*([A-Za-z_][\w.]*)\s*(?:\|\s*(?:urlencode|iriencode)\s*(?::\s*(?:"[^"]*"|'[^']*'))?\s*)*$""")
 URL_ATTRS = frozenset({'href', 'src', 'action', 'formaction', 'poster', 'data', 'xlink:href', 'srcset', 'ping'})
-URL_LEAD_RE = re.compile(r'^[\x02\x04-\x20\x7f]*')
+URL_LEAD_RE = re.compile(r'^[\x04-\x20\x7f]*')
 URL_PREFIX_RE = re.compile(r'^(?:/|#|\?|https?://|mailto:|tel:)', re.I)
 BOOLEAN_ATTRS = 'selected|checked|disabled|required|hidden|readonly|multiple|open'
 BOOLEAN_BRANCH_RE = re.compile(r"""(?:\s*(?:%s)(?![\w-])(?:=(?:"[^"<>]*"|'[^'<>]*'))?)*\s*""" % BOOLEAN_ATTRS, re.I)
@@ -230,9 +235,10 @@ def _check_unsafe_output(path, line, node, expression, errors):
         return
     lookups = getattr(expression.var, 'lookups', None) or ()
     if not (isinstance(node, VariableNode) and expression is node.filter_expression and names == ['safe']
-            and lookups[-1:] and lookups[-1] in RICH_TEXT_FIELDS):
+            and lookups):  # the path itself is judged on the token, with scope: _check_safe_tokens
         errors.append(LintError(path, line, 'unsafe-output',
-                                '|safe is only allowed alone on a description, content, body_html or html field.'))
+                                '|safe is only allowed alone on {{ product.description }}, {{ category.description }}, '
+                                '{{ flatpage.content }} or a description in a loop over products/page_obj.'))
 
 
 def _check_dynamic(path, line, node, expression, errors):
@@ -251,7 +257,7 @@ def _check_dynamic(path, line, node, expression, errors):
                                     'A literal assigned with `with` may not contain < > " \' =, a script/data: scheme, or start with "on".'))
 
 
-def _check_nodes(path, template, own, errors):
+def _check_nodes(path, template, own, errors, scope):
     nodes = template.nodelist.get_nodes_by_type(Node)
     skip = set()  # include/extends names: judged by include-target, not literal-markup
     for node in nodes:
@@ -264,6 +270,9 @@ def _check_nodes(path, template, own, errors):
             bad = next((part for part in lookups if is_denied_name(part)), None)
             if bad is None and any(is_request_body(None, part, i, lookups[0]) for i, part in enumerate(lookups)):
                 bad = 'body'
+            if bad is None and lookups and scope.form_like(lookups[0]) \
+                    and any(part in REFLECTED_FORM_PARTS for part in lookups[1:]):
+                bad = next(part for part in lookups[1:] if part in REFLECTED_FORM_PARTS)
             if bad is not None:
                 errors.append(LintError(path, line, 'variable',
                                         f'Variable lookup {bad!r} is not allowed in store themes.'))
@@ -315,14 +324,108 @@ def _boolean_conditionals(tokens):
     return transparent
 
 
-def _marker(token, bits):
+class _Scope:
+    """Which names a template rebinds, read from lexer tokens (so it works even where compilation fails). A name bound
+    by with/as/firstof/cycle/include-with or a keyword argument is `other`; for-loops are kept as (names, sequence)."""
+
+    def __init__(self, tokens):
+        self.other, self.url_as, self.thumb = set(), set(), set()
+        self.entries = []
+        self._loops_at = {}
+        stack, in_comment = [], False
+        for token in tokens:
+            bits = []
+            if token.token_type == TokenType.BLOCK:
+                try:
+                    bits = token.split_contents()
+                except TemplateSyntaxError:
+                    bits = token.contents.split()
+            if in_comment:
+                in_comment = not (bits and bits[0] == 'endcomment')
+                continue
+            if token.token_type == TokenType.VAR:
+                self._loops_at[id(token)] = tuple(stack)
+            if not bits:
+                continue
+            head = bits[0]
+            if head == 'comment':
+                in_comment = True
+            elif head == 'for':
+                entry = self._for_entry(bits)
+                self.entries.append(entry)
+                stack.append(entry)
+            elif head == 'endfor':
+                if stack:
+                    stack.pop()
+            else:
+                if len(bits) >= 3 and bits[-2] == 'as':
+                    {'url': self.url_as, 'oscar_thumbnail': self.thumb}.get(head, self.other).add(bits[-1])
+                self.other.update(m.group(1) for m in map(KWARG_RE.match, bits[1:]) if m)
+        self.for_vars = {name for names, _seq in self.entries for name in names}
+        roots = settings.THEME_STORE_CONTEXT_ROOTS
+        self.url_roots = {r for r in roots if r != 'request' and 'form' not in r.lower()}
+        self.bad_rich = {n for e in self.entries if not self._rich(e) for n in e[0]}
+        self.bad_url = {n for e in self.entries if not self._url_loop(e) for n in e[0]}
+        self.form_vars = {n for names, seq in self.entries if self.form_like(self._root(seq)) for n in names}
+
+    @staticmethod
+    def _for_entry(bits):
+        if 'in' not in bits:
+            return ([], '')
+        i = bits.index('in')
+        return (' '.join(bits[1:i]).replace(',', ' ').split(), bits[i + 1] if len(bits) > i + 1 else '')
+
+    @staticmethod
+    def _root(seq):
+        match = re.match(r'\w+', seq)
+        return match.group() if match else ''
+
+    def form_like(self, name):
+        return 'form' in name.lower() or name in self.form_vars if hasattr(self, 'form_vars') else 'form' in name.lower()
+
+    def _rich(self, entry):
+        seq = entry[1]
+        return seq in SAFE_LOOP_SEQUENCES and seq not in self.other and seq not in self.for_vars
+
+    def _url_loop(self, entry):
+        root = self._root(entry[1])
+        return root in self.url_roots and root not in self.other and root not in self.for_vars
+
+    def _active(self, token, name, test):
+        return any(name in e[0] and test(e) for e in self._loops_at.get(id(token), ()))
+
+    def safe_allowed(self, path, token):
+        parts = tuple(path.split('.'))
+        root = parts[0]
+        if root in self.other or root in self.bad_rich:
+            return False
+        if parts in SAFE_PATHS:
+            return True
+        return len(parts) == 2 and parts[1] == 'description' and self._active(token, root, self._rich)
+
+    def url_trusted(self, path, token):
+        parts = path.split('.')
+        root, last = parts[0], parts[-1]
+        if any(part == 'request' or 'form' in part.lower() for part in parts) or root in self.other \
+                or root in self.bad_url:
+            return False
+        if len(parts) == 1:
+            return (root == 'homepage_url' and root in self.url_roots and root not in self.for_vars) \
+                or (root in self.url_as and root not in self.for_vars)
+        if len(parts) == 2 and last == 'url':
+            return root in self.thumb and root not in self.for_vars
+        if last == 'get_absolute_url':
+            return (root in self.url_roots and root not in self.for_vars) or self._active(token, root, self._url_loop)
+        return False
+
+
+def _marker(token, bits, scope):
     """Pass-3 stand-in for a tag or variable that produces output."""
     if token.token_type == TokenType.VAR:
         if SAFE_LAST_RE.search(token.contents):
             return MARKER_SAFE
         match = URL_VAR_RE.match(token.contents)
-        last = match.group(1).rsplit('.', 1)[-1] if match else ''
-        return MARKER_URL if last == 'get_absolute_url' or last.endswith('url') else MARKER_BAD
+        return MARKER_URL if match and scope.url_trusted(match.group(1), token) else MARKER_BAD
     if bits and bits[0] in STRUCTURAL_TAGS:
         return MARKER_STRUCT
     if bits and bits[0] in URL_TAGS and bits[-2:-1] != ['as']:
@@ -330,7 +433,7 @@ def _marker(token, bits):
     return MARKER_BAD
 
 
-def _reconstruct(tokens, fill):
+def _reconstruct(tokens, fill, scope):
     """The text the browser would see if every template tag rendered as `fill` (None: a marker saying what kind of
     output it is): comments are dropped and a pure string-literal {{ }} is replaced by its value. Returns
     (text, pieces); pieces map offsets to source lines."""
@@ -343,7 +446,7 @@ def _reconstruct(tokens, fill):
         if in_comment:
             in_comment = not (bits and bits[0] == 'endcomment')
             continue
-        marker = _marker(token, bits) if fill is None and kind in (TokenType.VAR, TokenType.BLOCK) else fill
+        marker = _marker(token, bits, scope) if fill is None and kind in (TokenType.VAR, TokenType.BLOCK) else fill
         if kind == TokenType.TEXT:
             text = token.contents
         elif kind == TokenType.COMMENT or id(token) in transparent:
@@ -438,6 +541,17 @@ class _MarkupScan(HTMLParser):
             self._add('dynamic-markup', 'A tag name may not be built by template output.',
                       self._offset_line(match.start()))
 
+    @staticmethod
+    def _url_value_unsafe(value):
+        body = URL_LEAD_RE.sub('', value)
+        structural_first = body[:1] == MARKER_STRUCT
+        body = body.lstrip(MARKER_STRUCT)
+        if body[:1] == MARKER_URL:
+            return body[1:].lstrip(MARKER_STRUCT + ' \t\n\r\f\v')[:1] in (MARKER_BAD, MARKER_SAFE)
+        if body[:1] in (MARKER_BAD, MARKER_SAFE):
+            return True
+        return structural_first or not URL_PREFIX_RE.match(body)
+
     def _tag(self, tag, attrs, self_closing):
         self._started = True
         line = self._line()
@@ -449,11 +563,11 @@ class _MarkupScan(HTMLParser):
                 self._add('dynamic-markup', 'An attribute name may not be built by template output.', line)
             if MARKER_SAFE in value:
                 self._add('unsafe-output', '|safe output may not be used inside an attribute value.', line)
-            if name in URL_ATTRS and (MARKER_BAD in value or MARKER_URL in value):
-                rest = URL_LEAD_RE.sub('', value)
-                if rest[:1] != MARKER_URL and (rest[:1] == MARKER_BAD or not URL_PREFIX_RE.match(rest)):
-                    self._add('dynamic-markup', f'{name}= must start with {{% url %}}, {{% static %}}, a *_url or '
-                              'get_absolute_url variable, or a literal /, #, ?, http(s)://, mailto: or tel:.', line)
+            if name in URL_ATTRS and (MARKER_BAD in value or MARKER_URL in value or MARKER_SAFE in value):
+                if self._url_value_unsafe(value):
+                    self._add('dynamic-markup', f'{name}= must start with {{% url %}}, {{% static %}}, a trusted URL '
+                              'variable, or a literal /, #, ?, http(s)://, mailto: or tel: outside any branch, and '
+                              'trusted output may not be followed by other output.', line)
             if name.startswith('on'):
                 self._add('inline-script', f'Inline event handler attribute {name!r} is not allowed.', line)
             if name == 'srcdoc':
@@ -528,6 +642,15 @@ def _scan(path, text, pieces, errors, **options):
     errors.extend(LintError(path, line, rule, message) for line, rule, message in scan.found)
 
 
+def _check_safe_tokens(path, tokens, scope, errors):
+    for token in tokens:
+        if token.token_type == TokenType.VAR and SAFE_LAST_RE.search(token.contents):
+            match = SAFE_VAR_RE.fullmatch(token.contents)
+            if not match or not scope.safe_allowed(match.group(1), token):
+                errors.append(LintError(path, token.lineno, 'unsafe-output',
+                                        '|safe is not allowed on this value (see the rules for rich-text output).'))
+
+
 def _check_markup(path, source, tokens, errors):
     newlines = _newlines(source)
     for match in NONCE_RE.finditer(source):
@@ -543,8 +666,10 @@ def _check_markup(path, source, tokens, errors):
         elif token.token_type == TokenType.VAR:
             leading = False
     _check_titles(path, tokens, errors)
+    scope = _Scope(tokens)
+    _check_safe_tokens(path, tokens, scope, errors)
     for fill in ('', ' ', None):
-        text, pieces = _reconstruct(tokens, fill)
+        text, pieces = _reconstruct(tokens, fill, scope)
         _scan(path, text, pieces, errors)
 
 
@@ -608,7 +733,7 @@ def _lint_template(path, data, own, errors):
     except Exception as exc:  # a tag library raising on odd input must not crash the upload
         errors.append(LintError(path, 1, 'syntax', f'Template could not be compiled: {type(exc).__name__}.'))
         return
-    _check_nodes(path, template, own, errors)
+    _check_nodes(path, template, own, errors, _Scope(tokens))
 
 
 def _lint_js(path, data, errors):

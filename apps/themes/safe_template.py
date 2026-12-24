@@ -42,7 +42,7 @@ DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META',
                           'site', 'domain_url', 'domains',
                           'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
                           'secret_key', 'signing_secret_key',
-                          'GET', 'POST', 'FILES', 'get_full_path', 'build_absolute_uri', 'path_info',
+                          'GET', 'POST', 'FILES', 'resolver_match', 'get_full_path', 'build_absolute_uri', 'path_info',
                           'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'user_set'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the
@@ -181,6 +181,27 @@ def _form_types():
     return types
 
 
+FORM_REFLECTED = frozenset({'data', 'initial', 'cleaned_data'})
+BOUND_FIELD_REFLECTED = frozenset({'value', 'data', 'initial'})
+
+
+def _reflected_lookup(current, bit):
+    """Form data, bound field values and QueryDicts hold what the shopper sent: never readable from a store template
+    (`{{ form.q }}` and `{{ field.label }}` still render: escaped widgets and labels are platform code)."""
+    types = _type_cache.get('reflected')
+    if types is None:
+        from django.forms import BaseForm
+        from django.forms.boundfield import BoundField
+        from django.http import QueryDict
+        types = _type_cache['reflected'] = (BaseForm, BoundField, QueryDict)
+    form, bound, query_dict = types
+    if isinstance(current, form):
+        return bit in FORM_REFLECTED
+    if isinstance(current, bound):
+        return bit in BOUND_FIELD_REFLECTED
+    return isinstance(current, query_dict)
+
+
 def _still_trusted(previous_trusted, part, value):
     """Whether the object reached by `part` from a (trusted or not) object is itself trusted."""
     return (previous_trusted and part in OWNED_ATTRIBUTES and not isinstance(value, _QUERYSET_TYPES)
@@ -300,6 +321,8 @@ class SafeVariable(Variable):
             trusted = False  # is `current` the shopper's own object? Recomputed at every step.
             for index, bit in enumerate(self.lookups):
                 if is_denied_name(bit) or is_request_body(current, bit, index, self.lookups[0]):
+                    return self._refuse(context, bit)
+                if index and _reflected_lookup(current, bit):
                     return self._refuse(context, bit)
                 if index and not trusted and isinstance(current, _address_types()):
                     return self._refuse(context, bit)
