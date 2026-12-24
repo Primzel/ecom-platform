@@ -45,7 +45,10 @@ def request_render(source, context, request, engine=None):
 def fake_request(tenant, **extra):
     values = dict(tenant=tenant, session={'acme_test_key': SECRET}, environ={'ACME_TEST_SECRET': SECRET},
                   headers={'Cookie': 'sessionid=' + SECRET}, META={'HTTP_COOKIE': SECRET}, COOKIES={'s': SECRET},
-                  GET={'q': 'acme-test-query'}, path='/acme-test/')
+                  GET={'q': 'acme-test-query'}, POST={'q': 'acme-test-query'}, FILES={'f': 'acme-test-query'},
+                  body='acme-test-query', get_full_path=lambda: '/acme-test/?q=acme-test-query',
+                  build_absolute_uri=lambda: 'http://acme-test.example.test/', path_info='/acme-test/',
+                  path='/acme-test/')
     values.update(extra)
     return SimpleNamespace(**values)
 
@@ -72,14 +75,16 @@ class DeniedRoutesTests(ClearLogOnceMixin, TenantTestCase):
                        '{{ request.environ.ACME_TEST_SECRET }}', '{{ request.headers.Cookie }}',
                        '{{ request.META.HTTP_COOKIE }}', '{{ request.COOKIES.s }}',
                        '{{ user.get_session_auth_hash }}', '{% if request.tenant %}leak{% endif %}',
-                       '{% with t=request.tenant %}{{ t.schema_name }}{% endwith %}'):
+                       '{% with t=request.tenant %}{{ t.schema_name }}{% endwith %}',
+                       '{{ request.GET.q }}', '{{ request.POST.q }}', '{{ request.FILES.f }}', '{{ request.body }}',
+                       '{{ request.get_full_path }}', '{{ request.build_absolute_uri }}', '{{ request.path_info }}'):
             with self.subTest(source=source):
                 self.assertEqual(store_render(source, self.context()), '')
 
     def test_allowed_lookups_still_render(self):
-        self.assertEqual(store_render('{{ user.username }}|{{ basket.num_lines }}|{{ request.GET.q }}|'
+        self.assertEqual(store_render('{{ user.username }}|{{ basket.num_lines }}|{{ request.path }}|'
                                       '{{ product.title }}', self.context()),
-                         'acme-test-user|2|acme-test-query|ACME-TEST product')
+                         'acme-test-user|2|/acme-test/|ACME-TEST product')
 
     def test_underscore_names_are_rejected_at_compile_time(self):
         # Django itself refuses these when parsing, which is stricter than rendering empty.

@@ -39,30 +39,64 @@ HOSTILE_CASES = {
     'filter-stringformat.html': ('forbidden-filter', 3),
     'filter-dictsort-dotted.html': ('forbidden-filter', 3),
     'syntax-error.html': ('syntax', 3),
+    'translate-literal.html': ({'literal-markup', 'inline-script'}, 3),
+    'translate-underscore-literal.html': ({'literal-markup', 'inline-script'}, 3),
+    'translate-as-literal.html': ('literal-markup', 3),
+    'blocktrans-body-script.html': ('inline-script', 3),
+    'markup-html-comment.html': ('forbidden-markup', 3),
+    'markup-cdata.html': ('forbidden-markup', 3),
+    'markup-declaration.html': ('forbidden-markup', 3),
+    'markup-late-doctype.html': ('forbidden-markup', 3),
+    'markup-noscript.html': ('forbidden-markup', 3),
+    'markup-textarea.html': ('forbidden-markup', 3),
+    'markup-style.html': ('forbidden-markup', 3),
+    'markup-xmp.html': ('forbidden-markup', 3),
+    'markup-plaintext.html': ('forbidden-markup', 3),
+    'markup-iframe.html': ('forbidden-markup', 3),
+    'markup-template.html': ('forbidden-markup', 3),
+    'markup-title-tag-inside.html': ('forbidden-markup', 3),
+    'markup-title-split.html': ('forbidden-markup', 3),
+    'dynamic-filter-block.html': ('dynamic-markup', 3),
+    'dynamic-tag-name.html': ('dynamic-markup', 3),
+    'dynamic-tag-name-middle.html': ('dynamic-markup', 3),
+    'dynamic-attr-name.html': ('dynamic-markup', 3),
+    'dynamic-script-body-var.html': ('dynamic-markup', 3),
+    'dynamic-script-body-block.html': ('dynamic-markup', 3),
+    'dynamic-literal-add.html': ('dynamic-markup', 3),
+    'dynamic-literal-join.html': ('dynamic-markup', 3),
+    'dynamic-with-equals.html': ('dynamic-markup', 3),
+    'dynamic-include-with-on.html': ('dynamic-markup', 3),
+    'variable-request-get.html': ('variable', 3),
+    'variable-request-post.html': ('variable', 3),
+    'variable-request-full-path.html': ('variable', 3),
+    'line-too-long.html': ('line-too-long', 3),
+    'unclosed-var.html': ('unclosed-tag', 3),
+    'unclosed-block.html': ('unclosed-tag', 3),
+    'unclosed-comment.html': ('unclosed-tag', 3),
     'split-script-comment.html': ('inline-script', 3),
     'split-onerror-comment.html': ('inline-script', 3),
     'split-javascript-comment.html': ('inline-script', 3),
     'split-script-literal.html': ({'literal-markup', 'inline-script'}, 3),
     'split-script-block-tag.html': ('inline-script', 3),
-    'literal-markup-arg.html': ('literal-markup', 3),
+    'literal-markup-arg.html': ({'literal-markup', 'dynamic-markup'}, 3),
     'literal-javascript-filter-arg.html': ('literal-markup', 3),
     'event-slash.html': ('inline-script', 3),
     'event-gt-in-attr.html': ('inline-script', 3),
-    'event-if-gt-in-tag.html': ('inline-script', 3),
+    'event-if-gt-in-tag.html': ({'inline-script', 'dynamic-markup'}, 3),
     'entity-javascript.html': ('inline-script', 3),
     'entity-javascript-tab.html': ('inline-script', 3),
     'entity-vbscript.html': ('inline-script', 3),
-    'srcdoc.html': ('inline-script', 3),
+    'srcdoc.html': ({'inline-script', 'forbidden-markup'}, 3),
     'script-unclosed.html': ('inline-script', 3),
     'script-selfclosing.html': ('inline-script', 3),
     'script-body-after-tags.html': ('inline-script', 3),
     'external-script-https.html': ('external-source', 3),
     'external-script-protocol-relative.html': ('external-source', 3),
-    'external-iframe-data.html': ('external-source', 3),
+    'external-iframe-data.html': ('forbidden-markup', 3),
     'element-base.html': ('forbidden-element', 3),
     'element-meta-refresh.html': ('forbidden-element', 3),
-    'element-object.html': ('forbidden-element', 3),
-    'element-embed.html': ('forbidden-element', 3),
+    'element-object.html': ('forbidden-markup', 3),
+    'element-embed.html': ('forbidden-markup', 3),
 }
 JS_CASES = {
     'js-eval-spaced.js': 3, 'js-bare-function.js': 3, 'js-cookie-spaced.js': 3, 'js-eval.js': 3, 'js-new-function.js': 3, 'js-cookie.js': 3, 'js-importscripts.js': 3,
@@ -134,7 +168,7 @@ class StoreValidateTests(SimpleTestCase):
 
     def test_include_with_filter_is_not_a_literal(self):
         errors = lint_one(None, b'{% include "partials/acme-test-card.html"|add:"x" %}')
-        self.assertEqual({e.rule for e in errors}, {'include-target'})
+        self.assertIn('include-target', {e.rule for e in errors})
 
     def test_dictsort_without_dot_is_allowed(self):
         self.assertEqual(lint_one(None, b'{% for x in products|dictsort:"title" %}{{ x }}{% endfor %}'), [])
@@ -166,7 +200,11 @@ class StoreValidateTests(SimpleTestCase):
         self.assertEqual([e.rule for e in errors], ['file-too-large'])
 
     def test_adversarial_512kb_template_lints_quickly(self):
-        for source in ('<a' * 260000, '<a ' * 170000, '<script>' * 60000, '{# #}<a on' * 50000, '<a x="' * 80000):
+        def lines(unit, total=512 * 1024 - 1000, width=8000):
+            row = unit * (width // len(unit)) + '\n'
+            return row * (total // len(row))
+        for source in (lines('<a'), lines('<a '), lines('<script>'), lines('{# #}<a on'), lines('<a x="'),
+                       lines('<a{{ x }}'), lines('a{{ x }}<'), lines('<title>'), lines('<!--'), lines('<b{% if x %}')):
             with self.subTest(source[:12]):
                 started = time.monotonic()
                 lint_one(None, source.encode())
@@ -189,3 +227,25 @@ class StoreValidateTests(SimpleTestCase):
             result = check_store_tag_libraries()
         self.assertEqual([(e.id, e.level) for e in result], [('themes.E001', checks.ERROR)])
         self.assertIn('acme_test_unlisted', result[0].msg)
+
+    def test_unclosed_opener_flood_is_rejected_quickly(self):
+        for source in ('{{' * 260000, '{%' * 260000, '{#' * 260000, ('{{ a }}{{' * 800 + '\n') * 70):
+            with self.subTest(source[:6]):
+                started = time.monotonic()
+                errors = lint_one(None, source.encode())
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.assertTrue({e.rule for e in errors} <= {'line-too-long', 'unclosed-tag'} and errors)
+
+    def test_leading_doctype_and_plain_title_are_allowed(self):
+        self.assertEqual(lint_one(None, b'<!DOCTYPE html>\n<title>ACME-TEST</title><p>x</p>'), [])
+        self.assertEqual(lint_one(None, b'{% load i18n %}\n<!doctype html>\n<p>x</p>'), [])
+
+    def test_translated_plain_text_is_allowed(self):
+        self.assertEqual(lint_one(None, b'{% load i18n %}{% trans "Add to basket" %}{{ _("Basket") }}'), [])
+
+    def test_every_request_input_name_is_denied(self):
+        for name in ('GET', 'POST', 'FILES', 'body', 'META', 'headers', 'COOKIES', 'get_full_path',
+                     'build_absolute_uri', 'path_info'):
+            with self.subTest(name):
+                errors = lint_one(None, ('{{ request.%s }}' % name).encode())
+                self.assertEqual({e.rule for e in errors}, {'variable'})

@@ -35,11 +35,13 @@ logger = logging.getLogger('primzel.themes')
 
 # The brief's names, plus request.environ (the WSGI environ: under runserver it copies os.environ, secrets included),
 # request.headers (Cookie, Authorization), the user's session auth hashes (derived from the password hash) and
-# PaymentMethod's encrypted secret_key / signing_secret_key (decrypted on access; `payment_methods` is an allowed root).
+# PaymentMethod's encrypted secret_key / signing_secret_key (decrypted on access; `payment_methods` is an allowed root),
+# and request input (GET, POST, FILES, body, paths): a store template must not reflect what the shopper sent.
 DENIED_NAMES = frozenset({'objects', 'tenant', 'schema_name', 'session', 'META', 'COOKIES', 'password',
                           'site', 'domain_url', 'domains',
                           'environ', 'headers', 'get_session_auth_hash', 'get_session_auth_fallback_hash',
                           'secret_key', 'signing_secret_key',
+                          'GET', 'POST', 'FILES', 'body', 'get_full_path', 'build_absolute_uri', 'path_info',
                           'values', 'values_list', 'query', 'raw', 'extra', 'iterator', 'in_bulk', 'user_set'})
 
 # Template machinery, settings and modules a lookup may never step into: {{ block.context.dicts }} would reach the

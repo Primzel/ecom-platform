@@ -17,6 +17,7 @@ from django.template import Engine, TemplateSyntaxError
 from django.template.backends.django import get_installed_libraries
 from django.template.base import DebugLexer, Node, NodeList, Template, TokenType
 from django.template.loader_tags import ExtendsNode as LoaderExtendsNode, IncludeNode
+from django.utils.functional import Promise
 
 from apps.themes.safe_template import is_denied_name, iter_filter_expressions, iter_variables
 
@@ -29,12 +30,26 @@ ALWAYS_REFUSED_PREFIXES = ('admin/', 'dashboard/', 'oscar/dashboard/')
 JS_RE = re.compile(r'\beval\s*\(|\bnew\s+Function\s*\(|(?<![\w.])Function\s*\(|document\s*\.\s*cookie'
                    r'|\bimportScripts\s*\(')
 NONCE_RE = re.compile(r'csp_nonce')
-LITERAL_VAR_RE = re.compile(r"""^\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\s*$""", re.S)
+_STR = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""
+# A whole {{ }} that is one string literal, optionally translated: "x", 'x', _("x").
+PURE_LITERAL_RE = re.compile(r'^\s*(?:_\(\s*(' + _STR + r')\s*\)|(' + _STR + r'))\s*$', re.S)
 LITERAL_MARKUP_WORDS = ('script', 'javascript:', 'srcdoc')
-SOURCE_ATTRS = {'script': 'src', 'iframe': 'src', 'object': 'data', 'embed': 'src', 'base': 'href'}
-FORBIDDEN_ELEMENTS = frozenset({'base', 'object', 'embed'})
+FORBIDDEN_ELEMENTS = frozenset({'base'})
+# Elements whose content a browser parses differently from Python's HTMLParser (or hides), so a scan can't vouch for it.
+FORBIDDEN_MARKUP_ELEMENTS = frozenset({'noscript', 'textarea', 'style', 'xmp', 'plaintext', 'iframe', 'object',
+                                       'embed', 'template'})
+# Filters that edit a string literal into something else: {{ "ab"|add:"cd" }} builds text the scan never sees.
+DYNAMIC_LITERAL_FILTERS = frozenset({'add', 'cut', 'slice', 'make_list', 'join', 'center', 'ljust', 'rjust',
+                                     'stringformat'})
+MARKER = '\x00'
+MARKER_TAG_RE = re.compile(r'</?[a-zA-Z0-9]*\x00')
+TITLE_OPEN_RE = re.compile(r'<title\b', re.I)
+OPENER_RE = re.compile(r'\{[{%#]')
+CLOSERS = {'{{': '}}', '{%': '%}', '{#': '#}'}
+MAX_LINE_LENGTH = 8192
 SCHEME_RE = re.compile(r'^(?:[a-z][a-z0-9+.\-]*:|//)')
 CONTROL_RE = re.compile(r'[\x00-\x20\x7f]+')
+WITH_LITERAL_CHARS = frozenset('<>"\'=:')
 
 
 @dataclass(frozen=True)
@@ -76,6 +91,9 @@ def _check_tokens(path, tokens, errors):
         if token.token_type != TokenType.BLOCK:
             continue
         bits = token.contents.split()
+        if bits and bits[0] == 'filter':
+            errors.append(LintError(path, token.lineno, 'dynamic-markup',
+                                    '{% filter %} blocks rewrite rendered markup and are not allowed.'))
         if bits and bits[0] in FORBIDDEN_TAGS:
             errors.append(LintError(path, token.lineno, 'forbidden-tag',
                                     f'{{% {bits[0]} %}} is not allowed in store themes.'))
@@ -155,12 +173,24 @@ def _static_like(node):
     return type(node).__name__ == 'StaticNode' or getattr(func, '__name__', '') == 'theme_static'
 
 
-def _check_literals(path, line, node, expression, errors):
-    """String literals (in {{ }}, filter and tag arguments) may not spell out markup: `{{ "<scr" }}ipt>`."""
-    literals = [expression.var] if isinstance(expression.var, str) else []
-    literals += [arg for _func, args in expression.filters for lookup, arg in args
-                 if not lookup and isinstance(arg, str)]
-    for value in literals:
+def _literal_of(expression):
+    """The string a FilterExpression is made of when it is a plain literal (translated or not), else None."""
+    var = expression.var
+    return _text_of(var) if _text_of(var) is not None else _text_of(getattr(var, 'literal', None))
+
+
+def _text_of(value):
+    """The source text of a plain or translated (lazy) string; None for anything else. A translated literal is
+    judged by its msgid, which is what the theme author wrote."""
+    if isinstance(value, Promise):
+        args = getattr(value, '_proxy____args', None)
+        return str(args[0]) if args and isinstance(args[0], str) else str(value)
+    return str(value) if isinstance(value, str) else None
+
+
+def _check_literals(path, line, node, values, errors):
+    """String literals (plain or translated, in {{ }}, filter and tag arguments) may not spell out markup."""
+    for value in values:
         lowered = value.lower()
         words = () if _static_like(node) else LITERAL_MARKUP_WORDS  # asset paths may be named script.js
         if '<' in value or '>' in value or any(word in lowered for word in words):
@@ -168,6 +198,21 @@ def _check_literals(path, line, node, expression, errors):
                                     'String literals may not contain markup or script keywords '
                                     '(<, >, script, javascript:, srcdoc).'))
             return
+
+
+def _check_dynamic(path, line, node, expression, errors):
+    """Filters that edit a literal into new text, and {% with %}/{% include with %} assignments carrying markup."""
+    if _literal_of(expression) is not None:
+        for func, _args in expression.filters:
+            if getattr(func, '__name__', '') in DYNAMIC_LITERAL_FILTERS:
+                errors.append(LintError(path, line, 'dynamic-markup',
+                                        f'|{func.__name__} may not edit a string literal.'))
+    extra = getattr(node, 'extra_context', None)
+    if isinstance(extra, dict) and any(expression is value for value in extra.values()):
+        value = _literal_of(expression)
+        if value is not None and (WITH_LITERAL_CHARS & set(value) or value.lower().startswith('on')):
+            errors.append(LintError(path, line, 'dynamic-markup',
+                                    'A literal assigned with `with` may not contain < > " \' = : or start with "on".'))
 
 
 def _check_nodes(path, template, own, errors):
@@ -184,10 +229,24 @@ def _check_nodes(path, template, own, errors):
             if bad is not None:
                 errors.append(LintError(path, line, 'variable',
                                         f'Variable lookup {bad!r} is not allowed in store themes.'))
+        literals = [t for t in (_text_of(getattr(v, 'literal', None)) for v in variables) if t is not None]
         for expression in filters:
             _check_filter(path, line, expression, errors)
+            _check_dynamic(path, line, node, expression, errors)
             if id(expression) not in skip:
-                _check_literals(path, line, node, expression, errors)
+                value = _literal_of(expression)
+                literals += [value] if value is not None else []
+                literals += [t for t in (_text_of(arg) for _func, args in expression.filters
+                                         for lookup, arg in args if not lookup) if t is not None]
+        _check_literals(path, line, node, literals, errors)
+
+
+def _literal_text(contents):
+    match = PURE_LITERAL_RE.match(contents)
+    if not match:
+        return None
+    raw = match.group(1) or match.group(2)
+    return re.sub(r'\\(.)', r'\1', raw[1:-1])
 
 
 def _reconstruct(tokens, fill):
@@ -206,12 +265,18 @@ def _reconstruct(tokens, fill):
         elif kind == TokenType.COMMENT:
             text = ''
         elif kind == TokenType.VAR:
-            match = LITERAL_VAR_RE.match(token.contents)
-            text = re.sub(r'\\(.)', r'\1', match.group(1) if match.group(1) is not None else match.group(2)) \
-                if match else fill
+            literal = _literal_text(token.contents)
+            text = fill if literal is None else literal
         else:
             in_comment = bool(bits and bits[0] == 'comment')
             text = '' if in_comment else fill
+            if bits and bits[0] in ('trans', 'translate'):
+                try:
+                    parts = token.split_contents()
+                except TemplateSyntaxError:
+                    parts = []
+                literal = _literal_text(parts[1]) if len(parts) > 1 else None
+                text = fill if literal is None else literal
         if text:
             pieces.append((pos, text, token.lineno))
             out.append(text)
@@ -222,22 +287,28 @@ def _reconstruct(tokens, fill):
 class _MarkupScan(HTMLParser):
     """One tag-aware pass over reconstructed HTML. Collects (line, rule, message) findings."""
 
-    def __init__(self, text, pieces):
+    def __init__(self, text, pieces, allow_doctype=True, check_unclosed=True):
         super().__init__(convert_charrefs=True)
         self.found = []
+        self._text = text
         self._pieces = pieces
         self._starts = [start for start, _text, _line in pieces]
         self._rows = [0] + [i + 1 for i, ch in enumerate(text) if ch == '\n']
         self._script_line = None
+        self._allow_doctype = allow_doctype
+        self._check_unclosed = check_unclosed
+        self._started = False
 
-    def _line(self):
-        row, col = self.getpos()
-        offset = self._rows[min(row, len(self._rows)) - 1] + col
+    def _offset_line(self, offset):
         index = bisect_right(self._starts, offset) - 1
         if index < 0:
             return 1
         start, text, line = self._pieces[index]
         return line + text.count('\n', 0, offset - start)
+
+    def _line(self):
+        row, col = self.getpos()
+        return self._offset_line(self._rows[min(row, len(self._rows)) - 1] + col)
 
     def _add(self, rule, message, line=None):
         self.found.append((line or self._line(), rule, message))
@@ -253,40 +324,86 @@ class _MarkupScan(HTMLParser):
             self._script_line = None
 
     def handle_data(self, data):
-        if self._script_line is not None and data.strip():
-            self._add('inline-script', 'Inline <script> blocks are not allowed. Put the code in a static .js file.',
-                      self._script_line)
+        if self._script_line is not None:
+            if MARKER in data:
+                self._add('dynamic-markup', 'A <script> may not have template output in its body.', self._script_line)
+            elif data.strip():
+                self._add('inline-script', 'Inline <script> blocks are not allowed. Put the code in a static .js '
+                          'file.', self._script_line)
+        if data.replace(MARKER, '').strip():
+            self._started = True
+
+    def handle_comment(self, data):
+        self._add('forbidden-markup', 'HTML comments are not allowed (use {# #}).')
+
+    def handle_decl(self, decl):
+        if not (self._allow_doctype and not self._started and decl.strip().lower() == 'doctype html'):
+            self._add('forbidden-markup', 'Only a leading <!DOCTYPE html> declaration is allowed.')
+
+    def unknown_decl(self, data):
+        self._add('forbidden-markup', 'CDATA sections and declarations are not allowed.')
+
+    def handle_pi(self, data):
+        self._add('forbidden-markup', 'Processing instructions are not allowed.')
 
     def finish(self):
         self.close()
-        if self._script_line is not None:
+        if self._script_line is not None and self._check_unclosed:
             self._add('inline-script', '<script> has no closing tag.', self._script_line)
+        for match in MARKER_TAG_RE.finditer(self._text):
+            self._add('dynamic-markup', 'A tag name may not be built by template output.',
+                      self._offset_line(match.start()))
 
     def _tag(self, tag, attrs, self_closing):
+        self._started = True
         line = self._line()
         values = {}
         for name, value in attrs:
             value = value or ''
             values[name] = value
+            if MARKER in name:
+                self._add('dynamic-markup', 'An attribute name may not be built by template output.', line)
             if name.startswith('on'):
                 self._add('inline-script', f'Inline event handler attribute {name!r} is not allowed.', line)
             if name == 'srcdoc':
                 self._add('inline-script', 'srcdoc documents are not allowed.', line)
             if CONTROL_RE.sub('', value).lower().startswith(('javascript:', 'vbscript:')):
                 self._add('inline-script', 'javascript: and vbscript: URLs are not allowed.', line)
+        if tag in FORBIDDEN_MARKUP_ELEMENTS:
+            self._add('forbidden-markup', f'<{tag}> is not allowed in store themes.', line)
         if tag in FORBIDDEN_ELEMENTS:
             self._add('forbidden-element', f'<{tag}> is not allowed in store themes.', line)
         if tag == 'meta' and CONTROL_RE.sub('', values.get('http-equiv', '')).lower() == 'refresh':
             self._add('forbidden-element', '<meta http-equiv="refresh"> is not allowed in store themes.', line)
-        if tag in ('script', 'iframe'):
-            source = CONTROL_RE.sub('', values.get(SOURCE_ATTRS[tag], '')).lower()
-            if SCHEME_RE.match(source):
-                self._add('external-source', f'<{tag}> may only load files from the theme or the platform.', line)
         if tag == 'script':
+            if SCHEME_RE.match(CONTROL_RE.sub('', values.get('src', '')).lower()):
+                self._add('external-source', '<script> may only load files from the theme or the platform.', line)
             if self_closing:
                 self._add('inline-script', '<script> has no closing tag.', line)
             else:
                 self._script_line = line
+
+
+def _check_title(path, token, errors):
+    """<title> is allowed, but its content must be plain text inside one TEXT token."""
+    text = token.contents
+    lowered = text.lower()
+    pos = 0
+    while (match := TITLE_OPEN_RE.search(text, pos)):
+        gt = text.find('>', match.end())
+        close = lowered.find('</title', gt + 1) if gt != -1 else -1
+        if close == -1 or '<' in text[gt + 1:close]:
+            errors.append(LintError(path, token.lineno + text.count('\n', 0, match.start()), 'forbidden-markup',
+                                    '<title> must hold plain text, opened and closed in the same piece of text.'))
+            return
+        pos = close
+
+
+def _scan(path, text, pieces, errors, **options):
+    scan = _MarkupScan(text, pieces, **options)
+    scan.feed(text)
+    scan.finish()
+    errors.extend(LintError(path, line, rule, message) for line, rule, message in scan.found)
 
 
 def _check_markup(path, source, tokens, errors):
@@ -294,12 +411,39 @@ def _check_markup(path, source, tokens, errors):
     for match in NONCE_RE.finditer(source):
         errors.append(LintError(path, _line_at(newlines, match.start()), 'inline-script',
                                 'The CSP nonce is for platform scripts only.'))
-    for fill in ('', ' '):
+    leading = True  # nothing but tags and whitespace so far: a DOCTYPE is still allowed
+    for token in tokens:
+        if token.token_type == TokenType.TEXT:
+            if '<' in token.contents:
+                _scan(path, token.contents, [(0, token.contents, token.lineno)], errors,
+                      allow_doctype=leading, check_unclosed=False)
+                _check_title(path, token, errors)
+            leading = leading and not token.contents.strip()
+        elif token.token_type == TokenType.VAR:
+            leading = False
+    for fill in ('', ' ', MARKER):
         text, pieces = _reconstruct(tokens, fill)
-        scan = _MarkupScan(text, pieces)
-        scan.feed(text)
-        scan.finish()
-        errors.extend(LintError(path, line, rule, message) for line, rule, message in scan.found)
+        _scan(path, text, pieces, errors)
+
+
+def _check_lines(path, source, errors):
+    """Guards the lexer: Django's tag regex is quadratic on an unclosed `{{`, so refuse those and huge lines first."""
+    bad = False
+    for number, line in enumerate(source.split('\n'), 1):
+        if len(line) > MAX_LINE_LENGTH:
+            bad = True
+            errors.append(LintError(path, number, 'line-too-long', f'Lines may be at most {MAX_LINE_LENGTH} characters.'))
+            continue
+        pos = 0
+        while (match := OPENER_RE.search(line, pos)):
+            end = line.find(CLOSERS[match.group()], match.end())
+            if end == -1:
+                bad = True
+                errors.append(LintError(path, number, 'unclosed-tag',
+                                        f'{match.group()!r} is not closed on the same line.'))
+                break
+            pos = end + 2
+    return bad
 
 
 def _syntax_error(path, exc):
@@ -320,6 +464,8 @@ def _lint_template(path, data, own, errors):
         source = data.decode('utf-8')
     except UnicodeDecodeError:
         errors.append(LintError(path, 1, 'encoding', 'Templates must be UTF-8.'))
+        return
+    if _check_lines(path, source, errors):
         return
     try:
         tokens = DebugLexer(source).tokenize()
