@@ -6,9 +6,10 @@ Actions:
 - store-uploaded themes (store_services): upload, process, scan (result=clean|infected|error), archive, submit, view,
   list (denials only), approve, reject, review_queue;
 - rendering (resolver, loader): preview_denied (a session preview that failed its per-request check, dropped),
-  cache_fallback (a store-tier version could not be served; to_theme/to_version say what was served instead, `-` for
-  platform templates), review_sandbox (a sandbox token accepted), review_sandbox_denied (refused: reason=token|status|
-  expired|schema; never the token itself), review_sandbox_url (a reviewer made a sandbox link).
+  cache_fallback (a store-tier version could not be served; reason=<error class>; to_theme/to_version say what was
+  served instead, `-` for platform templates), review_sandbox (a sandbox token accepted), review_sandbox_denied (a
+  correctly signed token refused: reason=status|expired|schema; never the token itself; unsigned or malformed tokens
+  are a debug log line only), review_sandbox_url (a reviewer made a sandbox link).
 
 `target_id` is the database id that was asked for (a job or version id). It lets denied lookups of another store's ids
 be traced without logging anything else.

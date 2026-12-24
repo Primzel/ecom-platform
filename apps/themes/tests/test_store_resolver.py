@@ -16,6 +16,8 @@ from django.template import Context, Template, TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django_tenants.test.client import TenantClient
 from django_tenants.utils import get_public_schema_name, schema_context
 
 from apps.dashboard.store_themes.constants import FEATURE, PERM_PUBLISH, PERM_UPLOAD
@@ -27,6 +29,7 @@ from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, Them
 from apps.themes.resolver import ActiveThemeMiddleware, pinned_theme, preview_runs_js, resolve
 from apps.themes.testing import platform_superuser
 from apps.themes.tests.test_loader import themed_source
+from apps.themes.tests.test_views import use_plain_storages
 from apps.themes.tests.test_store_services import (StoreServiceTestCase, as_store, enable_store, fake_user,
                                                    set_entitlement, store_user)
 
@@ -255,6 +258,7 @@ class FallbackTests(StoreResolverTestCase):
         fallback = audit_lines(logs, 'cache_fallback')
         self.assertEqual(len(fallback), 1)  # once per request, however many templates load
         self.assertIn('result=error', fallback[0])
+        self.assertIn('reason=ThemeUnavailable', fallback[0])
         self.assertIn(f'to_version={self.v1.version}', fallback[0])
         self.assertIn(str(self.live.pk), warnings.output[0])
         self.assertIn(connection.schema_name, warnings.output[0])
@@ -397,23 +401,26 @@ class ReviewSandboxTests(StoreResolverTestCase):
         self.assertIn(f'tenant_schema={self.tenant.schema_name}', line)
 
     def test_refused_after_15_minutes(self):
-        signed_at = time.time()
+        signed_at = int(time.time())  # signatures carry whole seconds
         with mock.patch('time.time', return_value=signed_at):
             token = review_token(self.submitted.pk)
         with mock.patch('time.time', return_value=signed_at + 901):
             self.assert_refused(make_request(get={'theme_review': token}))
-        with mock.patch('time.time', return_value=signed_at + 899), self.assertLogs('primzel.audit'):
-            self.assertEqual(self.sandbox_resolve(make_request(get={'theme_review': token})).pk, self.submitted.pk)
+        for age in (899, 900):  # inclusive at 900 s, like the session
+            with mock.patch('time.time', return_value=signed_at + age), self.assertLogs('primzel.audit'):
+                self.assertEqual(self.sandbox_resolve(make_request(get={'theme_review': token})).pk,
+                                 self.submitted.pk)
 
     def test_session_expires_15_minutes_after_signing(self):
-        signed_at = time.time()
+        signed_at = int(time.time())  # signatures carry whole seconds
         with mock.patch('time.time', return_value=signed_at):
             token = review_token(self.submitted.pk)
         session = SessionStore()
         with mock.patch('time.time', return_value=signed_at + 600), self.assertLogs('primzel.audit'):
             self.sandbox_resolve(make_request(session=session, get={'theme_review': token}))
-        with mock.patch('time.time', return_value=signed_at + 899):
-            self.assertEqual(self.sandbox_resolve(make_request(session=session)).pk, self.submitted.pk)
+        for age in (899, 900):
+            with mock.patch('time.time', return_value=signed_at + age):
+                self.assertEqual(self.sandbox_resolve(make_request(session=session)).pk, self.submitted.pk)
         with mock.patch('time.time', return_value=signed_at + 901):
             self.assert_refused(make_request(session=session))
         self.assertNotIn(resolver.REVIEW_SESSION_KEY, session)
@@ -430,8 +437,14 @@ class ReviewSandboxTests(StoreResolverTestCase):
         forged = other_token.split(':')[0] + ':' + ':'.join(token.split(':')[1:])
         for bad in (token[:-1] + ('A' if token[-1] != 'A' else 'B'), forged, 'ACME-TEST-not-a-token',
                     TimestampSigner(salt='acme-test-other').sign_object({'v': self.submitted.pk})):
-            with self.subTest(bad=bad[:12]):
-                self.assert_refused(make_request(get={'theme_review': bad}))
+            for on_sandbox in (True, False):
+                with self.subTest(bad=bad[:12], on_sandbox=on_sandbox), override_settings(
+                        THEME_REVIEW_SANDBOX_SCHEMA=SANDBOX), self.assertNoLogs('primzel.audit'), \
+                        self.assertLogs('apps.themes.resolver', 'DEBUG') as debug:
+                    request = make_request(get={'theme_review': bad})
+                    self.assertIsNone(self.sandbox_resolve(request) if on_sandbox else resolve(request))
+                    self.assertFalse(request.theme_review_sandbox)
+                self.assertNotIn(bad, '\n'.join(debug.output))
 
     def test_refused_after_the_version_is_rejected(self):
         session = SessionStore()
@@ -492,3 +505,128 @@ class SandboxUrlTests(StoreResolverTestCase):
             self.assertEqual(check_review_sandbox_schema(), [])
         with override_settings(THEME_REVIEW_SANDBOX_SCHEMA=get_public_schema_name()):
             self.assertEqual([w.id for w in check_review_sandbox_schema()], ['themes.W004'])
+
+
+class StalePreviewKeyTests(StoreResolverTestCase):
+    def test_non_staff_request_drops_a_stale_preview_key(self):
+        version = self.store_version()
+        for user in (AnonymousUser(), store_user('acme-test-customer', PERM_UPLOAD, staff=False)):
+            with self.subTest(user=str(user)):
+                session = SessionStore()
+                session[PREVIEW] = version.pk
+                with self.assertNoLogs('primzel.audit'):
+                    self.assertIsNone(resolve(make_request(user, session)))
+                self.assertNotIn(PREVIEW, session)
+
+
+class OutsideRequestFallbackTests(StoreResolverTestCase):
+    def test_fallback_outside_a_request_is_remembered_briefly(self):
+        live = self.store_version(status=ThemeVersion.STATUS_APPROVED)
+        TenantThemePin.objects.create(tenant=self.tenant, version=live, previous_version=self.v1)
+        with unavailable(live) as ensure, self.assertLogs('primzel.audit') as logs, \
+                self.assertLogs('apps.themes.loader', 'WARNING') as warnings:
+            for _ in range(3):  # e.g. one email rendering several templates, outside any request
+                self.assertEqual(render_to_string('acme_test/hello.html'), 'ACME-TEST one')
+        self.assertEqual(len(audit_lines(logs, 'cache_fallback')), 1)
+        self.assertEqual(len(warnings.output), 1)
+        self.assertEqual([c.args[0].pk for c in ensure.call_args_list].count(live.pk), 1)
+
+
+class ServedVersionContractTests(StoreResolverTestCase):
+    """A full request through the test client: the CSP (Task 11) reads these attributes after ActiveThemeMiddleware."""
+
+    def setUp(self):
+        super().setUp()
+        use_plain_storages(self)
+        self.client = TenantClient(self.tenant)
+        self.url = reverse('catalogue:index')
+
+    def assert_served(self, response, version, tier):
+        request = response.wsgi_request
+        self.assertEqual(request.theme_served_version_id, version.pk if version else None)
+        self.assertEqual(request.theme_served_tier, tier)
+
+    def test_pinned_store_theme(self):
+        live = self.store_version(status=ThemeVersion.STATUS_APPROVED)
+        TenantThemePin.objects.create(tenant=self.tenant, version=live)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assert_served(response, live, Theme.TIER_STORE)
+        self.assertIsNone(response.wsgi_request.theme_preview_js_version_id)
+        self.assertNotIn('no-store', response.get('Cache-Control', ''))
+
+    def test_fallback_to_platform_templates(self):
+        live = self.store_version(status=ThemeVersion.STATUS_APPROVED)
+        TenantThemePin.objects.create(tenant=self.tenant, version=live)
+        with unavailable(live), self.assertLogs('primzel.audit'), self.assertLogs('apps.themes.loader'):
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assert_served(response, None, None)
+
+    def start_preview(self, version, user):
+        self.client.force_login(user)
+        with self.assertLogs('primzel.audit'):
+            self.client.post(reverse('dashboard:themes:chooser'), {'action': 'preview', 'version_id': version.pk})
+        self.assertEqual(self.client.session[PREVIEW], version.pk)
+
+    def test_preview_is_bound_to_the_served_version_and_not_cached(self):
+        TenantThemePin.objects.create(tenant=self.tenant, version=self.v1)
+        preview = self.store_version()
+        self.start_preview(preview, self.uploader)
+        response = self.client.get(self.url)
+        self.assert_served(response, preview, Theme.TIER_STORE)
+        self.assertTrue(response.wsgi_request.theme_preview_runs_js)
+        self.assertEqual(response.wsgi_request.theme_preview_js_version_id, preview.pk)
+        self.assertIn('no-store', response['Cache-Control'])
+
+    def test_missing_preview_package_unbinds_js(self):
+        TenantThemePin.objects.create(tenant=self.tenant, version=self.v1)
+        preview = self.store_version()
+        self.start_preview(preview, self.uploader)
+        with unavailable(preview), self.assertLogs('primzel.audit'), self.assertLogs('apps.themes.loader'):
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        request = response.wsgi_request
+        self.assert_served(response, self.v1, Theme.TIER_PLATFORM)
+        self.assertEqual(request.theme_preview_js_version_id, preview.pk)
+        self.assertNotEqual(request.theme_preview_js_version_id, request.theme_served_version_id)
+
+    def test_publisher_preview_has_no_js_binding(self):
+        preview = self.store_version()
+        self.start_preview(preview, self.publisher)
+        response = self.client.get(self.url)
+        self.assertFalse(response.wsgi_request.theme_preview_runs_js)
+        self.assertIsNone(response.wsgi_request.theme_preview_js_version_id)
+
+    def test_sandbox(self):
+        submitted = self.store_version(status=ThemeVersion.STATUS_SUBMITTED)
+        with override_settings(THEME_REVIEW_SANDBOX_SCHEMA=self.tenant.schema_name), \
+                self.assertLogs('primzel.audit'):
+            response = self.client.get(self.url, {'theme_review': review_token(submitted.pk)})
+        self.assertEqual(response.status_code, 200)
+        self.assert_served(response, submitted, Theme.TIER_STORE)
+        self.assertTrue(response.wsgi_request.theme_review_sandbox)
+        self.assertIsNone(response.wsgi_request.theme_preview_js_version_id)
+        self.assertIn('no-store', response['Cache-Control'])
+
+    def test_sandbox_never_falls_back(self):
+        submitted = self.store_version(status=ThemeVersion.STATUS_SUBMITTED)
+        TenantThemePin.objects.create(tenant=self.tenant, version=self.v1)
+        with override_settings(THEME_REVIEW_SANDBOX_SCHEMA=self.tenant.schema_name), unavailable(submitted), \
+                self.assertLogs('primzel.audit') as logs:
+            response = self.client.get(self.url, {'theme_review': review_token(submitted.pk)})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(b'This theme version could not be loaded for review', response.content)
+        self.assertNotIn(b'ACME-TEST one', response.content)
+        self.assertEqual(audit_lines(logs, 'cache_fallback'), [])
+        self.assertIn('no-store', response['Cache-Control'])
+        self.assertEqual(response.wsgi_request.theme_served_version_id, None)
+
+    def test_sandbox_never_falls_back_in_the_middleware_alone(self):
+        submitted = self.store_version(status=ThemeVersion.STATUS_SUBMITTED)
+        TenantThemePin.objects.create(tenant=self.tenant, version=self.v1)
+        request = make_request(get={'theme_review': review_token(submitted.pk)})
+        with override_settings(THEME_REVIEW_SANDBOX_SCHEMA=self.tenant.schema_name), unavailable(submitted), \
+                self.assertLogs('primzel.audit'):
+            response = ActiveThemeMiddleware(lambda req: render_to_string('acme_test/hello.html'))(request)
+        self.assertEqual(response.status_code, 503)

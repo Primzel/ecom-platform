@@ -28,7 +28,7 @@ Three requirements apply to every part of this design. Each section says how it 
 | # | Decision |
 |---|---|
 | S1 | A store theme may contain **full Django templates, CSS, JS and images**: the same package format as platform themes, with stricter rules. |
-| S2 | New store-schema permissions: `themes.upload_store_theme` (upload, preview, submit) and `themes.publish_store_theme` (make live, roll back). Both need `is_staff` too. Store superusers hold them automatically (Django's `has_perm` passes every check for active superusers); other staff get them through groups. |
+| S2 | New store-schema permissions: `themes.upload_store_theme` (upload, preview, submit) and `themes.publish_store_theme` (make live, roll back, preview). Preview needs either permission; theme JS runs in a preview only for the staff user who uploaded that version. Both need `is_staff` too. Store superusers hold them automatically (Django's `has_perm` passes every check for active superusers); other staff get them through groups. |
 | S3 | **A platform admin approves every version** before shoppers can see it. |
 | S4 | Gated by the subscription tier: feature `custom_themes`, plus per-tier limits. |
 | S5 | Approach A: store themes are a new **`store` tier in the existing theme registry**, not a parallel system. The cache, loader, asset publishing, pin, preview, rollback and audit code are reused. |
@@ -227,7 +227,7 @@ catalogue listing page, checked by a benchmark test, and an **unchanged query co
 | Action | Permission | Allowed when |
 |---|---|---|
 | Upload new version | `upload_store_theme` | tier feature on, under the limits |
-| Preview | `upload_store_theme` | `installed`, `submitted`, `approved` |
+| Preview | `upload_store_theme` or `publish_store_theme` (JS only for the uploader) | `installed`, `submitted`, `approved` |
 | Submit for review | `upload_store_theme` | `installed` |
 | Make live | `publish_store_theme` | `approved` (reuses the pin service; a stale `lock_version` gets a 409) |
 | Roll back | `publish_store_theme` | a previous pin exists |

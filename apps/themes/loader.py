@@ -13,10 +13,19 @@ than silently rendering another theme). A store-tier version falls back instead,
 of a store's theme: to the store's live pin (when the failing version was a preview), then the pin's previous
 version, each only if it still passes the pin rules (approved, allowed for this store and, for a store theme, owned by
 it), then the platform templates. The fallback is logged (version id and schema), audited once per request
-(`cache_fallback result=error`) and remembered for the rest of the request, so {% theme_static %} follows it. It costs
-queries only when ensure() has failed.
+(`cache_fallback result=error reason=<error class>`) and remembered for the rest of the request, so {% theme_static %}
+follows it. It costs queries only when ensure() has failed. Outside a request (emails, commands) the fallback is
+remembered per thread for OUTSIDE_REQUEST_MEMO_SECONDS, so one render logs and audits it once ({% theme_static %} does
+not follow it there).
+
+A reviewer sandbox render never falls back: ReviewSandboxUnavailable propagates and the middleware answers 503.
+
+Every resolution is recorded with resolver.record_served(), which becomes `request.theme_served_version_id` and
+`request.theme_served_tier` (the CSP contract; see apps.themes.resolver).
 """
 import logging
+import threading
+import time
 
 from django.core.exceptions import SuspiciousFileOperation
 from django.db import connection
@@ -27,30 +36,59 @@ from django_tenants.utils import get_public_schema_name
 
 from apps.themes.audit import audit
 from apps.themes.cache import get_cache
-from apps.themes.errors import ThemeError
+from apps.themes.errors import ReviewSandboxUnavailable, ThemeError
 from apps.themes.models import Theme
-from apps.themes.resolver import active_theme, request_fallbacks
+from apps.themes.resolver import active_theme, is_sandbox_render, record_served, request_fallbacks
 from apps.themes.safe_template import StoreTierTemplate
 
 logger = logging.getLogger(__name__)
 
 _TRUSTED_TIERS = frozenset({Theme.TIER_PLATFORM, Theme.TIER_PARTNER})
+OUTSIDE_REQUEST_MEMO_SECONDS = 30
+_outside = threading.local()
 
 
 def _templates_dir(theme_version):
     return str(get_cache().ensure(theme_version) / 'templates')
 
 
+def _outside_memo():
+    memo = getattr(_outside, 'entries', None)
+    if memo is None:
+        memo = _outside.entries = {}
+    return memo
+
+
 def _serving(theme_version):
-    """(the version actually served, its template folders). Platform templates only: (None, [])."""
+    """(the version actually served, its template folders), recorded for the request. Platform templates: (None, [])."""
+    served, dirs = _resolve_dirs(theme_version)
+    record_served(served)
+    return served, dirs
+
+
+def _resolve_dirs(theme_version):
     if theme_version is None:
         return None, []
+    outside_key = None
+    if request_fallbacks() is None:  # outside a request: a recent fallback for this version is reused
+        outside_key = (getattr(connection, 'schema_name', '-'), theme_version.pk)
+        entry = _outside_memo().get(outside_key)
+        if entry is not None and entry[0] >= time.monotonic():
+            return entry[1], entry[2]
     try:
         return theme_version, [_templates_dir(theme_version)]
-    except ThemeError:
+    except ThemeError as error:
         if theme_version.theme.tier in _TRUSTED_TIERS:
             raise  # platform and partner versions keep raising
-        return _fall_back(theme_version)
+        if is_sandbox_render():
+            record_served(None)
+            logger.warning('Store theme version %s under review is unavailable on schema %s.', theme_version.pk,
+                           getattr(connection, 'schema_name', '-'))
+            raise ReviewSandboxUnavailable('The theme version under review could not be loaded.') from error
+        served, dirs = _fall_back(theme_version, error)
+        if outside_key is not None:
+            _outside_memo()[outside_key] = (time.monotonic() + OUTSIDE_REQUEST_MEMO_SECONDS, served, dirs)
+        return served, dirs
 
 
 def _pinnable(tenant, theme_version):
@@ -65,7 +103,7 @@ def _pinnable(tenant, theme_version):
     return ThemeVersion.objects.for_store(tenant).filter(pk=theme_version.pk).exists()
 
 
-def _fall_back(failed):
+def _fall_back(failed, error):
     from apps.themes.models import TenantThemePin
     tenant = getattr(connection, 'tenant', None)
     schema = getattr(connection, 'schema_name', '-')
@@ -89,7 +127,8 @@ def _fall_back(failed):
     if fallbacks is not None:
         fallbacks[failed.pk] = served
     audit('cache_fallback', theme=failed.theme.name, version=failed.version, result='error',
-          to_theme=served.theme.name if served else '-', to_version=served.version if served else '-')
+          reason=type(error).__name__, to_theme=served.theme.name if served else '-',
+          to_version=served.version if served else '-')
     return served, dirs
 
 

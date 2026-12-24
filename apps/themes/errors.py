@@ -60,3 +60,8 @@ class UploadRejected(ThemeError):
 
 class LimitExceeded(ThemeError):
     """A subscription limit (upload rate, number of themes, versions kept) would be exceeded."""
+
+
+class ReviewSandboxUnavailable(ThemeUnavailable):
+    """The store version under review in the sandbox could not be loaded. Never falls back to another version: the
+    middleware answers 503 instead, so a reviewer never approves what they did not see."""

@@ -22,28 +22,47 @@ into the sandbox session with its absolute expiry so navigation inside the sandb
 
 ActiveThemeMiddleware resolves once per request and stores the result in a context variable, which the template
 loader and {% theme_static %} read. Outside a request (emails from Celery, management commands) the store's pin is
-used, never a preview. The middleware also sets on the request, for the CSP (apps.dashboard.integrations):
-- `theme_preview_runs_js`: True only for the uploader previewing their own store-tier version (preview_runs_js);
-- `theme_review_sandbox`: True for a reviewer sandbox render (its JS policy is the CSP's decision; never the above).
+used, never a preview.
+
+Request contract (read by the CSP, apps.dashboard.integrations, which runs outside this middleware, after the context
+variables are reset; every attribute is always set by the time the response leaves this middleware):
+- `theme_preview_runs_js` (bool): True only for the uploader previewing their own store-tier version (preview_runs_js);
+- `theme_preview_js_version_id` (int or None): the version id that decision was made for. JS may be allowed only when
+  this equals `theme_served_version_id`: if the loader fell back to another version, the binding no longer matches;
+- `theme_review_sandbox` (bool): a reviewer sandbox render (its JS policy is the CSP's; never the preview JS rule);
+- `theme_served_version_id` (int or None) and `theme_served_tier` (str or None): the version whose templates the
+  loader actually used (after any fallback); None for platform templates. When no template was loaded, the resolved
+  version. Recorded by the loader in this request's state, copied onto the request before the state is reset.
+Preview and sandbox responses get never-cache headers. A sandbox render whose package cannot be loaded never falls
+back: the response is a plain 503.
 """
 import contextvars
+import logging
 import time
 
 from django.conf import settings
 from django.core import signing
 from django.db import connection
+from django.http import HttpResponse
+from django.http.response import HttpResponseBase
+from django.utils.cache import add_never_cache_headers
 from django_tenants.utils import get_public_schema_name
 
 from apps.themes.audit import audit
+from apps.themes.errors import ReviewSandboxUnavailable
 from apps.themes.manifest import semver_key
 from apps.themes.models import Theme, ThemeVersion
+
+logger = logging.getLogger(__name__)
 
 _UNSET = object()
 
 _active = contextvars.ContextVar('active_theme', default=_UNSET)
-# Per-request map of a theme version id that could not be served to the version served instead (None: platform
-# templates). Set to a fresh dict by the middleware; None outside a request. Filled only by the loader's fallback.
-_fallbacks = contextvars.ContextVar('theme_fallbacks', default=None)
+# Per-request state, a fresh dict set by the middleware (None outside a request):
+# - fallbacks: theme version id that could not be served -> version served instead (None: platform templates);
+# - sandbox: this is a reviewer sandbox render (the loader must not fall back);
+# - served: the version whose templates the loader last used (None: platform templates), _UNSET until then.
+_state = contextvars.ContextVar('theme_request_state', default=None)
 
 PREVIEWABLE_STORE_STATUSES = (ThemeVersion.STATUS_INSTALLED, ThemeVersion.STATUS_SUBMITTED,
                               ThemeVersion.STATUS_APPROVED)
@@ -51,7 +70,8 @@ REVIEWABLE_STATUSES = (ThemeVersion.STATUS_SUBMITTED, ThemeVersion.STATUS_APPROV
 REVIEW_PARAM = 'theme_review'
 REVIEW_SESSION_KEY = 'theme_review_sandbox'
 REVIEW_SALT = 'themes.review'
-REVIEW_MAX_AGE = 15 * 60
+REVIEW_MAX_AGE = 15 * 60  # inclusive: valid while now - signed_at <= REVIEW_MAX_AGE (token and session alike)
+REVIEW_UNAVAILABLE = 'This theme version could not be loaded for review.'
 _MAX_TOKEN_CHARS = 256
 
 
@@ -101,7 +121,10 @@ def _preview_theme(request, tenant):
     if session is None or user is None:
         return None
     raw = session.get(PREVIEW_SESSION_KEY)
-    if raw is None or not (user.is_authenticated and user.is_active and user.is_staff):
+    if raw is None:
+        return None
+    if not (user.is_authenticated and user.is_active and user.is_staff):
+        session.pop(PREVIEW_SESSION_KEY, None)  # stale (logged out, demoted): drop it before any banner logic
         return None
     pk, reason = _int_id(raw), None
     if pk is None:
@@ -147,19 +170,30 @@ def sign_review_token(version_pk):
     return signing.TimestampSigner(salt=REVIEW_SALT).sign_object({'v': version_pk})
 
 
-def _unsign_review_token(token):
-    """(version id, absolute expiry in epoch seconds) for a valid, unexpired token, else None."""
+def _expired(expires):
+    return int(time.time()) > expires
+
+
+def _read_review_token(token):
+    """(version id, absolute expiry in epoch seconds) for a correctly signed token (expired or not), else None.
+    Only the HMAC is checked here: no query."""
     if not isinstance(token, str) or not token or len(token) > _MAX_TOKEN_CHARS:
         return None
     signer = signing.TimestampSigner(salt=REVIEW_SALT)
     try:
-        data = signer.unsign_object(token, max_age=REVIEW_MAX_AGE)
+        data = signer.unsign_object(token)  # signature only; the age is checked by the caller (inclusive)
         signed_at = signing.b62_decode(token.rsplit(signer.sep, 2)[-2])  # authentic: the signature covers it
-    except Exception:  # any malformed, tampered or expired token is refused, never a 500
+    except Exception:  # any malformed or tampered token is refused, never a 500
         return None
     if not isinstance(data, dict) or set(data) != {'v'} or _int_id(data['v']) is None:
         return None
     return data['v'], signed_at + REVIEW_MAX_AGE
+
+
+def _unsigned_token_ignored():
+    # Unsigned or malformed tokens are noise anyone can send: a debug line only, never the token.
+    logger.debug('Ignored a theme review token that is not correctly signed on schema %s.',
+                 getattr(connection, 'schema_name', '-'))
 
 
 def _reviewable(pk):
@@ -179,11 +213,16 @@ def _review_sandbox_theme(request):
     query = getattr(request, 'GET', None)
     token = query.get(REVIEW_PARAM) if query is not None else None
     if token:
-        claim = _unsign_review_token(token)
+        claim = _read_review_token(token)
         if claim is None:
-            _sandbox_denied(session, 'token')
+            if session is not None:
+                session.pop(REVIEW_SESSION_KEY, None)
+            _unsigned_token_ignored()
             return None
         pk, expires = claim
+        if _expired(expires):
+            _sandbox_denied(session, 'expired', pk)
+            return None
         version = _reviewable(pk)
         if version is None:
             _sandbox_denied(session, 'status', pk)
@@ -197,7 +236,7 @@ def _review_sandbox_theme(request):
         return None
     pk = _int_id(claim.get('v')) if isinstance(claim, dict) else None
     expires = claim.get('exp') if isinstance(claim, dict) else None
-    if pk is None or not isinstance(expires, int) or isinstance(expires, bool) or expires <= time.time():
+    if pk is None or not isinstance(expires, int) or isinstance(expires, bool) or _expired(expires):
         _sandbox_denied(session, 'expired', pk)
         return None
     version = _reviewable(pk)
@@ -213,9 +252,11 @@ def is_review_sandbox():
 
 # --- resolution ---------------------------------------------------------------------------------------------------
 
-def _set_flags(request, *, runs_js=False, sandbox=False):
+def _set_flags(request, *, runs_js=False, js_version_id=None, sandbox=False, uncacheable=False):
     request.theme_preview_runs_js = runs_js
+    request.theme_preview_js_version_id = js_version_id if runs_js else None
     request.theme_review_sandbox = sandbox
+    request._theme_uncacheable = uncacheable
 
 
 def resolve(request):
@@ -227,15 +268,20 @@ def resolve(request):
     if is_review_sandbox():
         version = _review_sandbox_theme(request)
         if version is not None:
-            _set_flags(request, sandbox=True)
+            _set_flags(request, sandbox=True, uncacheable=True)
             return version
     else:
         query = getattr(request, 'GET', None)
-        if query is not None and query.get(REVIEW_PARAM):
-            audit('review_sandbox_denied', result='denied', reason='schema')  # never the token itself
+        token = query.get(REVIEW_PARAM) if query is not None else None
+        if token:
+            claim = _read_review_token(token)  # HMAC only, no query
+            if claim is None:
+                _unsigned_token_ignored()
+            else:
+                audit('review_sandbox_denied', result='denied', reason='schema', target_id=claim[0])
     version = _preview_theme(request, tenant)
     if version is not None:
-        _set_flags(request, runs_js=preview_runs_js(request, version))
+        _set_flags(request, runs_js=preview_runs_js(request, version), js_version_id=version.pk, uncacheable=True)
         return version
     return pinned_theme(tenant)
 
@@ -246,15 +292,28 @@ def active_theme():
     value = _active.get()
     if value is _UNSET:
         return pinned_theme()
-    fallbacks = _fallbacks.get()
-    if fallbacks and value is not None and value.pk in fallbacks:
-        return fallbacks[value.pk]
+    state = _state.get()
+    if state and value is not None and value.pk in state['fallbacks']:
+        return state['fallbacks'][value.pk]
     return value
 
 
 def request_fallbacks():
     """This request's fallback map (version id -> served version or None), or None outside a request."""
-    return _fallbacks.get()
+    state = _state.get()
+    return state['fallbacks'] if state is not None else None
+
+
+def is_sandbox_render():
+    state = _state.get()
+    return bool(state and state['sandbox'])
+
+
+def record_served(version):
+    """Called by the loader with the version whose templates it uses (None: platform templates)."""
+    state = _state.get()
+    if state is not None:
+        state['served'] = version
 
 
 def is_previewing(request):
@@ -271,9 +330,31 @@ class ActiveThemeMiddleware:
 
     def __call__(self, request):
         token = _active.set(resolve(request))
-        fallbacks_token = _fallbacks.set({})
+        state = {'fallbacks': {}, 'sandbox': bool(getattr(request, 'theme_review_sandbox', False)), 'served': _UNSET}
+        state_token = _state.set(state)
         try:
-            return self.get_response(request)
+            try:
+                response = self.get_response(request)
+            except ReviewSandboxUnavailable:  # direct callers; real requests go through process_exception
+                response = review_unavailable_response()
+            if getattr(request, '_theme_uncacheable', False) and isinstance(response, HttpResponseBase):
+                add_never_cache_headers(response)
+            return response
         finally:
-            _fallbacks.reset(fallbacks_token)
+            served = state['served'] if state['served'] is not _UNSET else active_theme()
+            request.theme_served_version_id = served.pk if served is not None else None
+            request.theme_served_tier = served.theme.tier if served is not None else None
+            _state.reset(state_token)
             _active.reset(token)
+
+    def process_exception(self, request, exception):
+        if isinstance(exception, ReviewSandboxUnavailable):
+            return review_unavailable_response()
+        return None
+
+
+def review_unavailable_response():
+    """Plain text, no template: a template load would only hit the unavailable version again."""
+    response = HttpResponse(REVIEW_UNAVAILABLE, status=503, content_type='text/plain; charset=utf-8')
+    add_never_cache_headers(response)
+    return response
