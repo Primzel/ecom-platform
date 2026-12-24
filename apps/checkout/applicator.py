@@ -1,4 +1,4 @@
-from decimal import Decimal as D
+from decimal import ROUND_HALF_UP, Decimal as D
 
 from oscar.apps.checkout import applicator
 
@@ -19,11 +19,9 @@ class SurchargeApplicator(applicator.SurchargeApplicator):
         payment_method = allowed_payment_methods().filter(pk=as_int(self.get_payment_method())).first()
         if payment_method is None or payment_method.charges <= 0:
             return ()
+        # ``charges`` is in major units, like the basket. The currency factor converts to a gateway's minor
+        # units and is applied only at the gateway (#77).
+        fee = D(payment_method.charges).quantize(D('0.01'), rounding=ROUND_HALF_UP)
         return (
-            FlatCharge(
-                name=payment_method.title,
-                code=payment_method.payment_gateway.slug,
-                excl_tax=D(payment_method.charges * payment_method.currency_factory),
-                incl_tax=D(payment_method.charges * payment_method.currency_factory)
-            ),
+            FlatCharge(name=payment_method.title, code=payment_method.payment_gateway.slug, excl_tax=fee, incl_tax=fee),
         )

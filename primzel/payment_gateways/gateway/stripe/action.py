@@ -2,6 +2,7 @@ import stripe
 from django.http import HttpResponse
 from oscar.apps.order.models import PaymentEvent, Order, PaymentEventType
 
+from primzel.payment_gateways.gateway.stripe.amounts import to_major_units
 from primzel.payment_gateways.gateway.stripe.enums import PaymentEventTypeEnum
 
 
@@ -30,7 +31,7 @@ def ipn_callback(request, payment_method, *args, **kwargs):
         oscar_order = Order.objects.get(basket__id=metadata.basket_id)
         payment_event = PaymentEvent(
             order=oscar_order,
-            amount=payment_intent.amount / payment_method.currency_factory,
+            amount=to_major_units(payment_intent.amount, payment_method.currency_factory),
             event_type=event_type,
             reference=event.id
         )

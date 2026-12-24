@@ -1,6 +1,7 @@
 import stripe
 
 from apps.payment.models import SourceType
+from primzel.payment_gateways.gateway.stripe.amounts import to_minor_units
 
 
 class Client():
@@ -27,6 +28,6 @@ class Client():
         source_type, is_created = SourceType.objects.get_or_create(name=payment_method.title)
         stripe_client = Client(**dict(api_key=payment_method.secret_key))
         stripe_client.create_intent(stripe_token=stripe_token,
-                                    amount=int(total.incl_tax * payment_method.currency_factory),
+                                    amount=to_minor_units(total.incl_tax, payment_method.currency_factory),
                                     currency=total.currency, metadata=dict(basket_id=request.basket.id))
         return source_type, is_created
