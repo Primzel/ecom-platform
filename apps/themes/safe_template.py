@@ -56,8 +56,19 @@ _QUERYSET_TYPES = (models.QuerySet, BaseManager, RawQuerySet)
 # last_login, reverse relations, …) is refused: a store template sees only the shopper's own basic details.
 USER_ANY_LOOKUPS = frozenset({'is_authenticated', 'is_anonymous', 'first_name', 'get_short_name'})
 USER_SELF_LOOKUPS = frozenset({'last_name', 'email', 'get_full_name', 'username'})
-# The request's user (lazy, not forced) for the store template being rendered, kept on the Context object.
+# The shopper: the user of the real request (Context.request, set by RequestContext; templates can't write it), lazy
+# and not forced. No real request (plain Context: emails, Celery) means no shopper. Kept on the Context object.
 REQUEST_USER_ATTR = 'primzel_store_request_user'
+# Identity of the trusted personal-data roots (user, order, basket) as the outermost store render received them.
+TRUSTED_ROOTS_ATTR = 'primzel_store_trusted_roots'
+
+# Personal-data field names. Allowed only when the lookup's root is the shopper's own object (PERSONAL_DATA_ROOTS,
+# by identity with what the outermost store render received; `request` only if it is the real request), on a Django
+# form (field access) or, for `name`, on catalogue/checkout display objects (_name_types). Refused anywhere else,
+# including names a template binds itself ({% for r in … %}, {% with o=order %}).
+PERSONAL_DATA_FIELDS = frozenset({'email', 'guest_email', 'phone_number', 'phone', 'mobile', 'name'})
+PERSONAL_DATA_ROOTS = frozenset({'user', 'request', 'order', 'basket'})
+_type_cache = {}
 
 # What a store template sees of `payment_methods`: a projection, never PaymentMethod objects (their encrypted
 # secret_key / signing_secret_key decrypt on access). Plus payment_gateway as {'slug': …} for the gateway partials.
@@ -100,9 +111,44 @@ def _unsafe_queryset(value):
 
 
 def _user_types():
-    from django.contrib.auth import get_user_model
-    from django.contrib.auth.models import AnonymousUser
-    return (get_user_model(), AnonymousUser)
+    """(User model, AnonymousUser), resolved once per process."""
+    types = _type_cache.get('user')
+    if types is None:
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import AnonymousUser
+        types = _type_cache['user'] = (get_user_model(), AnonymousUser)
+    return types
+
+
+def _name_types():
+    """Objects whose `name` is display data, not personal data: catalogue models, form fields, shipping methods and
+    surcharges. Resolved once per process."""
+    types = _type_cache.get('name')
+    if types is None:
+        from django.forms.boundfield import BoundField
+        from oscar.core.loading import get_class, get_model
+        types = _type_cache['name'] = (
+            get_model('catalogue', 'Product'), get_model('catalogue', 'Category'),
+            get_model('catalogue', 'ProductClass'), get_model('catalogue', 'Option'),
+            get_model('catalogue', 'ProductAttribute'), get_model('partner', 'Partner'),
+            get_model('offer', 'Range'), BoundField,
+            get_class('shipping.methods', 'Base'), get_class('checkout.surcharges', 'BaseSurcharge'),
+        )
+    return types
+
+
+def _is_trusted_root(context, name, value):
+    if name == 'request':
+        return value is not None and value is getattr(context, 'request', None)
+    trusted = getattr(context, TRUSTED_ROOTS_ATTR, None) or {}
+    return name in trusted and trusted[name] is value
+
+
+def _personal_lookup_allowed(current, part, trusted_root):
+    from django.forms import BaseForm
+    if trusted_root or isinstance(current, BaseForm):
+        return True
+    return part == 'name' and isinstance(current, _name_types())
 
 
 def _is_request_user(context, user):
@@ -202,8 +248,11 @@ class SafeVariable(Variable):
     def _resolve_lookup(self, context):
         current = context
         try:  # catch-all for silent variable failures
+            trusted_root = False
             for index, bit in enumerate(self.lookups):
                 if is_denied_name(bit):
+                    return self._refuse(context, bit)
+                if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted_root):
                     return self._refuse(context, bit)
                 if isinstance(current, _QUERYSET_TYPES) and not (bit in QUERYSET_ALLOWED_LOOKUPS or bit.isdigit()):
                     return self._refuse(context, bit)
@@ -229,6 +278,8 @@ class SafeVariable(Variable):
                             raise VariableDoesNotExist('Failed lookup for key [%s] in %r', (bit, current))
                 if _blocked(current, is_root=index == 0):
                     return self._refuse(context, bit)
+                if index == 0:
+                    trusted_root = bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current)
                 if callable(current):
                     if getattr(current, 'do_not_call_in_templates', False):
                         pass
@@ -295,14 +346,20 @@ class SafeFilterExpression(FilterExpression):
                         obj = string_if_invalid
         else:
             obj = self.var
-        # The resolved variable was already checked by SafeVariable (every Variable here is one); literals are text.
+        # The resolved variable was already checked for shared data by SafeVariable (every Variable here is one).
+        # Another user is refused here, before any filter or tag can turn them into text (|lower, firstof, cycle…).
+        if _holds_other_user(context, obj):
+            return _log_refusal(context, self.token, 'user')
         for func, args in self.filters:
             arg_vals = []
             for lookup, arg in args:
                 if not lookup:
                     arg_vals.append(mark_safe(arg))
                 else:
-                    arg_vals.append(arg.resolve(context))
+                    value = arg.resolve(context)
+                    if _holds_other_user(context, value):
+                        return _log_refusal(context, self.token, 'user')
+                    arg_vals.append(value)
             if getattr(func, 'expects_localtime', False):
                 obj = template_localtime(obj, context.use_tz)
             if getattr(func, 'needs_autoescape', False):
@@ -313,7 +370,7 @@ class SafeFilterExpression(FilterExpression):
                 obj = mark_safe(new_obj)
             else:
                 obj = new_obj
-            if _blocked(obj, is_root=False):
+            if _blocked(obj, is_root=False) or _holds_other_user(context, obj):
                 return _log_refusal(context, self.token, getattr(func, '__name__', 'filter'))
         return obj
 
@@ -445,7 +502,6 @@ class StoreTierTemplate(Template):
         # Lazy values (user, csrf_token) are not forced here: that could add a query or set the CSRF cookie. If one
         # wraps shared data, SafeVariable refuses it when the template uses it.
         flat = context.flatten()
-        request_user = getattr(flat.get('request'), 'user', None)  # a lazy user stays lazy here
         hidden = {name: '' for name, value in flat.items()
                   if name not in allowed or (not isinstance(value, LazyObject) and holds_shared(value))}
         # One pushed dict shadows every other name ('' renders empty and is falsy), so platform templates this one
@@ -456,12 +512,19 @@ class StoreTierTemplate(Template):
             # Lazy (identity checks only, so an outer projection isn't forced): no query unless the template uses it.
             hidden['payment_methods'] = SimpleLazyObject(lambda: project_payment_methods(flat_methods))
         previous = getattr(context, STORE_TEMPLATE_ATTR, None)
-        previous_user = getattr(context, REQUEST_USER_ATTR, None)
         setattr(context, STORE_TEMPLATE_ATTR, getattr(self.origin, 'name', None) or self.name)
-        setattr(context, REQUEST_USER_ATTR, request_user)
+        # Shopper and trusted roots are set once, by the outermost store render, and never from context values a
+        # template could rebind ({% include … with request=… %}). A lazy user stays lazy here.
+        outermost = getattr(context, TRUSTED_ROOTS_ATTR, None) is None
+        if outermost:
+            setattr(context, REQUEST_USER_ATTR, getattr(getattr(context, 'request', None), 'user', None))
+            setattr(context, TRUSTED_ROOTS_ATTR, {name: flat[name] for name in PERSONAL_DATA_ROOTS - {'request'}
+                                                  if name in flat and name not in hidden})
         try:
             with context.push(hidden):
                 return super()._render(context)
         finally:
             setattr(context, STORE_TEMPLATE_ATTR, previous)
-            setattr(context, REQUEST_USER_ATTR, previous_user)
+            if outermost:
+                setattr(context, REQUEST_USER_ATTR, None)
+                setattr(context, TRUSTED_ROOTS_ATTR, None)

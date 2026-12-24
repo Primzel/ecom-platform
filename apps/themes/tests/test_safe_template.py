@@ -35,6 +35,13 @@ def store_render(source, context, engine=None):
     return StoreTierTemplate(source, engine=engine or django_engine()).render(Context(context))
 
 
+def request_render(source, context, request, engine=None):
+    """Render like a view does: the real request is the Context's `request` attribute (RequestContext sets it)."""
+    ctx = Context(context)
+    ctx.request = request
+    return StoreTierTemplate(source, engine=engine or django_engine()).render(ctx)
+
+
 def fake_request(tenant, **extra):
     values = dict(tenant=tenant, session={'acme_test_key': SECRET}, environ={'ACME_TEST_SECRET': SECRET},
                   headers={'Cookie': 'sessionid=' + SECRET}, META={'HTTP_COOKIE': SECRET}, COOKIES={'s': SECRET},
@@ -579,7 +586,7 @@ class QuerysetAndPaymentLeakTests(ClearLogOnceMixin, TenantTestCase):
                          '|')
 
 
-class UserLookupTests(ClearLogOnceMixin, TenantTestCase):
+class UserRows(ClearLogOnceMixin, TenantTestCase):
     """Fix round 3: a store template sees only the logged-in shopper's own basic details. Other users: first name
     and authentication flags only. Real rows: a second user in a group and an Oscar review by that user."""
 
@@ -608,10 +615,18 @@ class UserLookupTests(ClearLogOnceMixin, TenantTestCase):
         from django.utils.functional import SimpleLazyObject
         user = self.me if user is None else user
         lazy = SimpleLazyObject(lambda: user)
-        return {'user': lazy, 'request': SimpleNamespace(user=lazy, GET={}), 'product': self.product}
+        self.request = SimpleNamespace(user=lazy, GET={})
+        return {'user': lazy, 'request': self.request, 'product': self.product}
 
-    def render(self, source, user=None):
-        return store_render(source, self.context(user))
+    def render(self, source, user=None, engine=None, extra=None):
+        values = self.context(user)
+        values.update(extra or {})
+        return request_render(source, values, self.request, engine=engine)
+
+
+
+class UserLookupTests(UserRows):
+    """Fix round 3 rules over the rows above."""
 
     def test_other_users_details_never_render(self):
         for source in ('{{ user.groups.first.user_set.all.0.email }}',
@@ -653,3 +668,87 @@ class UserLookupTests(ClearLogOnceMixin, TenantTestCase):
 
     def test_user_set_is_a_denied_name(self):
         self.assertIn('user_set', safe_template.DENIED_NAMES)
+
+
+class UserBypassTests(UserRows):
+    """Fix round 4: text-producing filters and tags, spoofed `request`, and personal-data field names."""
+
+    def setUp(self):
+        super().setUp()
+        from oscar.core.loading import get_model
+        ProductReview = get_model('reviews', 'ProductReview')
+        ProductReview.objects.create(product=self.product, user=None, name='ACME-TEST Reviewer',
+                                     email='acme-test-reviewer@example.test', score=4, title='ACME-TEST anon',
+                                     body='ACME-TEST body', status=ProductReview.APPROVED)
+
+    def assert_no_other(self, rendered):
+        self.assertNotIn('acme-test-other', rendered)
+        self.assertNotIn('ACME-OTHER', rendered)
+
+    def test_filters_and_tags_never_turn_another_user_into_text(self):
+        reviews = '{% for r in product.reviews.all %}{% if r.user %}'
+        for body in ('{{ r.user|lower }}', '{{ r.user|slugify }}', '{{ r.user|upper }}', '{{ r.user|stringformat:"s" }}',
+                     '{% firstof r.user %}', '{% cycle r.user "x" %}', '{{ "x"|add:r.user }}',
+                     '{{ r.user|default:"none" }}', '{% with u=r.user %}{{ u }}{% endwith %}'):
+            with self.subTest(body=body):
+                self.assert_no_other(self.render(reviews.replace('{% if r.user %}', '') + body + '{% endfor %}'))
+        users = [self.other, self.me]
+        for source in ('{{ users|join:"," }}', '{{ users|first }}', '{{ users|last|lower }}',
+                       '{% regroup product.reviews.all by user as g %}{{ g|join:"," }}'
+                       '{% for x in g %}{{ x.grouper }}{% endfor %}'):
+            with self.subTest(source=source):
+                self.assert_no_other(self.render(source, extra={'users': users}))
+        self.assertEqual(self.render('{{ user|lower }}'), 'acme-test-me')
+
+    def test_a_rebound_request_is_not_the_shopper(self):
+        engine = Engine()
+        engine.template_loaders = [StoreAwareLocMem(engine, {
+            'store/inner.html': '[{{ request.user.email }}|{{ request.user.username }}]'})]
+        for source in ('{% for r in product.reviews.all %}{% include "store/inner.html" with request=r %}{% endfor %}',
+                       '{% for r in product.reviews.all %}{% with request=r %}{% include "store/inner.html" %}'
+                       '{% endwith %}{% endfor %}'):
+            with self.subTest(source=source):
+                rendered = self.render(source, engine=engine)
+                self.assert_no_other(rendered)
+        self.assertEqual(self.render('{% include "store/inner.html" %}', engine=engine),
+                         '[acme-test-me@example.test|acme-test-me]')
+
+    def test_no_real_request_means_no_shopper(self):
+        rendered = store_render('{{ user.email }}|{{ request.user.email }}|{{ user.first_name }}',
+                                {'user': self.me, 'request': SimpleNamespace(user=self.me)})
+        self.assertEqual(rendered, '||Ada')
+
+    def test_personal_fields_only_from_the_shoppers_own_roots(self):
+        self.assertEqual(self.render('{% for r in product.reviews.all %}[{{ r.email }}|{{ r.name }}]{% endfor %}'),
+                         '[|][|]')
+        order = SimpleNamespace(email='acme-test-me@example.test', guest_email='acme-test-guest@example.test',
+                                shipping_address=SimpleNamespace(phone_number='+1-555-ACME-TEST',
+                                                                 name='Ada ACME-TEST'),
+                                user=self.other)
+        extra = {'order': order}
+        self.assertEqual(self.render('{{ order.email }}|{{ order.guest_email }}|{{ order.shipping_address.phone_number }}|'
+                                     '{{ order.shipping_address.name }}', extra=extra),
+                         'acme-test-me@example.test|acme-test-guest@example.test|+1-555-ACME-TEST|Ada ACME-TEST')
+        self.assertEqual(self.render('{% with o=order %}{{ o.email }}|{{ o.shipping_address.phone_number }}'
+                                     '{% endwith %}', extra=extra), '|')
+        # The user allow-list still applies under a trusted root.
+        self.assertEqual(self.render('{{ order.user.email }}|{{ order.user.first_name }}', extra=extra), '|Bo')
+        # A rebound trusted name is not trusted.
+        self.assertEqual(self.render('{% for r in product.reviews.all %}{% with order=r %}{{ order.email }}'
+                                     '{% endwith %}{% endfor %}'), '')
+
+    def test_catalogue_names_and_form_fields_still_render(self):
+        from django import forms
+        from apps.dashboard.configurable_menu.tests.utils import make_category
+
+        class AcmeTestForm(forms.Form):
+            email = forms.EmailField()
+            name = forms.CharField()
+
+        category = make_category('ACME-TEST Category')
+        extra = {'category': category, 'form': AcmeTestForm(),
+                 'products': [SimpleNamespace(name='ACME-TEST not catalogue')]}
+        self.assertEqual(self.render('{{ category.name }}|{{ product.product_class.name }}|'
+                                     '{% for f in form %}{{ f.name }};{% endfor %}|{{ form.email.name }}|'
+                                     '{% for p in products %}{{ p.name }}{% endfor %}', extra=extra),
+                         'ACME-TEST Category|ACME-TEST Class|email;name;|email|')
