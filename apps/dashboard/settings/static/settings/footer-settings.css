@@ -1,0 +1,2 @@
+/* Storefront footer page. Bootstrap's .d-flex would otherwise beat the hidden attribute. */
+.footer-settings [hidden] { display: none !important; }

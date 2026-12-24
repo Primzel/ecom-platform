@@ -6,8 +6,8 @@ check the editor's version (409 on mismatch) and bump it.
 import logging
 
 from django import forms
-from django.core.exceptions import ValidationError
-from django.db import connection, transaction
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Max
 from django.utils.translation import gettext as _, gettext_lazy
 from oscar.core.loading import get_model
@@ -40,6 +40,17 @@ def audit(action, user, menu_id, item_id=None):
 
 
 _form_errors = form_errors
+
+
+def _require_staff(user):
+    """Data-layer authorisation, in addition to the views': allow active staff only, deny everything else."""
+    if user is None or not (user.is_authenticated and user.is_active and user.is_staff):
+        raise PermissionDenied
+
+
+def _audit_on_commit(action, user, menu_id, item_id=None):
+    """Audit inside a transaction: the line is written only if the change commits."""
+    transaction.on_commit(lambda: audit(action, user, menu_id, item_id))
 
 
 def _lock_menu(menu_id, version):
@@ -115,7 +126,20 @@ def build_nav_tree(menu):
     return roots
 
 
+def build_footer_tree(menu):
+    """The storefront footer's links. Top-level items with visible children become columns (heading and links);
+    top-level items without them go in the bottom link row. Levels below the second are not shown."""
+    columns, links = [], []
+    for node in build_nav_tree(menu):
+        if node['children']:
+            columns.append(dict(node, children=[dict(child, children=[]) for child in node['children']]))
+        else:
+            links.append(node)
+    return {'columns': columns, 'links': links}
+
+
 def create_menu(data, user):
+    _require_staff(user)
     form = MenuForm({'title': data.get('title', '')})
     if not form.is_valid():
         raise InvalidData(_form_errors(form))
@@ -125,21 +149,49 @@ def create_menu(data, user):
 
 
 def update_menu(menu_id, data, user):
+    _require_staff(user)
+    try:
+        return _update_menu(menu_id, data, user)
+    except IntegrityError:
+        # Another request set the footer or primary menu at the same moment (single-footer/primary constraints).
+        raise StaleMenuError()
+
+
+def _update_menu(menu_id, data, user):
     with transaction.atomic():
         menu = Menu.objects.select_for_update().get(pk=menu_id)
+        # Refuse before any write or audit line, so a rolled-back request leaves no audit trail.
+        if data.get('make_primary') is True and not menu.is_primary and menu.is_footer:
+            raise ActionError(_('This menu is the footer menu. Remove it from the footer first.'))
+        if 'make_footer' in data:
+            if not isinstance(data['make_footer'], bool):
+                raise InvalidData({'make_footer': [_('Send true or false.')]})
+            asks_primary = data.get('make_primary') is True and not menu.is_primary
+            if data['make_footer'] is True and not menu.is_footer and (menu.is_primary or asks_primary):
+                raise ActionError(_('The primary menu cannot also be the footer menu.'))
         if 'title' in data:
             form = MenuForm({'title': data.get('title') or ''}, instance=menu)
             if not form.is_valid():
                 raise InvalidData(_form_errors(form))
             form.save()
-            audit('menu_renamed', user, menu.pk)
+            _audit_on_commit('menu_renamed', user, menu.pk)
         if data.get('make_primary') is True and not menu.is_primary:
             menu.make_primary()
-            audit('menu_set_primary', user, menu.pk)
+            _audit_on_commit('menu_set_primary', user, menu.pk)
+        if 'make_footer' in data:
+            make_footer = data['make_footer']
+            if make_footer and not menu.is_footer:
+                menu.make_footer()
+                _audit_on_commit('menu_set_footer', user, menu.pk)
+            elif not make_footer and menu.is_footer:
+                menu.is_footer = False
+                menu.save(update_fields=['is_footer', 'updated_at'])
+                _audit_on_commit('menu_unset_footer', user, menu.pk)
     return menu
 
 
 def delete_menu(menu_id, user):
+    _require_staff(user)
     with transaction.atomic():
         menu = Menu.objects.select_for_update().get(pk=menu_id)
         count = MenuItem.objects.filter(patner_menu=menu).count()
@@ -149,6 +201,7 @@ def delete_menu(menu_id, user):
 
 
 def create_item(menu_id, version, data, user, parent_id=None):
+    _require_staff(user)
     with transaction.atomic():
         menu = _lock_menu(menu_id, version)
         parent = _get_item(menu, parent_id) if parent_id is not None else None
@@ -166,6 +219,7 @@ def create_item(menu_id, version, data, user, parent_id=None):
 
 
 def update_item(menu_id, item_id, version, data, user):
+    _require_staff(user)
     with transaction.atomic():
         menu = _lock_menu(menu_id, version)
         item = _get_item(menu, item_id)
@@ -179,6 +233,7 @@ def update_item(menu_id, item_id, version, data, user):
 
 
 def move_item(menu_id, item_id, version, target_id, position, user):
+    _require_staff(user)
     with transaction.atomic():
         menu = _lock_menu(menu_id, version)
         item = _get_item(menu, item_id)
@@ -208,6 +263,7 @@ def move_item(menu_id, item_id, version, target_id, position, user):
 
 
 def delete_item(menu_id, item_id, version, user):
+    _require_staff(user)
     with transaction.atomic():
         menu = _lock_menu(menu_id, version)
         item = _get_item(menu, item_id)
@@ -220,6 +276,7 @@ def delete_item(menu_id, item_id, version, user):
 
 def set_item_image(menu_id, item_id, version, image, user):
     """Replace an item's image with an uploaded file, or remove it when `image` is None."""
+    _require_staff(user)
     with transaction.atomic():
         menu = _lock_menu(menu_id, version)
         item = _get_item(menu, item_id)

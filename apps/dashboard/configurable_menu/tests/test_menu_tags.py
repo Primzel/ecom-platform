@@ -3,6 +3,7 @@ from unittest import mock
 from django.core.cache import cache
 from django.db import connection
 from django.template import Context, Template
+from django_tenants.utils import get_public_schema_name
 
 from apps.dashboard.configurable_menu import services
 from apps.dashboard.configurable_menu.templatetags import menu_tags
@@ -100,3 +101,60 @@ class EggsThemeTests(TenantTestCase):
                          'href="/acme-test/grandchild/"'):
             self.assertIn(expected, html)
         self.assertNotIn('ACME-TEST Hidden', html)
+
+
+EMPTY_FOOTER = {'columns': [], 'links': []}
+
+
+class FooterMenuTreeTagTests(TenantTestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = make_user('acme-test-staff', staff=True)
+
+    def footer_menu(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        menu.make_footer()
+        return menu
+
+    def test_no_footer_menu_gives_nothing(self):
+        make_item(make_menu(title='ACME-TEST Primary', primary=True))
+        self.assertEqual(menu_tags.footer_menu_tree(), EMPTY_FOOTER)
+
+    def test_items_with_children_are_columns_and_leaves_are_links(self):
+        menu = self.footer_menu()
+        shop = make_item(menu, name='ACME-TEST Shop')
+        eggs = make_item(menu, name='ACME-TEST Eggs', parent=shop)
+        make_item(menu, name='ACME-TEST Too deep', parent=eggs)
+        make_item(menu, name='ACME-TEST Privacy', link_url='/acme-test/privacy/')
+        tree = menu_tags.footer_menu_tree()
+        self.assertEqual([c['label'] for c in tree['columns']], ['ACME-TEST Shop'])
+        self.assertEqual([l['label'] for l in tree['columns'][0]['children']], ['ACME-TEST Eggs'])
+        self.assertEqual(tree['columns'][0]['children'][0]['children'], [])
+        self.assertEqual([(l['label'], l['url']) for l in tree['links']],
+                         [('ACME-TEST Privacy', '/acme-test/privacy/')])
+
+    def test_public_schema_has_no_footer_menu_and_no_queries(self):
+        self.footer_menu()
+        with mock.patch.object(menu_tags, 'connection', mock.Mock(schema_name=get_public_schema_name())):
+            with self.assertNumQueries(0):
+                self.assertEqual(menu_tags.footer_menu_tree(), {'columns': [], 'links': []})
+
+    def test_cache_key_includes_schema_and_version(self):
+        menu = self.footer_menu()
+        self.assertEqual(menu_tags.footer_menu_cache_key(menu),
+                         'menus:{}:footer:{}'.format(connection.schema_name, menu.version))
+
+    def test_tree_is_cached_until_the_menu_changes(self):
+        menu = self.footer_menu()
+        make_item(menu, name='ACME-TEST First')
+        menu.touch()
+        with mock.patch.object(menu_tags, 'build_footer_tree', wraps=services.build_footer_tree) as build:
+            menu_tags.footer_menu_tree()
+            menu_tags.footer_menu_tree()
+            self.assertEqual(build.call_count, 1)
+            menu.refresh_from_db()
+            services.create_item(menu.pk, menu.version, {'name': 'ACME-TEST Second', 'link_type': 'url',
+                                                         'link_url': '/acme-test/2/', 'is_public': True}, self.user)
+            links = [l['label'] for l in menu_tags.footer_menu_tree()['links']]
+            self.assertEqual(build.call_count, 2)
+        self.assertEqual(links, ['ACME-TEST First', 'ACME-TEST Second'])

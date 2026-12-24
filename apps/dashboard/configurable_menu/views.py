@@ -26,11 +26,13 @@ class MenuListView(StaffRequiredMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['menus'] = Menu.objects.annotate(item_count=Count('menu')).order_by('-is_primary', 'title')
+        ctx['menus'] = Menu.objects.annotate(item_count=Count('menu')).order_by('-is_primary', '-is_footer', 'title')
         ctx['strings'] = {
             'confirmDelete': _('Delete the menu "%(title)s" and all its items? This cannot be undone.'),
             'confirmDeletePrimary': _('"%(title)s" is the primary menu. Deleting it leaves the store without a '
                                       'menu. Delete it and all its items?'),
+            'confirmDeleteFooter': _('"%(title)s" is the footer menu. Deleting it removes the links from the '
+                                     "store's footer. Delete it and all its items?"),
             'failed': _('Something went wrong. Please try again.'),
         }
         return ctx
@@ -45,7 +47,7 @@ class MenuCreateView(JsonApiView):
 class MenuUpdateView(JsonApiView):
     def handle(self, request, data, menu_id):
         menu = services.update_menu(menu_id, data, request.user)
-        return {'id': menu.pk, 'title': menu.title, 'is_primary': menu.is_primary}
+        return {'id': menu.pk, 'title': menu.title, 'is_primary': menu.is_primary, 'is_footer': menu.is_footer}
 
 
 class MenuDeleteView(JsonApiView):
@@ -90,6 +92,8 @@ class MenuEditorView(StaffRequiredMixin, DetailView):
                 'more': _('More actions'), 'expand': _('Expand'), 'collapse': _('Collapse'),
             },
         }
+        menu = self.object
+        ctx['footer_too_deep'] = menu.is_footer and MenuItem.objects.filter(patner_menu=menu, depth__gt=2).exists()
         return ctx
 
 

@@ -1,4 +1,8 @@
-from django.db import connection
+from unittest import mock
+
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError, connection
 
 from apps.dashboard.configurable_menu import services
 from apps.dashboard.configurable_menu.tests.utils import (TenantTestCase, Menu, MenuItem, make_category, make_item, make_menu,
@@ -170,3 +174,124 @@ class LongLabelTests(ServiceTestCase):
         item.refresh_from_db()
         self.assertEqual(item.name, name)
         self.assertLessEqual(len(item.slug), MenuItem._meta.get_field('slug').max_length)
+
+
+class FooterMenuServiceTests(ServiceTestCase):
+    def test_set_and_clear_the_footer_menu(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        menu.refresh_from_db()
+        self.assertTrue(menu.is_footer)
+        services.update_menu(menu.pk, {'make_footer': False}, self.user)
+        menu.refresh_from_db()
+        self.assertFalse(menu.is_footer)
+
+    def test_primary_and_footer_stay_separate(self):
+        primary = make_menu(title='ACME-TEST Primary')
+        primary.make_primary()
+        with self.assertRaises(services.ActionError):
+            services.update_menu(primary.pk, {'make_footer': True}, self.user)
+        footer = make_menu(title='ACME-TEST Footer')
+        footer.make_footer()
+        # A refused request must not log a rename that was rolled back.
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            with self.assertRaises(services.ActionError):
+                services.update_menu(footer.pk, {'title': 'ACME-TEST Renamed', 'make_primary': True}, self.user)
+        footer.refresh_from_db()
+        # The whole request is refused: the rename is rolled back too.
+        self.assertEqual((footer.title, footer.is_primary, footer.is_footer), ('ACME-TEST Footer', False, True))
+
+    def test_primary_and_footer_in_one_request_is_refused_cleanly(self):
+        menu = make_menu(title='ACME-TEST Both')
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            with self.assertRaises(services.ActionError):
+                services.update_menu(menu.pk, {'make_primary': True, 'make_footer': True}, self.user)
+        menu.refresh_from_db()
+        self.assertEqual((menu.is_primary, menu.is_footer), (False, False))
+
+    def test_make_footer_must_be_true_or_false(self):
+        with self.assertRaises(services.InvalidData) as ctx:
+            services.update_menu(self.menu.pk, {'make_footer': 'yes'}, self.user)
+        self.assertIn('make_footer', ctx.exception.errors)
+
+    def test_footer_changes_are_audited_with_ids_only(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        with self.assertLogs('primzel.audit', 'INFO') as logs, self.captureOnCommitCallbacks(execute=True):
+            services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        self.assertIn('action=menu_set_footer menu_id={}'.format(menu.pk), logs.output[0])
+        self.assertNotIn('ACME-TEST Footer', logs.output[0])
+
+
+class MenuStaffCheckTests(ServiceTestCase):
+    def denied_users(self):
+        inactive = make_user('acme-test-inactive', staff=True)
+        inactive.is_active = False
+        inactive.save()
+        return [None, AnonymousUser(), make_user('acme-test-customer'), inactive]
+
+    def test_update_menu_denies_everyone_but_active_staff(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        for user in self.denied_users():
+            with self.subTest(user=user):
+                with self.assertRaises(PermissionDenied):
+                    services.update_menu(menu.pk, {'make_footer': True}, user)
+        menu.refresh_from_db()
+        self.assertFalse(menu.is_footer)
+
+    def test_create_menu_denies_everyone_but_active_staff(self):
+        before = Menu.objects.count()
+        for user in self.denied_users():
+            with self.subTest(user=user):
+                with self.assertRaises(PermissionDenied):
+                    services.create_menu({'title': 'ACME-TEST Nope'}, user)
+        self.assertEqual(Menu.objects.count(), before)
+
+    def test_every_other_write_is_denied_too(self):
+        item = make_item(self.menu)
+        version = self.version()
+        calls = [lambda u: services.delete_menu(self.menu.pk, u),
+                 lambda u: services.create_item(self.menu.pk, version, item_data(), u),
+                 lambda u: services.update_item(self.menu.pk, item.pk, version, item_data(), u),
+                 lambda u: services.move_item(self.menu.pk, item.pk, version, None, None, u),
+                 lambda u: services.delete_item(self.menu.pk, item.pk, version, u),
+                 lambda u: services.set_item_image(self.menu.pk, item.pk, version, None, u)]
+        users = self.denied_users()
+        for call in calls:
+            for user in users:
+                with self.subTest(user=user):
+                    with self.assertRaises(PermissionDenied):
+                        call(user)
+        self.assertTrue(Menu.objects.filter(pk=self.menu.pk).exists())
+        self.assertTrue(MenuItem.objects.filter(pk=item.pk).exists())
+
+
+class MenuAuditAndConflictTests(ServiceTestCase):
+    def test_update_menu_audits_only_after_commit(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        with self.assertNoLogs('primzel.audit', 'INFO'):  # nothing is logged while the transaction is open
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        self.assertEqual(len(callbacks), 1)
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            callbacks[0]()
+        self.assertIn('action=menu_set_footer', logs.output[0])
+
+    def test_a_rolled_back_update_menu_logs_nothing(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        with self.assertNoLogs('primzel.audit', 'INFO'):
+            with self.captureOnCommitCallbacks(execute=True):
+                with mock.patch.object(Menu, 'make_footer', side_effect=IntegrityError):
+                    with self.assertRaises(services.ConflictError):
+                        services.update_menu(menu.pk, {'title': 'ACME-TEST Renamed', 'make_footer': True},
+                                             self.user)
+        menu.refresh_from_db()
+        self.assertEqual(menu.title, 'ACME-TEST Footer')
+
+    def test_a_concurrent_footer_change_is_a_conflict_not_a_server_error(self):
+        menu = make_menu(title='ACME-TEST Footer')
+        with mock.patch.object(Menu, 'make_footer', side_effect=IntegrityError):
+            with self.assertRaises(services.ConflictError):
+                services.update_menu(menu.pk, {'make_footer': True}, self.user)
+        with mock.patch.object(Menu, 'make_primary', side_effect=IntegrityError):
+            with self.assertRaises(services.ConflictError):
+                services.update_menu(menu.pk, {'make_primary': True}, self.user)

@@ -88,6 +88,15 @@ class ApiTests(ViewTestCase):
         super().setUp()
         self.client.force_login(self.staff)
 
+    def test_footer_menu_from_the_list(self):
+        response = self.post_json('menu-update', {'make_footer': True}, self.menu.pk)
+        self.assertEqual(response.json()['is_footer'], True)
+        page = self.client.get(reverse(NS + 'menu-list'))
+        self.assertContains(page, 'data-footer="1"')
+        self.assertContains(page, 'data-action="unset-footer"')
+        self.assertNotContains(page, 'data-action="make-primary"')
+        self.assertEqual(self.post_json('menu-update', {'make_primary': True}, self.menu.pk).status_code, 400)
+
     def test_item_flow_create_update_move_delete(self):
         data = {'name': 'ACME-TEST A', 'link_type': 'url', 'link_url': '/a/', 'is_public': True,
                 'open_in_new_tab': False}
@@ -155,6 +164,17 @@ class ApiTests(ViewTestCase):
         self.assertRedirects(response, reverse(NS + 'menu-list'), status_code=301)
         response = self.client.get('/dashboard/partner-configurable-menu/{}/menuitems'.format(self.menu.pk))
         self.assertRedirects(response, reverse(NS + 'menu-editor', args=(self.menu.pk,)), status_code=301)
+
+    def test_editor_explains_the_footer_rule_and_warns_when_too_deep(self):
+        self.menu.make_footer()
+        top = make_item(self.menu, name='ACME-TEST Top')
+        child = make_item(self.menu, name='ACME-TEST Child', parent=top)
+        page = self.client.get(reverse(NS + 'menu-editor', args=(self.menu.pk,)))
+        self.assertContains(page, 'data-role="footer-hint"')
+        self.assertNotContains(page, 'data-role="footer-too-deep"')
+        make_item(self.menu, name='ACME-TEST Grandchild', parent=child)
+        page = self.client.get(reverse(NS + 'menu-editor', args=(self.menu.pk,)))
+        self.assertContains(page, 'data-role="footer-too-deep"')
 
 
 def png_bytes():

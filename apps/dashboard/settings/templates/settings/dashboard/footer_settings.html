@@ -1,0 +1,128 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n static %}
+
+{% block title %}{% trans "Storefront footer" %} | {{ block.super }}{% endblock %}
+
+{% block extrastyles %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'settings/footer-settings.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{% trans "Storefront footer" %}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Storefront footer" %}{% endblock %}
+
+{% block dashboard_content %}
+<div id="footer-settings" class="footer-settings"
+     data-data-url="{% url 'dashboard:store_settings:store-settings-footer-data' %}"
+     data-save-url="{% url 'dashboard:store_settings:store-settings-footer' %}">
+    {% csrf_token %}
+    <div class="alert" data-role="toast" role="status" aria-live="polite" hidden></div>
+    <div class="alert alert-warning d-flex align-items-center" data-role="stale" role="alert" hidden>
+        <span class="mr-auto">{% trans "The footer was changed by someone else. Reload to see it; your changes have not been saved." %}</span>
+        <button type="button" class="btn btn-sm btn-warning ml-3" data-action="reload">{% trans "Reload" %}</button>
+    </div>
+
+    <form data-role="form" novalidate>
+        <div class="card mb-3">
+            <div class="card-header">{% trans "Links" %}</div>
+            <div class="card-body">
+                {% if footer_menu %}
+                    <p class="mb-0">{% blocktrans with title=footer_menu.title %}Footer links come from the menu "{{ title }}".{% endblocktrans %}
+                        <a href="{{ footer_menu.get_absolute_url }}">{% trans "Edit the footer menu" %}</a></p>
+                {% else %}
+                    <p class="mb-0">{% trans "No footer menu yet. On the navigation menus page, choose \"Use in footer\" for a menu." %}
+                        <a href="{% url 'dashboard:configurable_menu:menu-list' %}">{% trans "Navigation menus" %}</a></p>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header d-flex align-items-center">
+                <span class="mr-auto">{% trans "Promise boxes" %}</span>
+                <button type="button" class="btn btn-sm btn-outline-primary" data-action="add-feature">+ {% trans "Add box" %}</button>
+            </div>
+            <div class="card-body">
+                <p class="small text-muted">{% blocktrans %}Up to {{ max_features }} short promises, such as delivery or returns. Only add promises your store keeps.{% endblocktrans %}</p>
+                <div data-role="features"></div>
+                <div class="invalid-feedback d-block" data-error-for="features"></div>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header">{% trans "Social links" %}</div>
+            <div class="card-body">
+                {% for key, label, icon in networks %}
+                    <div class="form-group">
+                        <label for="social-{{ key }}">{{ label }}</label>
+                        <input type="url" id="social-{{ key }}" name="social_{{ key }}" class="form-control" maxlength="{{ url_max }}" placeholder="https://">
+                    </div>
+                {% endfor %}
+                <small class="form-text text-muted">{% trans "Links must start with https://. Only networks with a link are shown." %}</small>
+                <div class="invalid-feedback d-block" data-error-for="social_links"></div>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header">{% trans "Other blocks" %}</div>
+            <div class="card-body">
+                <div class="custom-control custom-checkbox">
+                    <input type="checkbox" class="custom-control-input" id="show-account-links" name="show_account_links">
+                    <label class="custom-control-label" for="show-account-links">{% trans "Account links for signed-in customers" %}</label>
+                </div>
+                <div class="custom-control custom-checkbox">
+                    <input type="checkbox" class="custom-control-input" id="show-contact" name="show_contact">
+                    <label class="custom-control-label" for="show-contact">{% trans "Support phone and sender email from Store settings" %}</label>
+                    <small class="form-text text-muted">{% trans "Shown publicly in the storefront footer." %}</small>
+                </div>
+                <div class="custom-control custom-checkbox mb-3">
+                    <input type="checkbox" class="custom-control-input" id="show-payment-methods" name="show_payment_methods">
+                    <label class="custom-control-label" for="show-payment-methods">{% trans "Names of the payment methods you accept" %}</label>
+                </div>
+                <div class="form-group mb-0">
+                    <label for="copyright-text">{% trans "Copyright line" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                    <input type="text" id="copyright-text" name="copyright_text" class="form-control" maxlength="{{ copyright_max }}">
+                    <small class="form-text text-muted">{% trans "Leave empty for \"© year store name. All rights reserved.\"" %}</small>
+                    <div class="invalid-feedback d-block" data-error-for="copyright_text"></div>
+                </div>
+            </div>
+        </div>
+        <div class="invalid-feedback d-block mb-3" data-error-for="__all__"></div>
+        <button type="button" class="btn btn-primary" data-action="save">{% trans "Save" %}</button>
+    </form>
+
+    <template id="footer-feature-template">
+        <div class="form-row align-items-center border rounded p-2 mb-2" data-role="feature">
+            <div class="col-md-3">
+                <select class="form-control form-control-sm" data-name="icon" aria-label="{% trans 'Icon' %}">
+                    {% for icon in icons %}<option value="{{ icon }}">{{ icon }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <input class="form-control form-control-sm" data-name="title" maxlength="{{ title_max }}" placeholder="{% trans 'Title' %}" aria-label="{% trans 'Title' %}">
+            </div>
+            <div class="col-md-4">
+                <input class="form-control form-control-sm" data-name="text" maxlength="{{ text_max }}" placeholder="{% trans 'Text (optional)' %}" aria-label="{% trans 'Text' %}">
+            </div>
+            <div class="col-md-2 text-right">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-action="feature-up" aria-label="{% trans 'Move up' %}">&uarr;</button>
+                <button type="button" class="btn btn-sm btn-outline-danger" data-action="feature-remove" aria-label="{% trans 'Remove box' %}">&times;</button>
+            </div>
+        </div>
+    </template>
+</div>
+{{ strings|json_script:"footer-settings-strings" }}
+{{ config|json_script:"footer-settings-config" }}
+{% endblock %}
+
+{% block extrascripts %}
+    {{ block.super }}
+    <script src="{% static 'settings/footer-settings.js' %}"></script>
+{% endblock %}

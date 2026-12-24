@@ -20,5 +20,7 @@ class SettingsConfig(OscarDashboardConfig):
             path('data/', views.SettingsDataView.as_view(), name='store-settings-data'),
             path('logo/', views.LogoView.as_view(), name='store-settings-logo'),
             path('test-email/', views.TestEmailView.as_view(), name='store-settings-test-email'),
+            path('footer/', views.FooterSettingsView.as_view(), name='store-settings-footer'),
+            path('footer/data/', views.FooterDataView.as_view(), name='store-settings-footer-data'),
         ]
         return self.post_process_urls(urls)

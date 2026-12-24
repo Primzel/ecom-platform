@@ -17,6 +17,7 @@ develop-eggs/
 dist/
 downloads/
 eggs/
+!themes/eggs/
 .eggs/
 lib/
 lib64/

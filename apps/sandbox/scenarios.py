@@ -195,6 +195,10 @@ SEEDED_EMAIL_DOMAIN = '@example.test'
 FLAT_PAGES = [
     {'url': '/acme-test/about/', 'title': 'ACME-TEST About', 'minimal': False,
      'content': '<p>ACME-TEST synthetic page. Not real content.</p>', 'purpose': 'Menu link to a flat page'},
+    {'url': '/acme-test/privacy/', 'title': 'ACME-TEST Privacy', 'minimal': True,
+     'content': '<p>ACME-TEST synthetic page. Not a real policy.</p>', 'purpose': 'Footer bottom-row link'},
+    {'url': '/acme-test/terms/', 'title': 'ACME-TEST Terms', 'minimal': True,
+     'content': '<p>ACME-TEST synthetic page. Not real terms.</p>', 'purpose': 'Footer bottom-row link'},
 ]
 
 
@@ -231,7 +235,35 @@ MENUS = [
     {'title': 'ACME-TEST Secondary menu', 'primary': False,
      'purpose': 'Not primary: never shown on the storefront', 'items': [
          item('Secondary only', ('url', '/'), 'Must not appear in the storefront menu')]},
+    {'title': 'ACME-TEST Footer menu', 'footer': True, 'minimal': True,
+     'purpose': 'Footer menu: items with children are columns, items without are the bottom row', 'items': [
+         item('Shop', ('category', 'Clothing'), 'Footer column heading', minimal=True, children=[
+             item('Eggs', ('category', 'Eggs'), 'Footer column link', minimal=True),
+             item('Hoodies', ('category', 'Hoodies'), 'Footer column link', minimal=True)]),
+         item('Help', ('url', '/'), 'Second footer column', minimal=True, children=[
+             item('Contact', ('url', '/'), 'Footer column link', minimal=True, children=[
+                 item('Third level', ('url', '/'), 'Deeper than the footer shows: not rendered')])]),
+         item('Privacy', ('page', '/acme-test/privacy/'), 'Bottom-row link', minimal=True),
+         item('Terms', ('page', '/acme-test/terms/'), 'Bottom-row link', minimal=True),
+     ]},
 ]
+
+# Footer settings for the eggs footer. ``copyright_text`` starts with ACME-TEST: that is how the seeder knows the
+# row is its own (it never changes or deletes a store's own footer settings).
+FOOTER = {
+    'copyright_text': 'ACME-TEST © Sandbox store. Not a real shop.',
+    'show_account_links': True,
+    'show_contact': True,
+    'show_payment_methods': True,
+    'features': [
+        {'icon': 'delivery', 'title': 'ACME-TEST Delivery', 'text': 'Synthetic promise box. Not a real offer.'},
+        {'icon': 'support', 'title': 'ACME-TEST Support', 'text': 'Synthetic promise box.'},
+        {'icon': 'card', 'title': XSS_TEXT[:60], 'text': 'Title is escaped'},
+    ],
+    'social_links': {'facebook': 'https://example.test/acme-test/facebook',
+                     'instagram': 'https://example.test/acme-test/instagram',
+                     'x': 'https://example.test/acme-test/x'},
+}
 
 
 # Banners. ``slug`` is where the theme shows it ('main-banner' = eggs catalogue page). Slides are keyed by their

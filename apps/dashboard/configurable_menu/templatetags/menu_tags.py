@@ -1,10 +1,12 @@
-"""Storefront navigation: {% menu_tree as menu_items %} gives the primary menu as a nested list."""
+"""Storefront navigation: {% menu_tree as menu_items %} gives the primary menu as a nested list;
+{% footer_menu_tree as footer_menu %} gives the footer menu as columns and bottom links."""
 from django import template
 from django.core.cache import cache
 from django.db import connection
+from django_tenants.utils import get_public_schema_name
 from oscar.core.loading import get_model
 
-from apps.dashboard.configurable_menu.services import build_nav_tree
+from apps.dashboard.configurable_menu.services import build_footer_tree, build_nav_tree
 
 register = template.Library()
 Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
@@ -26,6 +28,27 @@ def menu_tree():
     tree = cache.get(key)
     if tree is None:
         tree = build_nav_tree(menu)
+        cache.set(key, tree, CACHE_TIMEOUT)
+    return tree
+
+
+def footer_menu_cache_key(menu):
+    # The schema keeps stores apart; the version changes on every menu edit.
+    return 'menus:{}:footer:{}'.format(connection.schema_name, menu.version)
+
+
+@register.simple_tag(name='footer_menu_tree')
+def footer_menu_tree():
+    """The footer menu as {'columns': [...], 'links': [...]}; both empty when the store has no footer menu."""
+    if connection.schema_name == get_public_schema_name():
+        return {'columns': [], 'links': []}  # The public schema has no tenant tables.
+    menu = Menu.objects.filter(is_footer=True).first()
+    if menu is None:
+        return {'columns': [], 'links': []}
+    key = footer_menu_cache_key(menu)
+    tree = cache.get(key)
+    if tree is None:
+        tree = build_footer_tree(menu)
         cache.set(key, tree, CACHE_TIMEOUT)
     return tree
 

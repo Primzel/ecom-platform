@@ -3,10 +3,11 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.utils.translation import gettext as _, gettext_lazy
 from django.views import View
+from oscar.core.loading import get_model
 
 from apps.dashboard.ajax import JsonApiView, StaffRequiredMixin, api_response, error_response
-from apps.dashboard.settings import services
-from apps.dashboard.settings.models import Setting
+from apps.dashboard.settings import footer, footer_services, services
+from apps.dashboard.settings.models import FooterSettings, Setting
 
 TEMPLATE = 'settings/dashboard/store_settings.html'
 LOGO_PRESETS = [
@@ -79,3 +80,47 @@ class TestEmailView(JsonApiView):
 
     def handle(self, request, data):
         return {'sent_to': services.send_test_email(request.user)}
+
+
+FOOTER_TEMPLATE = 'settings/dashboard/footer_settings.html'
+Menu = get_model('configurable_menu', 'PartnerConfigurableMenu')
+
+
+def footer_strings():
+    return {
+        'saved': _('Footer saved'),
+        'fixErrors': _('Please fix the highlighted fields.'),
+        'forbidden': _('You are not allowed to change the footer.'),
+        'failed': _('Something went wrong. Please try again.'),
+        'loadFailed': _("Couldn't load the footer settings. Reload the page to try again."),
+    }
+
+
+class FooterSettingsView(JsonApiView):
+    """GET: the page. POST (JSON): save the footer settings; creates them when `version` is null."""
+    http_method_names = ['get', 'post']
+
+    def get(self, request):
+        return render(request, FOOTER_TEMPLATE, {
+            'icons': footer.FEATURE_ICONS,
+            'networks': footer.SOCIAL_NETWORKS,
+            'max_features': footer.MAX_FEATURES,
+            'title_max': footer.TITLE_MAX,
+            'text_max': footer.TEXT_MAX,
+            'url_max': footer.URL_MAX,
+            'copyright_max': footer.COPYRIGHT_MAX,
+            'footer_menu': Menu.objects.filter(is_footer=True).first(),
+            'strings': footer_strings(),
+            'config': {'icons': footer.FEATURE_ICONS, 'networks': footer.SOCIAL_KEYS,
+                       'maxFeatures': footer.MAX_FEATURES},
+        })
+
+    def handle(self, request, data):
+        return footer_services.serialize_footer(footer_services.save_footer(data, request.user))
+
+
+class FooterDataView(StaffRequiredMixin, View):
+    http_method_names = ['get']
+
+    def get(self, request):
+        return JsonResponse(footer_services.serialize_footer(FooterSettings.current()))
