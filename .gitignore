@@ -127,4 +127,5 @@ cmd.txt
 
 # Local theme store and cache (apps.themes)
 .theme-store/
+.theme-quarantine/
 .theme-cache/

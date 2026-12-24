@@ -9,6 +9,9 @@ from .base import BASE_DIR, DEBUG
 
 # Where signed theme packages are published: file:///path or s3://bucket/prefix[?endpoint=http://host:port].
 THEME_STORE = os.getenv('THEME_STORE', 'file://' + os.path.join(BASE_DIR, '.theme-store'))
+# Where uploaded store-theme packages wait, unsigned and never served, until validated and scanned (apps.themes.quarantine):
+# file:///path or s3://bucket/prefix[?endpoint=...]. Must differ from THEME_STORE (check themes.E002).
+THEME_QUARANTINE = os.getenv('THEME_QUARANTINE', 'file://' + os.path.join(BASE_DIR, '.theme-quarantine'))
 # Per-instance cache of unpacked theme versions (local disk: EBS, emptyDir, a VPS disk).
 THEME_CACHE_DIR = os.getenv('THEME_CACHE_DIR', os.path.join(BASE_DIR, '.theme-cache'))
 # Where theme static files are published at install: "cache" (dev/test: Django serves them from the cache),
