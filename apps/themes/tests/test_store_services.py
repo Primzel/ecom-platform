@@ -198,6 +198,11 @@ class HappyPathTests(StoreServiceTestCase):
         self.assertEqual(version.manifest['tier'], 'store')
         self.assertEqual(version.review_report['scan'], {'clean': True, 'signature': None})
         self.assertIn('templates/layout/acme-test-base.html', version.review_report['added'])
+        # A first upload has no approved base: every file shows as added.
+        self.assertIsNone(version.review_report['previous_version'])
+        self.assertEqual((version.review_report['changed'], version.review_report['removed']), ([], []))
+        self.assertEqual(len(version.review_report['added']),
+                         len([p for p in FIXTURE.rglob('*') if p.is_file() and p.name != 'theme.json']))
         with self.assertRaises(Exception):
             get_quarantine().get(key)  # deleted on success
 
@@ -220,8 +225,16 @@ class HappyPathTests(StoreServiceTestCase):
         pin = services.pin(version, user=self.publisher, lock_version=None)
         self.assertEqual(pin.version_id, version.pk)
 
-    def test_second_upload_reuses_theme_and_diffs_against_previous(self):
+    def approve(self, version):
+        store_services.submit(version, user=self.uploader)
+        with schema_context('public'):
+            store_services.approve_store(version, user=platform_superuser())
+        version.refresh_from_db()
+        return version
+
+    def test_second_upload_reuses_theme_and_diffs_against_approved(self):
         first = self.upload_and_process('1.0.0')
+        self.approve(self.version_of(first))
         changed = store_zip('1.1.0', extra={'static/css/acme-test.css': b'.acme-test { color: red; }\n'})
         second = self.process(self.upload(changed))
         self.assertEqual(second.status, ThemeUploadJob.STATUS_SUCCEEDED, second.errors)
@@ -229,6 +242,47 @@ class HappyPathTests(StoreServiceTestCase):
         new = ThemeVersion.objects.for_store(self.tenant).get(theme=second.theme, version='1.1.0')
         self.assertEqual(new.review_report['changed'], ['static/css/acme-test.css'])
         self.assertEqual(new.review_report['previous_version'], '1.0.0')
+
+    def test_diff_base_is_newest_approved_not_newest_upload(self):
+        self.approve(self.version_of(self.upload_and_process('1.0.0')))
+        hidden = {'static/css/acme-test.css': b'.acme-test-hidden { color: red; }\n'}
+        self.upload_and_process('1.1.0', extra=hidden)  # never submitted
+        tweak = {**hidden, 'static/js/acme-test.js': b'console.log("ACME-TEST tweak");\n'}
+        job = self.upload_and_process('1.2.0', extra=tweak)
+        latest = self.version_of_number(job, '1.2.0')
+        self.assertEqual(latest.review_report['previous_version'], '1.0.0')
+        store_services.submit(latest, user=self.uploader)
+        latest.refresh_from_db()
+        self.assertEqual(latest.review_report['previous_version'], '1.0.0')
+        self.assertEqual(latest.review_report['changed'], ['static/css/acme-test.css', 'static/js/acme-test.js'])
+        self.assertTrue(any('acme-test-hidden' in line
+                            for line in latest.review_report['diffs']['static/css/acme-test.css']))
+
+    def test_submit_rebases_report_on_current_approved(self):
+        first = self.version_of(self.upload_and_process('1.0.0'))
+        store_services.submit(first, user=self.uploader)
+        changed = {'static/css/acme-test.css': b'.acme-test { color: blue; }\n'}
+        second = self.version_of_number(self.upload_and_process('1.1.0', extra=changed), '1.1.0')
+        self.assertIsNone(second.review_report['previous_version'])  # nothing approved at upload time
+        with schema_context('public'):
+            store_services.approve_store(first, user=platform_superuser())
+        store_services.submit(second, user=self.uploader)
+        second.refresh_from_db()
+        self.assertEqual(second.review_report['previous_version'], '1.0.0')
+        self.assertEqual(second.review_report['changed'], ['static/css/acme-test.css'])
+        self.assertEqual(second.review_report['added'], [])
+        self.assertEqual(second.review_report['scan'], {'clean': True, 'signature': None})
+
+    def test_approve_refused_when_owner_lost_feature(self):
+        version = self.version_of(self.upload_and_process())
+        store_services.submit(version, user=self.uploader)
+        set_entitlement(self.tenant, FEATURE, False)
+        with schema_context('public'), self.assertRaises(NotAllowed), self.assertLogs('primzel.audit') as logs:
+            store_services.approve_store(version, user=platform_superuser())
+        self.assertIn('result=denied', logs.output[-1])
+        version.refresh_from_db()
+        self.assertEqual(version.status, ThemeVersion.STATUS_SUBMITTED)
+        self.assertFalse(TenantThemeAllowance.objects.filter(theme=version.theme).exists())
 
     def test_reject_requires_note(self):
         version = self.version_of(self.upload_and_process())
@@ -260,10 +314,43 @@ class HappyPathTests(StoreServiceTestCase):
 
     def test_listings_are_scoped(self):
         job = self.upload_and_process()
-        self.assertEqual(list(store_services.store_jobs(self.tenant)), [job])
-        self.assertEqual([v.pk for v in store_services.store_versions(self.tenant)], [self.version_of(job).pk])
-        self.assertEqual(list(store_services.store_jobs(self.other)), [])
-        self.assertEqual(list(store_services.store_versions(self.other)), [])
+        version = self.version_of(job)
+        for user in (self.uploader, self.publisher):
+            with self.subTest(user=user.username):
+                self.assertEqual(list(store_services.store_jobs(user=user)), [job])
+                self.assertEqual([v.pk for v in store_services.store_versions(user=user)], [version.pk])
+        with self.assertLogs('primzel.audit') as logs:
+            self.assertEqual(store_services.get_store_version(version.pk, user=self.publisher), version)
+        self.assertIn('action=view', logs.output[-1])
+        self.assertIn(f'target_id={version.pk}', logs.output[-1])
+        self.assertIn('result=ok', logs.output[-1])
+        from apps.subscriptions.testing import put_on_unlimited_tier
+        put_on_unlimited_tier(self.other)
+        enable_store(self.other)
+        with as_store(self.other):
+            b_staff = fake_user(880002, PERM_UPLOAD)
+            self.assertEqual(list(store_services.store_jobs(user=b_staff)), [])
+            self.assertEqual(list(store_services.store_versions(user=b_staff)), [])
+
+    def test_listings_and_lookup_need_a_permission_and_the_feature(self):
+        version = self.version_of(self.upload_and_process())
+        nobody = store_user('acme-test-nobody')
+        calls = (lambda user: store_services.store_jobs(user=user),
+                 lambda user: store_services.store_versions(user=user),
+                 lambda user: store_services.get_store_version(version.pk, user=user))
+        for call in calls:
+            for user in (nobody, None):
+                with self.assertRaises(PermissionDenied), self.assertLogs('primzel.audit') as logs:
+                    call(user)
+                self.assertIn('result=denied', logs.output[-1])
+        set_entitlement(self.tenant, FEATURE, False)
+        for call in calls:
+            with self.assertRaises(PermissionDenied), self.assertLogs('primzel.audit'):
+                call(self.uploader)
+        with schema_context('public'):
+            for call in calls:
+                with self.assertRaises(PermissionDenied), self.assertLogs('primzel.audit'):
+                    call(platform_superuser())
 
 
 class FailureTests(StoreServiceTestCase):
@@ -284,6 +371,53 @@ class FailureTests(StoreServiceTestCase):
         self.assert_failed(job, 'package-invalid')
         self.assertIsNone(job.errors[0]['path'])
         self.assert_no_version()
+
+    def test_non_utf8_template_reports_path(self):
+        job = self.process(self.upload(store_zip(extra={'templates/acme-test-bin.html': b'\xff\xfe ACME-TEST'})))
+        self.assert_failed(job, 'package-invalid')
+        self.assertEqual(job.errors[0]['path'], 'templates/acme-test-bin.html')
+        self.assertNotIn('acme-test-bin', job.errors[0]['message'])
+        self.assert_no_version()
+
+    def test_job_deleted_between_claim_and_commit(self):
+        job = self.upload()
+        real_commit = store_services._commit
+
+        def delete_then_commit(job_pk, tenant, prepared):
+            ThemeUploadJob.objects.filter(pk=job_pk).delete()
+            return real_commit(job_pk, tenant, prepared)
+
+        with mock.patch(SCAN, return_value=CLEAN), \
+                mock.patch('apps.themes.store_services._commit', side_effect=delete_then_commit), \
+                self.assertLogs('apps.themes.store_services', 'WARNING'):
+            store_services.process_upload(str(job.pk))
+        self.assert_no_version()
+
+    def test_fail_tolerates_missing_job(self):
+        job = self.upload()
+        ThemeUploadJob.objects.filter(pk=job.pk).delete()
+        with self.assertLogs('apps.themes.store_services', 'WARNING'):
+            store_services._fail(job, self.tenant, [{'path': None, 'line': None, 'rule': 'x', 'message': 'y'}])
+
+    def test_failure_after_store_put_removes_the_package(self):
+        from apps.themes.store import get_store
+        job = self.upload()
+        with mock.patch('apps.themes.services.publish_assets', side_effect=RuntimeError('ACME-TEST')), \
+                self.assertLogs('apps.themes.store_services', 'ERROR'):
+            job = self.process(job)
+        self.assert_failed(job, 'internal-error')
+        name = store_theme_name(self.tenant, 'acme-test-store-theme')
+        self.assertFalse(get_store().exists(name, '1.0.0'))
+        self.assert_no_version()
+
+    def test_orphan_package_with_other_bytes_is_overwritten(self):
+        from apps.themes.store import get_store
+        name = store_theme_name(self.tenant, 'acme-test-store-theme')
+        get_store().delete(name, '7.0.0')  # the test store outlives each test's rolled-back rows
+        get_store().put(name, '7.0.0', b'ACME-TEST orphan', b'ACME-TEST orphan sig')
+        job = self.upload_and_process('7.0.0')
+        self.assertEqual(job.status, ThemeUploadJob.STATUS_SUCCEEDED, job.errors)
+        self.assertNotEqual(get_store().get(name, '7.0.0')[0], b'ACME-TEST orphan')
 
     def test_wrong_tier_is_a_lint_error(self):
         job = self.process(self.upload(store_zip(tier='platform')))
@@ -385,7 +519,12 @@ class FailureTests(StoreServiceTestCase):
             job = self.process(job)
         self.assert_failed(job, 'internal-error')
         self.assertNotIn('ACME-TEST', job.errors[0]['message'])
-        self.assertIn(str(job.pk), logs.output[0])
+        errors = [r for r in logs.records if r.levelname == 'ERROR']
+        self.assertEqual(len(errors), 1)
+        self.assertIn(str(job.pk), errors[0].getMessage())
+        self.assertIn('RuntimeError', errors[0].getMessage())
+        self.assertNotIn('ACME-TEST', errors[0].getMessage())
+        self.assertIsNone(errors[0].exc_info)
         self.assert_no_version()
 
     def test_feature_turned_off_before_processing(self):
@@ -478,13 +617,15 @@ class IsolationTests(StoreServiceTestCase):
                 store_services.submit(self.a_version, user=self.b_staff)
             self.assert_denied_with_target(logs, 'submit')
             with self.assertRaises(Http404), self.assertLogs('primzel.audit') as logs:
-                store_services.get_store_version(self.a_version.pk, self.other, user=self.b_staff)
-            self.assert_denied_with_target(logs, 'get')
+                store_services.get_store_version(self.a_version.pk, user=self.b_staff)
+            self.assert_denied_with_target(logs, 'view')
         self.a_version.refresh_from_db()
         self.assertEqual(self.a_version.status, ThemeVersion.STATUS_INSTALLED)
-        self.assertEqual(store_services.get_store_version(self.a_version.pk, self.tenant), self.a_version)
-        with self.assertRaises(Http404), self.assertLogs('primzel.audit'):
-            store_services.get_store_version('ACME-TEST-not-an-id', self.tenant)
+        with self.assertLogs('primzel.audit'):
+            self.assertEqual(store_services.get_store_version(self.a_version.pk, user=self.uploader), self.a_version)
+        with self.assertRaises(Http404), self.assertLogs('primzel.audit') as logs:
+            store_services.get_store_version('ACME-TEST-not-an-id', user=self.uploader)
+        self.assertIn('target_id=invalid', logs.output[-1])
 
     def test_pin_of_another_store_version_is_not_allowed(self):
         self.setup_other_subscription()

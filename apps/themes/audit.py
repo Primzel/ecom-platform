@@ -1,9 +1,13 @@
 """Audit events for themes. Names, versions, schema names and user ids only: never file contents, emails or keys.
 
-Actions: install, approve, revoke, allow, disallow, pin, rollback, preview_start, preview_end, admin_pin,
-migrate_legacy, cache_fill, and for store-uploaded themes (store_services): upload, process, scan
-(result=clean|infected|error), archive, submit, approve, reject, get. `target_id` is the database id a store asked for
-(a job or version id); it lets denied lookups of another store's ids be traced without logging anything else.
+Actions:
+- platform and store pins (services): install, approve, revoke, allow, disallow, pin, rollback, preview_start,
+  preview_end, admin_pin, migrate_legacy; cache_fill (cache);
+- store-uploaded themes (store_services): upload, process, scan (result=clean|infected|error), archive, submit, view,
+  list (denials only), approve, reject, review_queue.
+
+`target_id` is the database id that was asked for (a job or version id). It lets denied lookups of another store's ids
+be traced without logging anything else.
 """
 import logging
 import re

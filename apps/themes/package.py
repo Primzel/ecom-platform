@@ -99,7 +99,7 @@ def read_package(data):
             try:
                 templates[info.filename] = archive.read(info).decode('utf-8')
             except UnicodeDecodeError:
-                raise PackageInvalid(f'{info.filename} is not UTF-8 text.')
+                raise PackageInvalid('A template is not UTF-8 text.', path=info.filename)
         elif info.filename.lower().endswith('.svg'):
             validate_svg(info.filename, archive.read(info))
     validate_template_loads(manifest, templates)

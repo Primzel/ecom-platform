@@ -2,7 +2,12 @@
 
 
 class ThemeError(Exception):
-    """Base class for every themes error."""
+    """Base class for every themes error. `path` optionally names the package entry at fault, kept out of the
+    message so the message stays fixed text."""
+
+    def __init__(self, *args, path=None):
+        super().__init__(*args)
+        self.path = path
 
 
 class ManifestInvalid(ThemeError):

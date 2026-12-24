@@ -41,6 +41,20 @@ class FileSystemStore:
         except FileNotFoundError:
             raise VersionNotFound(f'{name}@{version} is not in the theme store.')
 
+    def delete(self, name, version):
+        """Remove a version (signature first, so it stops counting as published). Only for an orphan that no
+        ThemeVersion row refers to: a failed store upload. Missing is not an error."""
+        target = self._dir(name, version)
+        for filename in (SIGNATURE, PACKAGE):
+            try:
+                (target / filename).unlink()
+            except FileNotFoundError:
+                pass
+        try:
+            target.rmdir()
+        except FileNotFoundError:
+            pass
+
     def exists(self, name, version):
         return (self._dir(name, version) / SIGNATURE).is_file()
 

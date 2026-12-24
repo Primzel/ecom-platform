@@ -16,10 +16,15 @@ process_upload is the Celery task body and runs on the public schema. It never h
    build, sign and compute the review report;
 3. commit: one transaction locks the store's tenant row (serialising one store's uploads, so caps can't race) and
    the job, checks the job is still `processing` and belongs to the tenant, re-checks version order and caps,
-   archives over-cap versions, writes the theme store, creates the rows and publishes the assets.
+   archives over-cap versions, writes the theme store, creates the rows and publishes the assets. If anything after
+   the store write fails, the written package is deleted again (best effort) before the error propagates.
 Nothing is written to the theme store or the registry before the scan passes, so a retry after ScannerUnavailable
-(the job stays `processing`) simply starts again from the quarantine file. A store write left behind by a crashed
-commit is recognised by its identical bytes (builds and Ed25519 signatures are deterministic) and reused.
+(the job stays `processing`) simply starts again from the quarantine file. A package already in the store for a
+version with no ThemeVersion row is an orphan of an earlier failed attempt: identical bytes are reused, other bytes
+are overwritten.
+
+The review report diffs against the newest *approved* version of the theme (none: every file shows as added), so a
+change can't be hidden in an unsubmitted version. submit() rebuilds it against the approved base of that moment.
 """
 import dataclasses
 import json
@@ -39,7 +44,8 @@ from django.utils import timezone
 from django_tenants.utils import get_public_schema_name, schema_context
 
 from apps.dashboard.store_themes.constants import (FEATURE, LIMIT_MAX_BYTES, LIMIT_THEMES_MAX,
-                                                   LIMIT_UPLOADS_PER_HOUR, LIMIT_VERSIONS_KEPT, PERM_UPLOAD)
+                                                   LIMIT_UPLOADS_PER_HOUR, LIMIT_VERSIONS_KEPT, PERM_PUBLISH,
+                                                   PERM_UPLOAD)
 from apps.subscriptions.resolver import get_limit, has_feature
 from apps.themes import services
 from apps.themes.audit import audit
@@ -53,7 +59,7 @@ from apps.themes.models import (TenantThemeAllowance, TenantThemePin, Theme, The
 from apps.themes.package import build_package, digest, extract, read_package, sha256
 from apps.themes.quarantine import get_quarantine, tenant_of
 from apps.themes.review import build_report
-from apps.themes.scan import scan_package
+from apps.themes.scan import ScanResult, scan_package
 from apps.themes.signing import verify
 from apps.themes.store import get_store
 from apps.themes.store_signing import STORE_TIER, sign_store_package
@@ -102,10 +108,19 @@ def _rule_for(error):
 
 def _require_store_perm(user, perm, action, theme='-', version='-', target_id=None):
     """Store schema only; an active, authenticated staff user with `perm`; the tier has custom themes."""
+    _require_any_store_perm(user, (perm,), action, theme=theme, version=version, target_id=target_id)
+
+
+def _require_store_reader(user, action, target_id=None):
+    """Read-only views of the store's own themes and jobs: either custom-theme permission will do."""
+    _require_any_store_perm(user, (PERM_UPLOAD, PERM_PUBLISH), action, target_id=target_id)
+
+
+def _require_any_store_perm(user, perms, action, theme='-', version='-', target_id=None):
     tenant = getattr(connection, 'tenant', None)
     allowed = (not services._is_public() and tenant is not None and user is not None
                and getattr(user, 'is_authenticated', False) and getattr(user, 'is_active', False)
-               and getattr(user, 'is_staff', False) and user.has_perm(perm)
+               and getattr(user, 'is_staff', False) and any(user.has_perm(perm) for perm in perms)
                and has_feature(tenant, FEATURE))
     if not allowed:
         audit(action, theme=theme, version=version, user=user, result='denied', target_id=target_id)
@@ -246,9 +261,12 @@ def process_upload(job_id):
         except _JobFailed as failed:
             _fail(job, tenant, failed.errors)
         except ThemeError as error:
-            _fail(job, tenant, [_error(_rule_for(error), str(error))])
-        except Exception:
-            logger.exception('Store theme upload job %s failed unexpectedly.', job.pk)
+            _fail(job, tenant, [_error(_rule_for(error), str(error), path=getattr(error, 'path', None))])
+        except Exception as error:
+            # No traceback at ERROR: exception text may quote uploaded content. The type and job id are enough to
+            # find it; the traceback is available at DEBUG only.
+            logger.error('Store theme upload job %s failed unexpectedly (%s).', job.pk, type(error).__name__)
+            logger.debug('Store theme upload job %s traceback.', job.pk, exc_info=True)
             _fail(job, tenant, [_error('internal-error', INTERNAL_ERROR)])
         else:
             if done:
@@ -303,9 +321,7 @@ def _prepare(job, tenant):
     key_id = verify(signature, digest(package), expected_tier=STORE_TIER)
 
     theme = Theme.objects.for_store(tenant).filter(name=name).first()
-    previous_version, previous_files = _previous(tenant, theme)
-    report = build_report(files, previous_files, lint, scan)
-    report['previous_version'] = previous_version
+    report = _report(tenant, theme, files, scan)
     return _Prepared(name=name, display_name=manifest.display_name, version=manifest.version,
                      manifest=store_manifest.as_dict(), package=package, signature=signature, key_id=key_id,
                      report=report)
@@ -344,25 +360,35 @@ def _newest(versions):
     return max(versions, key=lambda v: semver_key(v.version), default=None)
 
 
-def _previous(tenant, theme):
-    """(version string, {path: bytes}) of the newest existing version of the theme, for the review diff. The files
-    come through the verifying cache; if they can't be fetched the diff shows every file as added."""
-    if theme is None:
-        return None, None
-    newest = _newest(list(ThemeVersion.objects.for_store(tenant).filter(theme=theme).select_related('theme')))
-    if newest is None:
-        return None, None
-    try:
-        folder = get_cache().ensure(newest)
-    except ThemeError:
-        logger.warning('Previous store theme version %s is unavailable for the review diff.', newest.pk)
-        return newest.version, None
+def _files_of(theme_version):
+    """{path: bytes} of a registered version's templates/ and static/, read through the verifying cache."""
+    folder = get_cache().ensure(theme_version)
     files = {}
     for top in ('templates', 'static'):
         for path in sorted((folder / top).rglob('*')):
             if path.is_file() and not path.is_symlink():
                 files[path.relative_to(folder).as_posix()] = path.read_bytes()
-    return newest.version, files
+    return files
+
+
+def _approved_base(tenant, theme):
+    """(version string, {path: bytes}) of the newest approved version of the theme, the review diff's base; (None,
+    None) when nothing is approved yet. Raises ThemeUnavailable if the base can't be fetched: a report must never
+    silently diff against the wrong base."""
+    if theme is None:
+        return None, None
+    base = _newest(list(ThemeVersion.objects.for_store(tenant).filter(
+        theme=theme, status=ThemeVersion.STATUS_APPROVED).select_related('theme')))
+    if base is None:
+        return None, None
+    return base.version, _files_of(base)
+
+
+def _report(tenant, theme, files, scan):
+    base_version, base_files = _approved_base(tenant, theme)
+    report = build_report(files, base_files, [], scan)
+    report['previous_version'] = base_version
+    return report
 
 
 def _commit(job_pk, tenant, prepared):
@@ -371,7 +397,10 @@ def _commit(job_pk, tenant, prepared):
     events = []
     with transaction.atomic():
         Tenant.objects.select_for_update().get(pk=tenant.pk)
-        job = ThemeUploadJob.objects.select_for_update().get(pk=job_pk)
+        job = ThemeUploadJob.objects.select_for_update().filter(pk=job_pk).first()
+        if job is None:
+            logger.warning('Store theme upload job %s disappeared before it could be committed.', job_pk)
+            return False
         if job.status != ThemeUploadJob.STATUS_PROCESSING:
             return False
         _check_job_tenant(job, tenant)
@@ -400,16 +429,20 @@ def _commit(job_pk, tenant, prepared):
                                                           f'existing version (the highest is {newest.version}).')])
         events += _make_room(tenant, theme, existing)
         _put(prepared)
-        theme_version = ThemeVersion.objects.create(
-            theme=theme, version=prepared.version, manifest=prepared.manifest, sha256=sha256(prepared.package),
-            key_id=prepared.key_id, status=ThemeVersion.STATUS_INSTALLED, uploaded_by_id=job.uploaded_by_id,
-            review_report=prepared.report)
-        services.publish_assets(theme_version)  # verifies signature and checksum through the cache
-        job.status = ThemeUploadJob.STATUS_SUCCEEDED
-        job.theme = theme
-        job.errors = []
-        job.finished_at = timezone.now()
-        job.save(update_fields=['status', 'theme', 'errors', 'finished_at'])
+        try:
+            theme_version = ThemeVersion.objects.create(
+                theme=theme, version=prepared.version, manifest=prepared.manifest,
+                sha256=sha256(prepared.package), key_id=prepared.key_id, status=ThemeVersion.STATUS_INSTALLED,
+                uploaded_by_id=job.uploaded_by_id, review_report=prepared.report)
+            services.publish_assets(theme_version)  # verifies signature and checksum through the cache
+            job.status = ThemeUploadJob.STATUS_SUCCEEDED
+            job.theme = theme
+            job.errors = []
+            job.finished_at = timezone.now()
+            job.save(update_fields=['status', 'theme', 'errors', 'finished_at'])
+        except BaseException:
+            _remove_orphan(prepared, job_pk)  # the rows roll back; don't leave a signed package behind
+            raise
     # Audited only once the transaction has gone through, so the log never shows a rolled-back change.
     for archived in events:
         audit('archive', theme=theme.name, version=archived, schema=tenant.schema_name)
@@ -445,14 +478,22 @@ def _make_room(tenant, theme, existing):
 
 
 def _put(prepared):
+    """Publish the signed package. Called only once version order has been checked under the lock, so no
+    ThemeVersion row exists for this version: anything already in the store for it is an orphan of a failed attempt."""
     store = get_store()
     if store.exists(prepared.name, prepared.version):
         stored, _ = store.get(prepared.name, prepared.version)
-        if sha256(stored) != sha256(prepared.package):
-            raise _JobFailed([_error('version-exists', f'Version {prepared.version} was published before. '
-                                                       f'Upload a higher version.')])
-        return  # left by an earlier attempt of this same upload: identical bytes
+        if sha256(stored) == sha256(prepared.package):
+            return  # identical bytes (deterministic build and signature): reuse
+        store.delete(prepared.name, prepared.version)
     store.put(prepared.name, prepared.version, prepared.package, prepared.signature)
+
+
+def _remove_orphan(prepared, job_pk):
+    try:
+        get_store().delete(prepared.name, prepared.version)
+    except Exception:
+        logger.warning('Could not remove the theme store package left by store theme upload job %s.', job_pk)
 
 
 def _fail(job, tenant, errors):
@@ -460,7 +501,10 @@ def _fail(job, tenant, errors):
         errors = errors[:MAX_JOB_ERRORS] + [_error('too-many-errors', f'Only the first {MAX_JOB_ERRORS} problems '
                                                                       f'are listed.')]
     with transaction.atomic():
-        locked = ThemeUploadJob.objects.select_for_update().get(pk=job.pk)
+        locked = ThemeUploadJob.objects.select_for_update().filter(pk=job.pk).first()
+        if locked is None:
+            logger.warning('Store theme upload job %s disappeared before it could be marked failed.', job.pk)
+            return
         if locked.status not in (ThemeUploadJob.STATUS_QUEUED, ThemeUploadJob.STATUS_PROCESSING):
             return
         locked.status = ThemeUploadJob.STATUS_FAILED
@@ -481,23 +525,30 @@ def _delete_quarantined(key, job_pk):
 
 # --- store side: listings and submit ---------------------------------------------------------------------------
 
-def store_versions(tenant):
-    return ThemeVersion.objects.for_store(tenant).select_related('theme').order_by('-installed_at', '-pk')
+def store_versions(*, user):
+    """The current store's versions, newest first. Successful listings are not audited (log noise)."""
+    _require_store_reader(user, 'list')
+    return ThemeVersion.objects.for_store(connection.tenant).select_related('theme').order_by('-installed_at', '-pk')
 
 
-def store_jobs(tenant):
-    return ThemeUploadJob.objects.for_store(tenant).select_related('theme').order_by('-created_at')
+def store_jobs(*, user):
+    _require_store_reader(user, 'list')
+    return ThemeUploadJob.objects.for_store(connection.tenant).select_related('theme').order_by('-created_at')
 
 
-def get_store_version(pk, tenant, *, user=None, action='get'):
-    """One of `tenant`'s own versions. Another store's id, or no such id, is 404 (and audited)."""
+def get_store_version(pk, *, user):
+    """One of the current store's own versions. Another store's id, or no such id, is 404 (audited denied)."""
     version_id = _pk_of(pk)
+    target = version_id or 'invalid'
+    _require_store_reader(user, 'view', target_id=target)
     version = None
     if version_id is not None:
-        version = ThemeVersion.objects.for_store(tenant).select_related('theme').filter(pk=version_id).first()
+        version = (ThemeVersion.objects.for_store(connection.tenant).select_related('theme')
+                   .filter(pk=version_id).first())
     if version is None:
-        audit(action, user=user, result='denied', target_id=version_id or 'invalid')
+        audit('view', user=user, result='denied', target_id=target)
         raise Http404
+    audit('view', theme=version.theme.name, version=version.version, user=user, target_id=version_id)
     return version
 
 
@@ -518,11 +569,25 @@ def submit(version, *, user):
         if locked.status != ThemeVersion.STATUS_INSTALLED:
             audit('submit', theme=name, version=number, user=user, result='denied', target_id=version_id)
             raise NotAllowed('Only a version that is installed and not yet submitted can be sent for review.')
+        try:
+            locked.review_report = _rebased_report(tenant, locked)
+        except ThemeError:
+            audit('submit', theme=name, version=number, user=user, result='error', target_id=version_id)
+            raise
         locked.status = ThemeVersion.STATUS_SUBMITTED
         locked.submitted_at = timezone.now()
-        locked.save(update_fields=['status', 'submitted_at'])
+        locked.save(update_fields=['status', 'submitted_at', 'review_report'])
     audit('submit', theme=name, version=number, user=user, target_id=version_id)
     return locked
+
+
+def _rebased_report(tenant, theme_version):
+    """The version's report rebuilt against the newest approved version now (another may have been approved since
+    the upload). Files come from the verifying cache; the scan verdict is the one recorded at upload."""
+    scan = theme_version.review_report.get('scan') or {}
+    if scan.get('clean') is not True:
+        raise NotAllowed('This version has no clean scan result.')
+    return _report(tenant, theme_version.theme, _files_of(theme_version), ScanResult(clean=True, signature=None))
 
 
 # --- platform side: review ---------------------------------------------------------------------------------------
@@ -564,11 +629,16 @@ def approve_store(version, *, user):
     with transaction.atomic():
         locked = _locked_submitted(version_id, 'approve', user)
         theme, owner = locked.theme, locked.theme.owner_tenant
+        if owner is None or not has_feature(owner, FEATURE):
+            audit('approve', theme=theme.name, version=locked.version, user=user, result='denied',
+                  schema=getattr(owner, 'schema_name', None), target_id=version_id)
+            raise NotAllowed('The owning store no longer has custom themes, so the version cannot be approved.')
         now = timezone.now()
         locked.status = ThemeVersion.STATUS_APPROVED
         locked.approved_at = locked.reviewed_at = now
         locked.reviewed_by_id = user.pk
         locked.save(update_fields=['status', 'approved_at', 'reviewed_at', 'reviewed_by_id'])
+        # Defence in depth: the allowance goes to the owner by construction, but the shared guard stays the one rule.
         services._require_store_owner(owner, theme, 'approve', user)
         TenantThemeAllowance.objects.get_or_create(tenant=owner, theme=theme)
         transaction.on_commit(partial(_warm, locked.pk))
