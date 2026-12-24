@@ -45,6 +45,32 @@ class CommandTests(ThemeTestMixin, TenantTestCase):
         self.assertEqual(trusted['acme-test-key-store']['tier'], 'store')
         self.assertNotIn('PRIVATE KEY', out)
 
+    def test_keygen_store_key_signs_store_packages(self):
+        # Round trip: the generated key, configured as the deployment configures it, signs a store package that
+        # verifies as tier "store" and as nothing else.
+        from apps.themes.errors import SignatureInvalid
+        from apps.themes.package import digest
+        from apps.themes.signing import verify
+        from apps.themes.store_signing import sign_store_package
+        key_file = self.tmp / 'keys' / 'store.pem'
+        out = run('keygen', '--key-id', 'acme-test-key-store', '--tier', 'store', '--out', str(key_file))
+        self.assertEqual(stat.S_IMODE((self.tmp / 'keys').stat().st_mode), 0o700)
+        trusted = json.loads(out.strip().splitlines()[-1])
+        package = b'ACME-TEST store package bytes'
+        with override_settings(THEME_TRUSTED_KEYS={**settings.THEME_TRUSTED_KEYS, **trusted},
+                               THEME_STORE_SIGNING_KEY_ID='acme-test-key-store',
+                               THEME_STORE_SIGNING_KEY_FILE=str(key_file)):
+            signature = sign_store_package(package)
+            self.assertEqual(verify(signature, digest(package), expected_tier='store'), 'acme-test-key-store')
+            with self.assertRaises(SignatureInvalid):
+                verify(signature, digest(package), expected_tier='platform')
+
+    def test_keygen_refuses_bad_key_ids(self):
+        for key_id in ('', 'acme test', 'acme/test', '../acme-test', 'a' * 65, 'acme-test\n'):
+            with self.subTest(key_id=key_id), self.assertRaises(CommandError):
+                run('keygen', '--key-id', key_id, '--tier', 'store', '--out', str(self.tmp / 'bad.pem'))
+        self.assertFalse((self.tmp / 'bad.pem').exists())
+
     def test_build_publish_install_approve(self):
         run('build', str(FIXTURE_THEME), '--out', str(self.tmp / 'theme.zip'))
         self.assertTrue((self.tmp / 'theme.zip').is_file())

@@ -14,6 +14,7 @@ Commands act as the system (audit user_id=None): only operators with shell acces
 import itertools
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -31,6 +32,8 @@ from apps.themes.signing import DEV_KEY_IDS, ensure_dev_key, generate_keypair, s
 from apps.themes.store import get_store
 
 DEV_POLL_SECONDS = 0.5
+# The same shape the deployment accepts for THEME_STORE_SIGNING_KEY_ID (cloudformation/task-definitions.yml).
+KEY_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 
 
 class Command(BaseCommand):
@@ -80,11 +83,14 @@ class Command(BaseCommand):
     # --- subcommands ------------------------------------------------------------------------------------------
 
     def handle_keygen(self, key_id, tier, out, **_):
+        if not KEY_ID_RE.fullmatch(key_id):
+            raise CommandError('The key id may use only letters, digits, ".", "_" and "-" (at most 64 characters).')
         path = Path(out).expanduser()
         if path.exists():
             raise CommandError(f'{path} already exists; refusing to overwrite a key.')
         private_pem, public = generate_keypair()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # New parent folders are private to the owner (an existing folder keeps its mode).
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'wb') as handle:
             handle.write(private_pem)
