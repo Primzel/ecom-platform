@@ -116,12 +116,17 @@ def _require_store_reader(user, action, target_id=None):
     _require_any_store_perm(user, (PERM_UPLOAD, PERM_PUBLISH), action, target_id=target_id)
 
 
+def has_store_perm(user, perms, tenant):
+    """The check behind the store guards, without auditing or raising: on a store schema, an active, authenticated
+    staff user holding any of `perms`, and the tier has custom themes. Also used per request by the resolver."""
+    return (not services._is_public() and tenant is not None and user is not None
+            and getattr(user, 'is_authenticated', False) and getattr(user, 'is_active', False)
+            and getattr(user, 'is_staff', False) and any(user.has_perm(perm) for perm in perms)
+            and has_feature(tenant, FEATURE))
+
+
 def _require_any_store_perm(user, perms, action, theme='-', version='-', target_id=None):
-    tenant = getattr(connection, 'tenant', None)
-    allowed = (not services._is_public() and tenant is not None and user is not None
-               and getattr(user, 'is_authenticated', False) and getattr(user, 'is_active', False)
-               and getattr(user, 'is_staff', False) and any(user.has_perm(perm) for perm in perms)
-               and has_feature(tenant, FEATURE))
+    allowed = has_store_perm(user, perms, getattr(connection, 'tenant', None))
     if not allowed:
         audit(action, theme=theme, version=version, user=user, result='denied', target_id=target_id)
         raise PermissionDenied

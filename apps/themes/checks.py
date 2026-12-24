@@ -71,3 +71,15 @@ def check_reserved_store_names(app_configs=None, **kwargs):
     return [Warning(f'Platform or partner themes use names reserved for store themes: {", ".join(sorted(names))}.',
                     hint='Rename them: names starting with s<number>- are reserved for store themes.',
                     id='themes.W003')]
+
+
+@register()
+def check_review_sandbox_schema(app_configs=None, **kwargs):
+    """Reviewers render other stores' submitted themes on the sandbox schema. It must be a dedicated store schema: the
+    public schema renders no storefront, and pointing the sandbox at it signals a misconfiguration."""
+    from django_tenants.utils import get_public_schema_name
+    if getattr(settings, 'THEME_REVIEW_SANDBOX_SCHEMA', None) != get_public_schema_name():
+        return []
+    return [Warning('THEME_REVIEW_SANDBOX_SCHEMA is the public schema.',
+                    hint='Set it to the dedicated ACME-TEST sandbox store schema (seed_sandbox).',
+                    id='themes.W004')]

@@ -92,6 +92,11 @@ THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES = 5 * 1024 * 1024
 THEME_STORE_SIGNING_KEY_ID = os.getenv('THEME_STORE_SIGNING_KEY_ID', '')
 THEME_STORE_SIGNING_KEY_FILE = os.getenv('THEME_STORE_SIGNING_KEY_FILE', '')
 
+# The store schema the platform review renders submitted store themes against (synthetic ACME-TEST data from
+# seed_sandbox), via a 15-minute signed link (apps.themes.services.sandbox_preview_url). It must be a dedicated
+# store with a primary domain, never the public schema (check themes.W004) and never a real store.
+THEME_REVIEW_SANDBOX_SCHEMA = os.getenv('THEME_REVIEW_SANDBOX_SCHEMA', 'acme_test_sandbox')
+
 # The malware scanner: a self-hosted clamd, reached as tcp://host:port or unix:///path. Uploads are never signed
 # unless this scanner says clean; if it cannot answer, the upload fails (apps.themes.scan).
 THEME_CLAMD_ADDRESS = os.getenv('THEME_CLAMD_ADDRESS', 'tcp://clamd:3310')

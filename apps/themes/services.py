@@ -7,10 +7,13 @@ Authorisation is checked here as well as in views (deny by default):
   current store's pin.
 Every call, allowed or denied, writes an audit event.
 """
-from django.core.exceptions import PermissionDenied
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import connection, transaction
+from django.http import Http404
 from django.utils import timezone
-from django_tenants.utils import get_public_schema_name
+from django.utils.http import urlencode
+from django_tenants.utils import get_public_schema_name, get_tenant_model
 
 from apps.themes.assets import get_asset_target
 from apps.themes.audit import audit
@@ -246,18 +249,75 @@ def rollback(*, user, lock_version):
 
 
 def start_preview(request, theme_version):
-    """Show a version to this staff user only (stored in their session) until they exit preview."""
+    """Show a version to this staff user only (stored in their session) until they exit preview. The resolver checks
+    the same rules again on every request.
+
+    Platform and partner versions: approved and allowed for the store. Store-tier versions: the store guard (upload or
+    publish permission, custom-themes feature), found through for_store(tenant) (another store's version is a 404),
+    and in `installed`, `submitted` or `approved`."""
     name, version = theme_version.theme.name, theme_version.version
-    _require_staff(request.user, 'preview_start', name, version)
-    _require_choosable(_current_tenant(), theme_version, 'preview_start', request.user)
-    _ensure_available(theme_version, 'preview_start', request.user)
+    user = request.user
+    _require_staff(user, 'preview_start', name, version)
+    tenant = _current_tenant()
+    if theme_version.theme.tier == Theme.TIER_STORE:
+        theme_version = _require_store_previewable(tenant, theme_version, user)
+    else:
+        _require_choosable(tenant, theme_version, 'preview_start', user)
+    _ensure_available(theme_version, 'preview_start', user)
     request.session[PREVIEW_SESSION_KEY] = theme_version.pk
     audit('preview_start', theme=name, version=version, user=request.user)
+
+
+def _require_store_previewable(tenant, theme_version, user):
+    from apps.dashboard.store_themes.constants import PERM_PUBLISH, PERM_UPLOAD
+    from apps.themes.resolver import PREVIEWABLE_STORE_STATUSES
+    from apps.themes.store_services import _require_any_store_perm
+    pk = theme_version.pk
+    _require_any_store_perm(user, (PERM_UPLOAD, PERM_PUBLISH), 'preview_start', target_id=pk)
+    owned = ThemeVersion.objects.for_store(tenant).select_related('theme').filter(pk=pk).first()
+    if owned is None:
+        audit('preview_start', user=user, result='denied', target_id=pk)
+        raise Http404
+    if owned.status not in PREVIEWABLE_STORE_STATUSES:
+        audit('preview_start', theme=owned.theme.name, version=owned.version, user=user, result='denied',
+              target_id=pk)
+        raise NotAllowed('This theme version cannot be previewed.')
+    return owned
 
 
 def end_preview(request):
     if request.session.pop(PREVIEW_SESSION_KEY, None) is not None:
         audit('preview_end', user=request.user)
+
+
+# --- platform review sandbox ----------------------------------------------------------------------------------
+
+def sandbox_preview_url(version, *, user):
+    """A 15-minute link that renders a `submitted` or `approved` store version on the review sandbox store
+    (settings.THEME_REVIEW_SANDBOX_SCHEMA, synthetic ACME-TEST data only). Platform reviewers only, on the public
+    schema. The token is signed with TimestampSigner(salt='themes.review') and carries only the version id; the
+    resolver accepts it only on the sandbox schema. Raises ImproperlyConfigured when the sandbox store or its primary
+    domain is missing."""
+    from apps.themes.resolver import REVIEW_PARAM, REVIEWABLE_STATUSES, sign_review_token
+    from apps.themes.store_services import _require_platform_reviewer
+    pk = getattr(version, 'pk', None)
+    _require_platform_reviewer(user, 'review_sandbox_url', target_id=pk if pk is not None else 'invalid')
+    version = ThemeVersion.objects.select_related('theme').filter(pk=pk).first() if pk is not None else None
+    if version is None or version.theme.tier != Theme.TIER_STORE or version.status not in REVIEWABLE_STATUSES:
+        audit('review_sandbox_url', user=user, result='denied', target_id=pk if pk is not None else 'invalid')
+        raise NotAllowed('Only submitted or approved store theme versions can be opened in the review sandbox.')
+    schema = settings.THEME_REVIEW_SANDBOX_SCHEMA
+    sandbox = get_tenant_model().objects.filter(schema_name=schema).first() if schema else None
+    domain = sandbox.get_primary_domain() if sandbox is not None and schema != get_public_schema_name() else None
+    if domain is None:
+        audit('review_sandbox_url', theme=version.theme.name, version=version.version, user=user, result='error',
+              target_id=pk)
+        raise ImproperlyConfigured(
+            'THEME_REVIEW_SANDBOX_SCHEMA must name an existing sandbox store (not the public schema) that has a '
+            'primary domain. Create it with seed_sandbox and give it a primary domain.')
+    url = f'https://{domain.domain}/?{urlencode({REVIEW_PARAM: sign_review_token(version.pk)})}'
+    audit('review_sandbox_url', theme=version.theme.name, version=version.version, user=user, target_id=pk)
+    return url
 
 
 # --- operations (management commands, platform admin) ----------------------------------------------------------
