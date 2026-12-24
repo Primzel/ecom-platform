@@ -11,6 +11,7 @@ from .application_defination import *
 from .multitenant import *
 from .aws import *
 from .sandbox import *
+from .themes import *
 # from .apm import *
 
 include(

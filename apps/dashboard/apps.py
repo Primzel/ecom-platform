@@ -54,6 +54,8 @@ class DashboardConfig(apps.DashboardConfig):
             path('settings/',
                  include((self.store_settings_app.urls[0], 'store_settings'), namespace='store_settings')),
             path('plan/', include((self.plan_app.urls[0], 'plan'), namespace='plan')),
+            # Storefront theme chooser (apps.themes). Its views are staff-only themselves (deny by default).
+            path('theme/', include(('apps.themes.urls', 'themes'), namespace='themes')),
             path('integrations/',
                  include((self.integrations_app.urls[0], 'integrations'), namespace='integrations')),
         ]

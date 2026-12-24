@@ -1,0 +1,5 @@
+{% load i18n static %}{% if theme_preview %}<link rel="stylesheet" href="{% static 'themes/preview-banner.css' %}">
+<div class="theme-preview-banner" role="status">
+    {% blocktrans with name=theme_preview.name version=theme_preview.version %}Previewing {{ name }} {{ version }}. Only you can see this.{% endblocktrans %}
+    <a href="{% url 'dashboard:themes:chooser' %}">{% trans "Back to themes" %}</a>
+</div>{% endif %}

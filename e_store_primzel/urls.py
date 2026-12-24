@@ -41,6 +41,11 @@ urlpatterns = [
 ]
 urlpatterns += staticfiles_urlpatterns()
 
+if settings.THEME_SERVE_ASSETS:
+    # Dev and test only: theme assets from the local cache. Production serves them with nginx or a CDN.
+    from apps.themes.views import dev_asset
+    urlpatterns.insert(0, path('theme-assets/<str:name>/<str:version>/<path:path>', dev_asset, name='theme-asset'))
+
 if settings.DEBUG:
     from debug_toolbar.toolbar import debug_toolbar_urls
 

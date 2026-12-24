@@ -12,7 +12,8 @@ from apps.dashboard.configurable_menu.tests.utils import make_item, make_menu
 from apps.dashboard.settings import footer_services
 from apps.dashboard.settings.tests.utils import TenantTestCase, make_setting, make_user
 
-THEMES = Path(settings.BASE_DIR) / 'templates'
+THEMES = Path(settings.BASE_DIR) / 'themes'
+SHARED = Path(settings.BASE_DIR) / 'templates'
 XSS = '<script>alert(1)</script>'
 
 
@@ -22,7 +23,7 @@ class EggsFooterTests(TenantTestCase):
         cache.clear()
         default = engines['django'].engine
         # The loader order the eggs theme uses: its own templates, then the shared ones, then the apps.
-        self.engine = Engine(dirs=[str(THEMES / 'eggs' / 'templates'), str(THEMES)], app_dirs=True,
+        self.engine = Engine(dirs=[str(THEMES / 'eggs' / 'templates'), str(SHARED)], app_dirs=True,
                              libraries=default.libraries, builtins=default.builtins)
 
     def render(self, footer=None, user=None, setting=None, payment_methods=()):

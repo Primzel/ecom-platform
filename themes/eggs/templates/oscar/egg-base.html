@@ -1,0 +1,120 @@
+{% load i18n %}
+{% load currency_filters %}
+{% load static theme_tags %}
+{% load image_tags %}
+{% load integrations_tags %}
+<html lang="{{ LANGUAGE_CODE|default:"en-gb" }}" class="{% block html_class %}no-js{% endblock %}">
+
+<!-- Mirrored from demo.createx.studio/cartzilla/home-fashion-store-v1.html by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 25 May 2020 09:13:27 GMT -->
+<head>
+    <meta charset="utf-8">
+    <title>{% block title %}{{ shop_name }} - {{ shop_tagline }}{% endblock %}</title>
+    <!-- SEO Meta Tags-->
+    <meta http-equiv="content-type" content="text/html; charset=UTF-8" />
+    <meta name="created" content="{% now "jS M Y h:i" %}" />
+    <meta name="description" content="{% block description %}{% endblock %}" />
+    <meta name="robots" content="NOARCHIVE,NOCACHE" />
+    <!-- Viewport-->
+    <meta name="viewport" content="{% block viewport %}width=device-width initial-scale=1{% endblock %}" />
+
+    <link rel="mask-icon" color="#fe6a6a" href="safari-pinned-tab.svg">
+    <meta name="msapplication-TileColor" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <!-- Vendor Styles including: Font Icons, Plugins, etc.-->
+
+    <link rel="stylesheet" media="screen" href="{% theme_static "oscar/css/vendor.min.css" %}">
+    <!-- Main Theme Styles + Bootstrap-->
+    <link rel="stylesheet" media="screen" id="main-styles" href="{% theme_static "oscar/css/theme.min.css" %}">
+    <link rel="stylesheet" media="screen" href="{% theme_static "oscar/css/variants.css" %}">
+    <link rel="stylesheet" media="screen" href="{% theme_static "oscar/css/announcement-bar.css" %}">
+    <script src="{% theme_static "oscar/js/src/image-fallback.js" %}"></script>
+    {% block favicon %}
+        <!-- Favicon and Touch Icons-->
+        {% if setting.logo %}
+        {% with image=setting.logo %}
+        {% oscar_thumbnail image '180x180' crop='center' quality=99 as thumb %}
+            <link rel="apple-touch-icon" sizes="180x180" href="{{ thumb.url }}">
+        {% oscar_thumbnail image '32x32' crop='center' quality=99 as thumb %}
+            <link rel="icon" type="image/png" sizes="32x32" href="{{ thumb.url }}">
+        {% oscar_thumbnail image '16x16' crop='center' quality=99 as thumb %}
+            <link rel="icon" type="image/png" sizes="16x16" href="{{ thumb.url }}">
+            {% oscar_thumbnail image setting.logo_size crop='center' quality=99 as thumb %}
+                <link rel="shortcut icon" href="{{ thumb.url }}" />
+            {% endwith %}
+        {% endif %}
+    {% endblock %}
+
+    {# Block where global CSS will go. #}
+    {% block styles %}{% endblock %}
+
+    {# Additional CSS - specific to certain pages #}
+    {% block extrastyles %}{% endblock %}
+
+    {% block extrahead %}{% endblock %}
+
+    {% block tracking %}{% integrations_head %}{% endblock %}
+
+</head>
+<!-- Body-->
+<body id="{% block body_id %}default{% endblock %}" class="toolbar-enabled {% block body_class %}default{% endblock %}">
+{% include "themes/preview_banner.html" %}
+{# Main content goes in this 'layout' block #}
+{% block layout %}{% endblock %}
+
+{# Scripts loaded from a CDN. #}
+{% block cdn_scripts %}
+<!-- jQuery -->
+<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/underscore.js/1.13.7/underscore-min.js"></script>
+<script>window.jQuery || document.write('<script src="{% static "oscar/js/jquery/jquery.min.js" %}"><\/script>')</script>
+{% endblock %}
+
+{# Local scripts #}
+{% block scripts %}
+{% endblock %}
+
+{# Additional JS scripts #}
+{% block extrascripts %}{% endblock %}
+
+{# Block for body onload functions #}
+<script>
+    $(function() {
+        {% block onbodyload %}{% endblock %}
+    });
+</script>
+
+{# Tag managers and analytics load only through the store's integrations (integrations_head / integrations_body tags), which apply consent. #}
+
+
+{% include "oscar/partials/footer.html" %}
+<!-- Toolbar for handheld devices-->
+<div class="cz-handheld-toolbar">
+    <div class="d-table table-fixed w-100"><a class="d-table-cell cz-handheld-toolbar-item"
+                                              href="{% url 'customer:wishlists-list' %}"><span class="cz-handheld-toolbar-icon"><i
+            class="czi-heart"></i></span><span class="cz-handheld-toolbar-label">Wishlist</span></a><a
+            class="d-table-cell cz-handheld-toolbar-item" href="#navbarCollapse" data-toggle="collapse"
+            onclick="window.scrollTo(0, 0)"><span class="cz-handheld-toolbar-icon"><i class="czi-menu"></i></span><span
+            class="cz-handheld-toolbar-label">Menu</span></a><a class="d-table-cell cz-handheld-toolbar-item"
+                                                                href="{% url 'basket:summary' %}"><span
+            class="cz-handheld-toolbar-icon"><i class="czi-cart"></i><span
+            class="badge badge-primary badge-pill ml-1">{{request.basket.num_lines}}</span></span><span
+            class="cz-handheld-toolbar-label">
+        {% if request.basket.is_tax_known %}
+            {{ request.basket.total_incl_tax|currency:request.basket.currency }}
+        {% else %}
+            {{ request.basket.total_excl_tax|currency:request.basket.currency }}
+        {% endif %}
+    </span>
+    </a>
+    </div>
+</div>
+<!-- Back To Top Button--><a class="btn-scroll-top" href="#top" data-scroll><span class="btn-scroll-top-tooltip text-muted font-size-sm mr-2">Top</span><i class="btn-scroll-top-icon czi-arrow-up">   </i></a>
+<!-- JavaScript libraries, plugins and custom scripts-->
+<script src='{% theme_static "oscar/js/vendor.min.js" %}'></script>
+<script src='{% theme_static "oscar/js/theme.min.js" %}'></script>
+<script src='{% theme_static "oscar/js/src/basket.js" %}'></script>
+{% integrations_body %}
+</body>
+
+<!-- Mirrored from demo.createx.studio/cartzilla/home-fashion-store-v1.html by HTTrack Website Copier/3.x [XR&CO'2014], Mon, 25 May 2020 09:16:03 GMT -->
+</html>

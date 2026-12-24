@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "localhost_db",
+  "version": "1.0.0",
+  "display_name": "Classic",
+  "author": "Platform Team",
+  "tier": "platform",
+  "platform": ">=0.1,<1",
+  "parent": null,
+  "template_tags": [
+    "basket_tags",
+    "category_tags",
+    "currency_filters",
+    "dashboard_tags",
+    "display_tags",
+    "i18n",
+    "image_tags",
+    "menu_tags",
+    "product_tags",
+    "reviews_tags",
+    "static",
+    "theme_tags"
+  ],
+  "preview": null
+}

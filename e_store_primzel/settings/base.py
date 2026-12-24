@@ -114,6 +114,8 @@ OSCAR_SEARCH_FACETS = {
     "queries": {
     },
 }
+from apps.themes.nav import staff_only as theme_nav_access  # noqa: E402
+
 OSCAR_DASHBOARD_NAVIGATION += [
     {
         'label': _('Navigation menus'),
@@ -157,6 +159,11 @@ OSCAR_DASHBOARD_NAVIGATION += [
             {
                 'label': _('Announcement bar'),
                 'url_name': 'dashboard:announcements:announcement-bar',
+            },
+            {
+                'label': _('Storefront theme'),
+                'url_name': 'dashboard:themes:chooser',
+                'access_fn': theme_nav_access,
             },
             {
                 'label': _('Integrations'),

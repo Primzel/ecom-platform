@@ -10,7 +10,7 @@ TEMPLATES = [
         ],
         'OPTIONS': {
             'loaders': [
-                "multitenancy.template_loaders.PrimzelTemplateLoader",  # Must be first
+                "apps.themes.loader.ThemeTemplateLoader",  # Must be first. Never wrap in the cached loader.
                 "django.template.loaders.filesystem.Loader",
                 "django.template.loaders.app_directories.Loader",
             ],
@@ -25,11 +25,8 @@ TEMPLATES = [
                 'oscar.apps.checkout.context_processors.checkout',
                 'oscar.core.context_processors.metadata',
                 'apps.dashboard.settings.context_processors.store',
+                'apps.themes.views.preview_context',
             ],
         },
     },
-]
-
-MULTITENANT_TEMPLATE_DIRS = [
-    os.path.join(BASE_DIR, 'templates/%s/templates')
 ]

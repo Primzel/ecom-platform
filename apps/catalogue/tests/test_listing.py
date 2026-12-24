@@ -1,5 +1,7 @@
+import json
 import re
 from collections import Counter
+from pathlib import Path
 
 from django.test import override_settings
 from django.urls import reverse
@@ -8,6 +10,9 @@ from django_tenants.test.client import TenantClient
 from apps.catalogue.tests.utils import HOODIE, TSHIRT, TenantTestCase, make_parent, make_standalone
 
 ID_RE = re.compile(r'\sid="([^"]+)"')
+# The eggs placeholder image now comes from the theme package's versioned asset URL.
+PLACEHOLDER = '/theme-assets/eggs/{}/oscar/img/product-placeholder.svg'.format(
+    json.loads((Path(__file__).resolve().parents[3] / 'themes/eggs/theme.json').read_text())['version'])
 
 
 class EggsListingVariantCardTests(TenantTestCase):
@@ -61,14 +66,14 @@ class EggsListingVariantCardTests(TenantTestCase):
         images = re.findall(r'<img[^>]*class="[^"]*product-card-image[^"]*"[^>]*>', html)
         self.assertEqual(len(images), 5)  # 3 parents + 2 standalones, no child cards
         for img in images:
-            self.assertIn('src="/static/oscar/img/product-placeholder.svg"', img)
-            self.assertIn('data-fallback-src="/static/oscar/img/product-placeholder.svg"', img)
+            self.assertIn(f'src="{PLACEHOLDER}"', img)
+            self.assertIn(f'data-fallback-src="{PLACEHOLDER}"', img)
         self.assertNotIn('src=""', html)
 
     def test_detail_page_without_images_shows_the_placeholder(self):
         response = self.client.get(self.tshirt.get_absolute_url())
         self.assertEqual(response.status_code, 200)
-        self.assertIn('src="/static/oscar/img/product-placeholder.svg"', response.content.decode())
+        self.assertIn(f'src="{PLACEHOLDER}"', response.content.decode())
 
     def test_image_fallback_script_is_loaded_in_head(self):
         html = self.get_listing()
