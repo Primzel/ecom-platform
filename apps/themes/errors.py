@@ -47,3 +47,11 @@ class ScannerUnavailable(ThemeError):
 
 class ScanTooLarge(ThemeError):
     """A package or one of its files is over the scanner's size limit, so it cannot be scanned (never treated as clean)."""
+
+
+class UploadRejected(ThemeError):
+    """A store upload failed a cheap request-time check (size, zip magic bytes). Nothing is stored."""
+
+
+class LimitExceeded(ThemeError):
+    """A subscription limit (upload rate, number of themes, versions kept) would be exceeded."""

@@ -87,9 +87,16 @@ def _install(name, version, user):
         theme_version = ThemeVersion.objects.create(
             theme=theme, version=version, manifest=manifest.as_dict(), sha256=sha256(package), key_id=key_id,
             installed_by_id=user.pk)
-        folder = get_cache().ensure(theme_version)  # fails the install, and rolls it back, if unusable
-        get_asset_target().publish(name, version, folder / 'static')
+        publish_assets(theme_version)  # fails the install, and rolls it back, if unusable
     return theme_version
+
+
+def publish_assets(theme_version):
+    """Unpack a registered version into the local cache (verifying it) and publish its static files. Shared by the
+    platform install and the store upload pipeline."""
+    folder = get_cache().ensure(theme_version)
+    get_asset_target().publish(theme_version.theme.name, theme_version.version, folder / 'static')
+    return folder
 
 
 def approve(theme_version, *, user):
@@ -164,6 +171,20 @@ def current_pin(tenant):
         tenant=tenant).first()
 
 
+def _require_store_tier_publish(tenant, theme_versions, action, user):
+    """Pin and rollback of a store-tier version also need PERM_PUBLISH, the custom-themes feature and ownership.
+    Platform and partner versions keep the plain staff rule."""
+    store_versions = [v for v in theme_versions if v is not None and v.theme.tier == Theme.TIER_STORE]
+    if not store_versions:
+        return
+    from apps.dashboard.store_themes.constants import PERM_PUBLISH
+    from apps.themes.store_services import _require_store_perm
+    first = store_versions[0]
+    _require_store_perm(user, PERM_PUBLISH, action, theme=first.theme.name, version=first.version)
+    for theme_version in store_versions:
+        _require_store_owner(tenant, theme_version.theme, action, user)
+
+
 def _ensure_available(theme_version, action, user):
     try:
         get_cache().ensure(theme_version)
@@ -178,6 +199,7 @@ def pin(theme_version, *, user, lock_version):
     name, version = theme_version.theme.name, theme_version.version
     _require_staff(user, 'pin', name, version)
     tenant = _current_tenant()
+    _require_store_tier_publish(tenant, [theme_version], 'pin', user)
     _require_choosable(tenant, theme_version, 'pin', user)
     _ensure_available(theme_version, 'pin', user)  # never pin a version this instance cannot serve
     with transaction.atomic():
@@ -206,10 +228,13 @@ def rollback(*, user, lock_version):
     with transaction.atomic():
         current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
         if current is None or current.previous_version_id is None:
+            audit('rollback', user=user, result='denied')
             raise NotAllowed('There is no earlier theme version to go back to.')
+        previous = ThemeVersion.objects.select_related('theme').get(pk=current.previous_version_id)
+        live = ThemeVersion.objects.select_related('theme').get(pk=current.version_id)
+        _require_store_tier_publish(tenant, [previous, live], 'rollback', user)
         if lock_version != current.lock_version:
             raise PinConflict('The theme was changed by someone else. Reload to see it.')
-        previous = ThemeVersion.objects.select_related('theme').get(pk=current.previous_version_id)
         _require_choosable(tenant, previous, 'rollback', user)
         _ensure_available(previous, 'rollback', user)
         current.previous_version_id, current.version = current.version_id, previous
