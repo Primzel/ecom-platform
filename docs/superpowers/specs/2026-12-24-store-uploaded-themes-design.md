@@ -28,7 +28,7 @@ Three requirements apply to every part of this design. Each section says how it 
 | # | Decision |
 |---|---|
 | S1 | A store theme may contain **full Django templates, CSS, JS and images**: the same package format as platform themes, with stricter rules. |
-| S2 | New store-schema permissions: `themes.upload_store_theme` (upload, preview, submit) and `themes.publish_store_theme` (make live, roll back). Both need `is_staff` too. A data migration grants both to each store's superusers. |
+| S2 | New store-schema permissions: `themes.upload_store_theme` (upload, preview, submit) and `themes.publish_store_theme` (make live, roll back). Both need `is_staff` too. Store superusers hold them automatically (Django's `has_perm` passes every check for active superusers); other staff get them through groups. |
 | S3 | **A platform admin approves every version** before shoppers can see it. |
 | S4 | Gated by the subscription tier: feature `custom_themes`, plus per-tier limits. |
 | S5 | Approach A: store themes are a new **`store` tier in the existing theme registry**, not a parallel system. The cache, loader, asset publishing, pin, preview, rollback and audit code are reused. |
@@ -154,19 +154,24 @@ store's own objects into shared, public-schema tables that point at other stores
 
 The defences are layered, so no single one has to be perfect:
 
-1. **Context allow-list at render time.** When the active theme is store-tier, `StoreThemeContext` wraps the template
-   context. Only allow-listed root names resolve: catalogue objects (`product`, `products`, `category`, `page_obj`,
-   `paginator`), `basket`, `order` (on the confirmation page, for the current shopper only), store settings, menus,
-   banners, `messages`, `csrf_token`, `LANGUAGE_CODE`, plus narrow proxies:
-   - `request` → `SafeRequest`: `path`, `GET` (read-only), `is_secure`, `LANGUAGE_CODE`.
-   - `user` → `SafeUser`: `is_authenticated`, `first_name`, `email`, for the logged-in shopper only.
-
-   Any other name renders empty. It is logged once per (theme, version, template, name) per process.
-2. **Attribute deny rules**, applied by the proxies and by a resolver hook on model instances under the wrapper:
+1. **Context allow-list at render time.** Every template loaded from a store-tier theme is a `StoreTierTemplate`.
+   When it renders, it replaces the context with a copy holding only allow-listed root names: catalogue objects
+   (`product`, `products`, `category`, `page_obj`, `paginator`), `basket`, `order` (on the confirmation page, for the
+   current shopper only), store settings, menus, banners, `messages`, `csrf_token`, `LANGUAGE_CODE`, `request`,
+   `user`, `form` and `view`. Names the template binds itself (`{% for %}`, `{% with %}`, `as`) work as usual. Any
+   other root name renders empty. It is logged once per (theme, version, template, name) per process. Platform
+   templates that a store template extends or includes render with the same reduced context.
+2. **Attribute deny rules at variable resolution.** When a store-tier template is compiled, every variable in it
+   (in `{{ }}`, filters and tag arguments) is switched to `SafeVariable`. Before each lookup step it refuses:
    - names starting with `_`;
-   - `objects`, `tenant`, `schema_name`, `session`, `META`, `COOKIES`, `password`;
+   - `objects`, `tenant`, `schema_name`, `session`, `META`, `COOKIES`, `password`, `site`, `domain_url`, `domains`;
    - methods marked `alters_data`;
-   - every relation into a shared-app (public-schema) model.
+   - stepping into, or out of, any model instance, queryset or manager of an app that lives only in the public schema
+     (`multitenancy`, `apps.themes`, `apps.subscriptions`, `django.contrib.sites`, `django_tenants`). This blocks
+     every path to other stores' data, however the template gets there.
+
+   A refused lookup renders empty. Template tags still receive real objects (they are platform code), so platform
+   tags keep working.
 3. **Static lint at upload time.** The same rules are applied to every `{{ … }}` and tag argument in the package, so
    most problems are rejected with a clear message before review.
 4. **Tag allow-list.** A new setting, `THEME_STORE_ALLOWED_TAG_LIBRARIES`, a subset of `THEME_ALLOWED_TAG_LIBRARIES`
