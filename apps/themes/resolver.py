@@ -61,7 +61,8 @@ _active = contextvars.ContextVar('active_theme', default=_UNSET)
 # Per-request state, a fresh dict set by the middleware (None outside a request):
 # - fallbacks: theme version id that could not be served -> version served instead (None: platform templates);
 # - sandbox: this is a reviewer sandbox render (the loader must not fall back);
-# - served: the version whose templates the loader last used (None: platform templates), _UNSET until then.
+# - served: the version whose templates the loader last used (None: platform templates), _UNSET until then;
+# - templates: theme templates this request already compiled, by file (see request_templates).
 _state = contextvars.ContextVar('theme_request_state', default=None)
 
 PREVIEWABLE_STORE_STATUSES = (ThemeVersion.STATUS_INSTALLED, ThemeVersion.STATUS_SUBMITTED,
@@ -298,6 +299,19 @@ def active_theme():
     return value
 
 
+def new_request_state(sandbox=False):
+    """A fresh per-request state (see _state)."""
+    return {'fallbacks': {}, 'sandbox': sandbox, 'served': _UNSET, 'templates': {}}
+
+
+def request_templates():
+    """This request's compiled theme templates, {(absolute file path, template class): Template}, or None outside a
+    request. Keyed by the file, whose path names the theme version (packages are immutable), so a request never gets
+    another version's template, and nothing outlives the request (each request reads the theme afresh, as before)."""
+    state = _state.get()
+    return state.get('templates') if state is not None else None
+
+
 def request_fallbacks():
     """This request's fallback map (version id -> served version or None), or None outside a request."""
     state = _state.get()
@@ -330,7 +344,7 @@ class ActiveThemeMiddleware:
 
     def __call__(self, request):
         token = _active.set(resolve(request))
-        state = {'fallbacks': {}, 'sandbox': bool(getattr(request, 'theme_review_sandbox', False)), 'served': _UNSET}
+        state = new_request_state(sandbox=bool(getattr(request, 'theme_review_sandbox', False)))
         state_token = _state.set(state)
         try:
             try:

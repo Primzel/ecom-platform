@@ -2,7 +2,9 @@
 templates/ (next loader), then app templates.
 
 Never wrap this loader in django.template.loaders.cached.Loader: that caches by template name only and would serve
-one store's theme to another. Templates are read from the local disk cache on each render, as before.
+one store's theme to another. Templates are read from the local disk cache on each request, as before; within one
+request a file is compiled once (resolver.request_templates: keyed by its absolute path, which names the theme
+version, and dropped with the request), so {% render_product %} does not recompile the product card per product.
 
 Templates found in a store-tier theme are built as StoreTierTemplate (apps.themes.safe_template): reduced context,
 guarded variable lookups. Platform and partner theme templates, and every platform template, stay plain Templates.
@@ -41,7 +43,8 @@ from apps.themes.audit import audit
 from apps.themes.cache import get_cache
 from apps.themes.errors import ReviewSandboxUnavailable, ThemeError
 from apps.themes.models import Theme
-from apps.themes.resolver import active_theme, is_sandbox_render, record_served, request_fallbacks
+from apps.themes.resolver import (active_theme, is_sandbox_render, record_served, request_fallbacks,
+                                  request_templates)
 from apps.themes.safe_template import StoreTierTemplate
 from apps.themes.store_validate import is_platform_template
 
@@ -150,17 +153,24 @@ class ThemeTemplateLoader(FileSystemLoader):
             # platform's own (PCI DSS 6.4.3, and they hold nonced inline scripts).
             raise TemplateDoesNotExist(template_name, tried=[])
         template_class = StoreTierTemplate if guarded else Template
+        compiled = request_templates()
         tried = []
         for origin in self._sources(template_name, dirs):
             if skip is not None and origin in skip:
                 tried.append((origin, 'Skipped to avoid recursion'))
                 continue
+            key = (origin.name, template_class)
+            if compiled is not None and key in compiled:
+                return compiled[key]
             try:
                 contents = self.get_contents(origin)
             except TemplateDoesNotExist:
                 tried.append((origin, 'Source does not exist'))
                 continue
-            return template_class(contents, origin, origin.template_name, self.engine)
+            template = template_class(contents, origin, origin.template_name, self.engine)
+            if compiled is not None:
+                compiled[key] = template
+            return template
         raise TemplateDoesNotExist(template_name, tried=tried)
 
     def _sources(self, template_name, dirs):

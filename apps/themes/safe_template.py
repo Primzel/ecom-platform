@@ -5,6 +5,7 @@ See "Template and JS safety -> Threat 1" in docs/superpowers/specs/2026-12-24-st
 Platform and partner templates never pass through here. Template tags still receive real objects: they are platform
 code. Everything here is module-level and adds no database queries.
 """
+import contextvars
 import datetime
 import inspect
 import logging
@@ -341,12 +342,48 @@ def _owned_types():
     return types
 
 
+# Per-class facts for the lookup checks: (internal, model, address, user, queryset, owner check, reflected kind,
+# untrusted). Computed once per class with issubclass, in the order of the per-object checks; an object whose class
+# overrides __class__ (LazyObject, mocks) gets them computed per object with isinstance instead.
+_F_INTERNAL, _F_MODEL, _F_ADDRESS, _F_USER, _F_QUERYSET, _F_OWNED, _F_REFLECTED, _F_UNTRUSTED = range(8)
+_R_FORM, _R_BOUND, _R_QUERY_DICT = 1, 2, 3
+_FACTS = {}
+
+
+def _reflected_types():
+    types = _type_cache.get('reflected')
+    if types is None:
+        from django.forms import BaseForm
+        from django.forms.boundfield import BoundField
+        from django.http import QueryDict
+        types = _type_cache['reflected'] = (BaseForm, BoundField, QueryDict)
+    return types
+
+
+def _compute_facts(subject, check):
+    """The facts for a class (check=issubclass) or one object (check=isinstance)."""
+    owned = next((owner for model, owner in _owned_types() if check(subject, model)), None)
+    form, bound, query_dict = _reflected_types()
+    reflected = (_R_FORM if check(subject, form) else _R_BOUND if check(subject, bound)
+                 else _R_QUERY_DICT if check(subject, query_dict) else None)
+    return (check(subject, _INTERNAL_TYPES), check(subject, models.Model), check(subject, _address_types()),
+            check(subject, _user_types()), check(subject, _QUERYSET_TYPES), owned, reflected,
+            check(subject, _untrusted_types()))
+
+
+def _facts(value):
+    cls = type(value)
+    facts = _FACTS.get(cls)
+    if facts is None:
+        if _overrides_class(cls):
+            return _compute_facts(value, isinstance)
+        facts = _FACTS[cls] = _compute_facts(cls, issubclass)
+    return facts
+
+
 def _owned_row(value):
     """The owner check of a shopper-owned row, or None if `value` is not one."""
-    for model, check in _owned_types():
-        if isinstance(value, model):
-            return check
-    return None
+    return _facts(value)[_F_OWNED]
 
 
 def _owner_trust(context, value):
@@ -375,13 +412,14 @@ def _traversal_entry(cls):
     return cache[cls]
 
 
-def _traversal_allowed(value, part):
-    """May `part` be looked up on `value`, which is not trusted?"""
-    if isinstance(value, _address_types()):
+def _traversal_allowed(value, part, facts=None):
+    """May `part` be looked up on `value`, which is not trusted? `facts`: _facts(value), if already known."""
+    facts = facts or _facts(value)
+    if facts[_F_ADDRESS]:
         return False
-    if not isinstance(value, models.Model) or isinstance(value, _user_types()):
+    if not facts[_F_MODEL] or facts[_F_USER]:
         return True  # plain objects follow the other rules; users follow USER_*_LOOKUPS
-    if _owned_row(value) is not None:
+    if facts[_F_OWNED] is not None:
         return False
     entry = _traversal_entry(type(value))
     if entry is None:
@@ -390,10 +428,10 @@ def _traversal_allowed(value, part):
     return part in names and (predicate is None or predicate(value))
 
 
-def _refused_value(value):
+def _refused_value(value, facts=None):
     """A model row whose own predicate fails (an unmoderated review) may not be a value at all: not a step, a loop item,
     a filter result or a condition."""
-    if not isinstance(value, models.Model):
+    if not (facts or _facts(value))[_F_MODEL]:
         return False
     entry = _traversal_entry(type(value))
     return entry is not None and entry[1] is not None and not entry[1](value)
@@ -554,27 +592,23 @@ FORM_REFLECTED = frozenset({'data', 'initial', 'cleaned_data'})
 BOUND_FIELD_REFLECTED = frozenset({'value', 'data', 'initial'})
 
 
-def _reflected_lookup(current, bit):
+def _reflected_lookup(current, bit, facts=None):
     """Form data, bound field values and QueryDicts hold what the shopper sent: never readable from a store template
     (`{{ form.q }}` and `{{ field.label }}` still render: escaped widgets and labels are platform code)."""
-    types = _type_cache.get('reflected')
-    if types is None:
-        from django.forms import BaseForm
-        from django.forms.boundfield import BoundField
-        from django.http import QueryDict
-        types = _type_cache['reflected'] = (BaseForm, BoundField, QueryDict)
-    form, bound, query_dict = types
-    if isinstance(current, form):
+    reflected = (facts or _facts(current))[_F_REFLECTED]
+    if reflected == _R_FORM:
         return bit in FORM_REFLECTED
-    if isinstance(current, bound):
+    if reflected == _R_BOUND:
         return bit in BOUND_FIELD_REFLECTED
-    return isinstance(current, query_dict)
+    return reflected == _R_QUERY_DICT
 
 
-def _still_trusted(previous_trusted, part, value):
+def _still_trusted(previous_trusted, part, value, facts=None):
     """Whether the object reached by `part` from a (trusted or not) object is itself trusted."""
-    return (previous_trusted and part in OWNED_ATTRIBUTES and not isinstance(value, _QUERYSET_TYPES)
-            and not isinstance(value, _untrusted_types()))
+    if not (previous_trusted and part in OWNED_ATTRIBUTES):
+        return False
+    facts = facts or _facts(value)
+    return not facts[_F_QUERYSET] and not facts[_F_UNTRUSTED]
 
 
 def _is_trusted_root(context, name, value):
@@ -605,11 +639,28 @@ def _user_lookup_allowed(context, user, part):
 
 def holds_shared(value):
     """True if `value` is shared-schema data or a container holding some, at any depth up to _HOLDS_SHARED_DEPTH.
-    Values and raw querysets count as unsafe too (see _unsafe_queryset)."""
+    Values and raw querysets count as unsafe too (see _unsafe_queryset).
+
+    Inside a store render, the answer for a container (or a value decided per object) is remembered for the rest of
+    that outermost render (_shared_memo), keyed by identity with a reference held, so a page that checks the same
+    product list in every nested template walks it once. Outside a store render nothing is remembered."""
     structure, verdict = _shared_class(type(value))
     if structure == _STRUCT_LEAF and verdict is not None:
         return verdict  # most values: decided by their class alone
-    return _contains(value, _shared_item, _shared_class)
+    memo = _shared_memo.get()
+    if memo is not None:
+        hit = memo.get(id(value))
+        if hit is not None and hit[0] is value:
+            return hit[1]
+    result = _contains(value, _shared_item, _shared_class)
+    if memo is not None and len(memo) < _SHARED_MEMO_MAX:
+        memo[id(value)] = (value, result)
+    return result
+
+
+# Answers of holds_shared during one outermost store render: {id(value): (value, answer)}. None outside a store render.
+_shared_memo = contextvars.ContextVar('primzel_store_shared_memo', default=None)
+_SHARED_MEMO_MAX = 10000
 
 
 def _shared_item(item):
@@ -750,9 +801,9 @@ def _contains(value, predicate, classify=None):
     return walk(value, 0)
 
 
-def _blocked(value, is_root):
-    """True if a lookup or filter may not produce `value`."""
-    if not is_root and isinstance(value, _INTERNAL_TYPES):
+def _blocked(value, is_root, facts=None):
+    """True if a lookup or filter may not produce `value`. `facts`: _facts(value), if already known."""
+    if not is_root and (facts or _facts(value))[_F_INTERNAL]:
         return True
     # Shared objects, and containers holding them at any depth: {{ product.meta }} would render <Tenant: …> reprs and
     # |first, |last, |join would unwrap them.
@@ -789,18 +840,21 @@ class SafeVariable(Variable):
         current = context
         try:  # catch-all for silent variable failures
             trusted = False  # is `current` the shopper's own object? Recomputed at every step.
+            facts = None  # _facts(current), recomputed whenever `current` changes
+            root = self.lookups[0]
             for index, bit in enumerate(self.lookups):
-                if is_denied_name(bit) or is_request_body(current, bit, index, self.lookups[0]):
+                if is_denied_name(bit) or (bit == 'body' and is_request_body(current, bit, index, root)):
                     return self._refuse(context, bit)
-                if index and _reflected_lookup(current, bit):
+                facts = _facts(current)
+                if index and _reflected_lookup(current, bit, facts):
                     return self._refuse(context, bit)
-                if index and not trusted and not _traversal_allowed(current, bit):
+                if index and not trusted and not _traversal_allowed(current, bit, facts):
                     return self._refuse(context, bit)
                 if index and bit in PERSONAL_DATA_FIELDS and not _personal_lookup_allowed(current, bit, trusted):
                     return self._refuse(context, bit)
-                if isinstance(current, _QUERYSET_TYPES) and not (bit in QUERYSET_ALLOWED_LOOKUPS or bit.isdigit()):
+                if facts[_F_QUERYSET] and not (bit in QUERYSET_ALLOWED_LOOKUPS or bit.isdigit()):
                     return self._refuse(context, bit)
-                if index and isinstance(current, _user_types()) and not _user_lookup_allowed(context, current, bit):
+                if index and facts[_F_USER] and not _user_lookup_allowed(context, current, bit):
                     return self._refuse(context, bit)
                 try:  # dictionary lookup
                     if not hasattr(type(current), '__getitem__'):
@@ -820,7 +874,8 @@ class SafeVariable(Variable):
                             current = current[int(bit)]
                         except (IndexError, ValueError, KeyError, TypeError):
                             raise VariableDoesNotExist('Failed lookup for key [%s] in %r', (bit, current))
-                if _blocked(current, is_root=index == 0) or _refused_value(current):
+                facts = _facts(current)
+                if _blocked(current, index == 0, facts) or _refused_value(current, facts):
                     return self._refuse(context, bit)
                 if callable(current):
                     if getattr(current, 'do_not_call_in_templates', False):
@@ -842,17 +897,18 @@ class SafeVariable(Variable):
                                     current = context.template.engine.string_if_invalid
                                 else:
                                     raise
-                    if _blocked(current, is_root=False) or _refused_value(current):
+                    facts = _facts(current)
+                    if _blocked(current, False, facts) or _refused_value(current, facts):
                         return self._refuse(context, bit)
                 if index == 0:
                     trusted = ((bit in PERSONAL_DATA_ROOTS and _is_trusted_root(context, bit, current))
                                or _carried_trust(context, current))
                 else:
-                    trusted = _still_trusted(trusted, bit, current)
-                owned = _owner_trust(context, current)
-                if owned is not None:  # the row itself decides, whatever the path said
-                    trusted = owned
-            if trusted and isinstance(current, models.Model):
+                    trusted = _still_trusted(trusted, bit, current, facts)
+                owner_check = facts[_F_OWNED]
+                if owner_check is not None:  # the row itself decides, whatever the path said
+                    trusted = bool(owner_check(context, current))
+            if trusted and facts is not None and facts[_F_MODEL]:
                 _remember_trusted(context, current)
         except Exception as e:
             template_name = getattr(context, 'template_name', None) or 'unknown'
@@ -1237,6 +1293,16 @@ class StoreTierTemplate(Template):
         return nodelist
 
     def _render(self, context):
+        # The outermost store render (in this call stack, whatever Context nested renders use: {% render_product %}
+        # makes a new one) opens the shared-data memo; nested store renders reuse it; it ends with that render.
+        token = _shared_memo.set({}) if _shared_memo.get() is None else None
+        try:
+            return self._render_guarded(context)
+        finally:
+            if token is not None:
+                _shared_memo.reset(token)
+
+    def _render_guarded(self, context):
         allowed = settings.THEME_STORE_CONTEXT_ROOTS
         # Lazy values (user, csrf_token) are not forced here: that could add a query or set the CSRF cookie. If one
         # wraps shared data, SafeVariable refuses it when the template uses it.
