@@ -26,6 +26,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Set up Python
+        # The same interpreter as the app image (Dockerfile: FROM python, currently 3.15).
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+          allow-prereleases: true
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
@@ -45,5 +51,7 @@ jobs:
           done
       - name: Store-tier render budget (perf)
         # The catalogue listing rendered as a store-tier theme stays within 3% of the same templates as a platform
-        # theme (apps/themes/tests/test_store_performance.py). Tagged so the general test job can leave it out.
+        # theme (apps/themes/tests/test_store_performance.py). Only the perf-tagged test runs here. It needs the
+        # postgres service above and nothing else: no Celery broker (the test runs the upload pipeline inline), no
+        # clamd (fake scanner), storages and signing keys are set up by the test.
         run: POSTGRES_HOST=localhost python manage.py test apps.themes --tag perf --noinput

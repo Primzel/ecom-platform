@@ -6,7 +6,9 @@ The code scan parses the store-facing modules with `ast` and fails on any `Theme
 `.objects`, `._default_manager` and `._base_manager`, however the model was imported (aliases, `models.Theme`) and
 `getattr(Model, ...)`. Platform-only functions are exempt one chain at a time (function + model + manager method), each
 with its reason; a new unscoped chain, or a known one moved to another function, fails, and so does an exemption that
-no longer matches anything.
+no longer matches anything. The scan fails closed: a manager (or `get_queryset`) reached on anything but a directly
+imported name (`self.model.objects`, `type(x).objects`, `apps.get_model(...).objects`, a local variable) is a finding
+too, as model `?`, since the scan cannot tell which model it is.
 
 The render test builds a second real store schema (one extra migrate, like every TenantTestCase), so both stores
 render their storefront through the real middleware, resolver and loader stack on one process.
@@ -37,6 +39,8 @@ SCANNED_FILES = ('apps/themes/store_services.py', 'apps/themes/tasks.py')
 SKIPPED_PARTS = frozenset({'tests', 'migrations'})  # tests build cross-store rows on purpose; migrations hold no queries
 SCOPED_MODELS = frozenset({'Theme', 'ThemeVersion', 'ThemeUploadJob', 'StoreThemeReview'})
 MANAGERS = frozenset({'objects', '_default_manager', '_base_manager'})
+OPAQUE_ACCESSORS = MANAGERS | {'get_queryset'}
+OPAQUE = '?'  # the model behind an opaque receiver
 SCOPE = 'for_store'
 
 # (qualified function, model, first method after the manager) -> why it may skip for_store.
@@ -93,6 +97,27 @@ def _model_aliases(tree):
     return aliases
 
 
+def _imported_names(tree):
+    """Names bound by an import anywhere in the module (`from m import X [as Y]`, `import m [as n]`) or by a class
+    statement: receivers the scan can name. Everything else (self.model, type(x), calls, locals) is opaque."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, ast.Import):
+            names.update((alias.asname or alias.name).split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ClassDef):
+            names.add(node.name)
+    return names
+
+
+def _direct(node, imported):
+    """`X` or `module.X` with X / module bound by an import: a receiver the scan can name."""
+    if isinstance(node, ast.Name):
+        return node.id in imported
+    return isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in imported
+
+
 def _model_of(node, aliases):
     """The scoped model a node names: `Theme`, an alias, or `<anything>.Theme`."""
     if isinstance(node, ast.Name):
@@ -103,8 +128,8 @@ def _model_of(node, aliases):
 
 
 class _Scanner(ast.NodeVisitor):
-    def __init__(self, module, aliases):
-        self.module, self.aliases = module, aliases
+    def __init__(self, module, aliases, imported=frozenset()):
+        self.module, self.aliases, self.imported = module, aliases, imported
         self.stack = []
         self.findings = []
         self.parents = {}
@@ -147,12 +172,17 @@ class _Scanner(ast.NodeVisitor):
             current = parent
 
     def visit_Attribute(self, node):
-        model = _model_of(node.value, self.aliases) if node.attr in MANAGERS else None
-        if model is not None:
-            methods = self._chain_methods(node)
-            if SCOPE not in methods:
-                self.findings.append(_Finding(self.module, self._function(), model,
-                                              methods[0] if methods else None, node.lineno))
+        if node.attr in OPAQUE_ACCESSORS:
+            model = _model_of(node.value, self.aliases)
+            if model is None and not _direct(node.value, self.imported):
+                model = OPAQUE  # fail closed: it could be a store-theme model
+            if model is not None and node.attr in MANAGERS or model == OPAQUE:
+                methods = self._chain_methods(node)
+                if SCOPE not in methods:
+                    method = methods[0] if methods else None
+                    if node.attr == 'get_queryset':
+                        method = 'get_queryset'
+                    self.findings.append(_Finding(self.module, self._function(), model, method, node.lineno))
         self.generic_visit(node)
 
     def visit_Call(self, node):
@@ -166,7 +196,7 @@ class _Scanner(ast.NodeVisitor):
 
 def scan_source(source, module):
     tree = ast.parse(source)
-    return _Scanner(module, _model_aliases(tree)).scan(tree)
+    return _Scanner(module, _model_aliases(tree), _imported_names(tree)).scan(tree)
 
 
 def scanned_paths():
@@ -229,7 +259,7 @@ class ScannerSelfTests(SimpleTestCase):
 
     def test_scoped_chains_pass(self):
         source = '\n'.join([
-            'from apps.themes.models import Theme, ThemeVersion, ThemeUploadJob',
+            'from apps.themes.models import Theme, ThemeVersion, ThemeUploadJob, TenantThemePin',
             'def a(t):',
             '    Theme.objects.for_store(t).filter(pk=1).first()',
             '    ThemeVersion.objects.for_store(t).select_for_update(of=("self",)).get(pk=1)',
@@ -238,6 +268,31 @@ class ScannerSelfTests(SimpleTestCase):
             '    TenantThemePin.objects.filter(tenant=t)',  # not a scoped model
         ])
         self.assertEqual(self.keys(source), [])
+
+    def test_opaque_receivers_fail_closed(self):
+        source = '\n'.join([
+            'from django.apps import apps',
+            'from apps.themes.models import TenantThemePin',
+            'def a(self):',
+            '    return self.model.objects.filter(pk=1)',
+            'def b(x):',
+            '    return type(x).objects.get(pk=1)',
+            'def c():',
+            '    return apps.get_model("themes", "Theme").objects.all()',
+            'def d():',
+            '    model = TenantThemePin',
+            '    return model._default_manager.count()',
+            'def e(self):',
+            '    return self.get_queryset()',
+            'def f(t):',
+            '    return self.model.objects.for_store(t).get(pk=1)',  # scoped: passes whatever the model
+            'def g(t):',
+            '    return TenantThemePin.objects.filter(tenant=t)',  # a directly imported model: nameable, not scoped
+        ])
+        self.assertEqual(self.keys(source), sorted([
+            ('m.a', OPAQUE, 'filter'), ('m.b', OPAQUE, 'get'), ('m.c', OPAQUE, 'all'), ('m.d', OPAQUE, 'count'),
+            ('m.e', OPAQUE, 'get_queryset'),
+        ]))
 
 
 class StoreCodeScanTests(SimpleTestCase):
@@ -380,3 +435,34 @@ class TwoStoreRenderTests(StoreServiceTestCase):
         self.assertEqual(list(ThemeVersion.objects.for_store(self.tenant)), [self.version_a])
         self.assertEqual(list(ThemeVersion.objects.for_store(self.store_b)), [self.version_b])
         self.assertNotEqual(self.version_a.theme.name, self.version_b.theme.name)
+
+    def test_identical_files_in_two_stores_never_share_a_compiled_template(self):
+        """Store B uploads a theme whose template files are byte-identical to store A's (only the theme name in
+        theme.json differs: B already has a 1.0.0 of A's name). The compiled-template cache keys by path as well as
+        content, so each store renders its own version's compiled templates, never the other store's objects."""
+        from apps.themes import compiled_cache
+        compiled_cache.clear()
+        self.addCleanup(compiled_cache.clear)
+        with as_store(self.store_b):
+            staff_b = fake_user(880022, PERM_UPLOAD, PERM_PUBLISH)
+            job = self.process(self.upload(ct.catalogue_zip(MARKER_A, name='acme-test-catalogue-twin'), user=staff_b))
+            self.assertEqual(job.status, ThemeUploadJob.STATUS_SUCCEEDED, job.errors)
+            twin = ThemeVersion.objects.for_store(self.store_b).get(theme=job.theme)
+            store_services.submit(twin, user=staff_b)
+            with schema_context('public'):
+                store_services.approve_store(twin, user=platform_superuser())
+            twin.refresh_from_db()
+            services.pin(twin, user=staff_b, lock_version=services.current_pin(self.store_b).lock_version)
+        listings = {}
+        for _ in range(2):  # twice each: the second requests are served from the cache
+            for tenant, version in ((self.tenant, self.version_a), (self.store_b, twin)):
+                response = self.storefront(tenant)['catalogue']
+                self.assertEqual(response.wsgi_request.theme_served_version_id, version.pk)
+                self.assertIn(MARKER_A, response.content.decode())
+                listing = next(t for t in response.templates if t.name == 'oscar/catalogue/browse.html')
+                self.assertEqual(listings.setdefault(tenant.pk, listing).origin.name, listing.origin.name)
+                listings[tenant.pk] = listing
+        store_a_listing, store_b_listing = listings[self.tenant.pk], listings[self.store_b.pk]
+        self.assertIsNot(store_a_listing, store_b_listing)
+        self.assertNotEqual(store_a_listing.origin.name, store_b_listing.origin.name)
+        self.assertEqual(store_a_listing.source, store_b_listing.source)  # same bytes, different files

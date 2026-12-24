@@ -40,7 +40,7 @@ from django.template.loaders.base import Loader
 from django.templatetags.i18n import BlockTranslateNode, TranslateNode
 from django.utils.functional import LazyObject, Promise, SimpleLazyObject, empty
 from django.utils.html import conditional_escape
-from django.utils.safestring import SafeData, mark_safe
+from django.utils.safestring import SafeData, SafeString, mark_safe
 from django.utils.timezone import template_localtime
 
 logger = logging.getLogger('primzel.themes')
@@ -479,7 +479,26 @@ def _printable_types():
     return types
 
 
+_STR_OUTPUT_HOOKS = ('__str__', '__html__', '__format__', '__repr__')
+_PLAIN_STR_CLASSES = {}
+
+
+def _plain_str_class(cls):
+    """A str subclass prints as its own text only if no class of its own (apart from str and Django's SafeString)
+    redefines how it turns into text: `class S(str): def __html__(self): ...` would print anything. Django's
+    TextChoices members are platform code and print their value."""
+    answer = _PLAIN_STR_CLASSES.get(cls)
+    if answer is None:
+        answer = issubclass(cls, models.Choices) or not any(
+            hook in vars(klass) for klass in cls.__mro__ if klass not in (str, SafeString, SafeData, object)
+            for hook in _STR_OUTPUT_HOOKS)
+        _PLAIN_STR_CLASSES[cls] = answer
+    return answer
+
+
 def _printable_leaf(context, value):
+    if isinstance(value, str) and not _plain_str_class(type(value)):
+        return False
     if isinstance(value, _PRIMITIVE_TYPES):
         return True
     display, platform = _printable_types()
@@ -543,6 +562,8 @@ def _printable_class(cls):
         display, platform = _printable_types()
         if _overrides_class(cls):
             verdict = None
+        elif issubclass(cls, str) and not _plain_str_class(cls):
+            verdict = False
         elif issubclass(cls, _PRIMITIVE_TYPES) or issubclass(cls, display) or issubclass(cls, platform):
             verdict = True
         elif issubclass(cls, _user_types()) or issubclass(cls, models.Model):
@@ -727,8 +748,24 @@ _USER_CLASSES = {}  # class -> (structure, verdict)
 _PRINTABLE_CLASSES = {}  # class -> (verdict, structure)
 
 
+_SLOT_WRAPPER = type(object.__getattribute__)
+
+
 def _overrides_class(cls):
-    return any('__class__' in vars(klass) for klass in cls.__mro__ if klass is not object)
+    """True if an instance of `cls` can report another class than `cls`: a `__class__` attribute (LazyObject, mocks) or
+    a Python-level `__getattribute__`, which can answer `__class__` with anything (isinstance() asks it). Such classes
+    are never decided by class: every check takes the per-object path. (`__getattr__` cannot: `__class__` is always
+    found first. A C type's own slot wrapper, as on Decimal, is not Python code and cannot lie.)"""
+    for klass in cls.__mro__:
+        if klass is object:
+            continue
+        attributes = vars(klass)
+        if '__class__' in attributes:
+            return True
+        getattribute = attributes.get('__getattribute__')
+        if getattribute is not None and not isinstance(getattribute, _SLOT_WRAPPER):
+            return True
+    return False
 
 
 def _contains_structure(cls):
