@@ -479,10 +479,17 @@ def _make_room(tenant, theme, existing):
 
 def _put(prepared):
     """Publish the signed package. Called only once version order has been checked under the lock, so no
-    ThemeVersion row exists for this version: anything already in the store for it is an orphan of a failed attempt."""
+    ThemeVersion row exists for this version. Something already in the store under the name is reused or replaced
+    only if it verifies as a store-tier package (an orphan of a failed upload). Anything else, such as a platform
+    package published but not yet installed, is never touched: the job fails `name-taken`."""
     store = get_store()
     if store.exists(prepared.name, prepared.version):
-        stored, _ = store.get(prepared.name, prepared.version)
+        stored, stored_signature = store.get(prepared.name, prepared.version)
+        try:
+            verify(stored_signature, digest(stored), expected_tier=STORE_TIER)
+        except Exception:
+            raise _JobFailed([_error('name-taken', 'This theme name and version are already in use. '
+                                                   'Rename the theme or upload a higher version.')]) from None
         if sha256(stored) == sha256(prepared.package):
             return  # identical bytes (deterministic build and signature): reuse
         store.delete(prepared.name, prepared.version)

@@ -57,3 +57,26 @@ class PlatformTests(SimpleTestCase):
 
     def test_reads_version_file(self):
         check_platform(parse_manifest(manifest_with(platform='>=0')))
+
+
+class ReservedStoreNameTests(SimpleTestCase):
+    """`s<number>-` names belong to store themes (store_theme_name); platform and partner manifests can't claim them."""
+
+    def manifest(self, name, tier):
+        return json.dumps({'schema': 1, 'name': name, 'version': '1.0.0', 'display_name': 'ACME-TEST',
+                           'author': 'ACME-TEST', 'tier': tier, 'platform': '>=0.1,<1', 'template_tags': []})
+
+    def test_platform_and_partner_refused(self):
+        from apps.themes.errors import PackageInvalid
+        for tier in ('platform', 'partner'):
+            for name in ('s5-holiday', 's123-acme-test'):
+                with self.subTest(tier=tier, name=name), self.assertRaises(PackageInvalid) as raised:
+                    parse_manifest(self.manifest(name, tier))
+                self.assertEqual(str(raised.exception),
+                                 'Theme names starting with s<number>- are reserved for store themes.')
+
+    def test_store_and_lookalikes_allowed(self):
+        self.assertEqual(parse_manifest(self.manifest('s5-holiday', 'store')).name, 's5-holiday')
+        for name in ('sx-holiday', 'shop-acme-test', 's5holiday', 'acme-test-s5-x'):
+            with self.subTest(name=name):
+                self.assertEqual(parse_manifest(self.manifest(name, 'platform')).name, name)

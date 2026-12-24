@@ -8,10 +8,13 @@ from django.conf import settings
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from apps.themes.errors import IncompatiblePlatform, ManifestInvalid
+from apps.themes.errors import IncompatiblePlatform, ManifestInvalid, PackageInvalid
 
 SCHEMA_VERSION = 1
 NAME_RE = re.compile(r'^[a-z][a-z0-9_-]{1,49}$')
+# store_theme_name() gives store themes `s<tenant pk>-<slug>`: no platform or partner theme may take such a name.
+STORE_NAME_RE = re.compile(r'^s\d+-')
+RESERVED_NAME_MESSAGE = 'Theme names starting with s<number>- are reserved for store themes.'
 # Strict semver, with an optional pre-release such as 1.4.0-dev.3 (used by the dev loop).
 VERSION_RE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]{1,30})?$')
 # 'store' manifests are written by the upload pipeline only; services._install refuses them (store_signing).
@@ -89,6 +92,8 @@ def parse_manifest(raw):
     tier = data['tier']
     if tier not in TIERS:
         raise ManifestInvalid('"tier" must be "platform", "partner" or "store".')
+    if tier != 'store' and STORE_NAME_RE.match(name):  # store manifests are renamed server-side anyway
+        raise PackageInvalid(RESERVED_NAME_MESSAGE)
     platform = _text(data, 'platform', 100)
     try:
         SpecifierSet(platform)

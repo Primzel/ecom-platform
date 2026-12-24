@@ -414,10 +414,27 @@ class FailureTests(StoreServiceTestCase):
         from apps.themes.store import get_store
         name = store_theme_name(self.tenant, 'acme-test-store-theme')
         get_store().delete(name, '7.0.0')  # the test store outlives each test's rolled-back rows
-        get_store().put(name, '7.0.0', b'ACME-TEST orphan', b'ACME-TEST orphan sig')
+        from apps.themes.store_signing import sign_store_package
+        get_store().put(name, '7.0.0', b'ACME-TEST orphan', sign_store_package(b'ACME-TEST orphan'))
         job = self.upload_and_process('7.0.0')
         self.assertEqual(job.status, ThemeUploadJob.STATUS_SUCCEEDED, job.errors)
         self.assertNotEqual(get_store().get(name, '7.0.0')[0], b'ACME-TEST orphan')
+
+    def test_existing_non_store_package_under_store_name_is_never_touched(self):
+        from apps.themes.package import digest
+        from apps.themes.signing import sign
+        from apps.themes.store import get_store
+        from apps.themes.testing import PLATFORM_KEY_ID
+        name = store_theme_name(self.tenant, 'acme-test-store-theme')
+        platform_sig = sign(self._theme_keys[PLATFORM_KEY_ID], PLATFORM_KEY_ID, digest(b'ACME-TEST platform'))
+        for label, signature in (('platform-signed', platform_sig), ('unsigned', b'ACME-TEST not a signature')):
+            with self.subTest(existing=label):
+                get_store().delete(name, '7.1.0')
+                get_store().put(name, '7.1.0', b'ACME-TEST platform', signature)
+                job = self.upload_and_process('7.1.0')
+                self.assert_failed(job, 'name-taken')
+                self.assertEqual(get_store().get(name, '7.1.0'), (b'ACME-TEST platform', signature))
+                self.assert_no_version()
 
     def test_wrong_tier_is_a_lint_error(self):
         job = self.process(self.upload(store_zip(tier='platform')))

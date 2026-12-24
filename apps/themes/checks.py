@@ -3,7 +3,8 @@ import os
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.checks import Error, register
+from django.core.checks import Error, Warning, register
+from django.db import DatabaseError
 
 
 @register()
@@ -52,3 +53,21 @@ def check_quarantine_location(app_configs=None, **kwargs):
     if not problem:
         return []
     return [Error(f'THEME_QUARANTINE {problem}.', id='themes.E002')]
+
+
+@register()
+def check_reserved_store_names(app_configs=None, **kwargs):
+    """Names `s<number>-...` belong to store themes. A platform or partner theme registered under one before the
+    prefix was reserved could collide with a store's theme, so it should be renamed (reinstalled)."""
+    from apps.themes.manifest import STORE_NAME_RE
+    from apps.themes.models import Theme
+    try:
+        names = [name for name in Theme.objects.exclude(tier=Theme.TIER_STORE).filter(
+            name__regex=STORE_NAME_RE.pattern).values_list('name', flat=True)]
+    except DatabaseError:  # no database yet (first migrate, image build): nothing to check
+        return []
+    if not names:
+        return []
+    return [Warning(f'Platform or partner themes use names reserved for store themes: {", ".join(sorted(names))}.',
+                    hint='Rename them: names starting with s<number>- are reserved for store themes.',
+                    id='themes.W003')]
