@@ -66,3 +66,9 @@ THEME_STORE_CONTEXT_ROOTS = frozenset({
     'setting', 'payment_methods', 'footer', 'shop_name', 'shop_tagline', 'homepage_url', 'language_neutral_url_path',
     'search_form', 'anon_checkout_allowed', 'theme_preview',
 })
+
+# Platform templates a store-tier theme may {% extends %} or {% include %} besides its own templates/. Glob patterns
+# (fnmatch), matched on the normalised template name. admin/, dashboard/ and oscar/dashboard/ are always refused.
+THEME_STORE_PUBLIC_TEMPLATES = (
+    'base.html', 'layout.html', 'oscar/layout.html', 'oscar/partials/*.html',
+)

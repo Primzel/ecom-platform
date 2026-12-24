@@ -1,0 +1,10 @@
+{% extends "layout/acme-test-base.html" %}
+{% load i18n %}
+{% block content %}
+  <h1 class="acme-test-title">{{ product.title|default:"ACME-TEST" }}</h1>
+  {% include "partials/acme-test-card.html" with item=product only %}
+  {% include "oscar/partials/alert_messages.html" %}
+  {% for related in products %}
+    <p>{% trans "Related" %}: {{ related.title }}</p>
+  {% endfor %}
+{% endblock %}

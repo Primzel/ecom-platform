@@ -1,0 +1,3 @@
+{% load i18n %}
+
+{% for x in products|dictsort:"a.b" %}{{ x }}{% endfor %}
