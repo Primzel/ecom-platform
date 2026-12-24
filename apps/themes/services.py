@@ -68,6 +68,8 @@ def _install(name, version, user):
     # The signature is checked before the untrusted archive is opened at all.
     key_id = verify(signature, digest(package), expected_tier=None)
     manifest, _ = read_package(package)
+    if manifest.tier == Theme.TIER_STORE:
+        raise NotAllowed('Store themes are installed only through the upload pipeline.')
     if manifest.tier != key_tier(key_id):
         raise SignatureInvalid(f'Signing key {key_id!r} may not sign {manifest.tier} themes.')
     if (manifest.name, manifest.version) != (name, version):
@@ -92,6 +94,9 @@ def _install(name, version, user):
 
 def approve(theme_version, *, user):
     _require_superuser(user, 'approve', theme_version.theme.name, theme_version.version)
+    if theme_version.theme.tier == Theme.TIER_STORE:  # store versions have their own review path (store_services)
+        audit('approve', theme=theme_version.theme.name, version=theme_version.version, user=user, result='denied')
+        raise NotAllowed('Store themes are approved only through the store review.')
     theme_version.status = ThemeVersion.STATUS_APPROVED
     theme_version.approved_at = timezone.now()
     theme_version.save(update_fields=['status', 'approved_at'])
@@ -116,6 +121,9 @@ def revoke(theme_version, *, user):
 
 def allow(tenant, theme, *, user):
     _require_superuser(user, 'allow', theme.name)
+    if theme.tier == Theme.TIER_STORE and theme.owner_tenant_id != tenant.pk:
+        audit('allow', theme=theme.name, user=user, schema=tenant.schema_name, result='denied')
+        raise NotAllowed('A store theme is available only to the store that owns it.')
     TenantThemeAllowance.objects.get_or_create(tenant=tenant, theme=theme)
     audit('allow', theme=theme.name, user=user, schema=tenant.schema_name)
 

@@ -3,6 +3,7 @@
 ThemeTestMixin gives each test class its own temporary theme store, local cache and test signing keys, all trusted
 only inside the test (override_settings). Signature checks stay on: test packages are signed with test keys.
 """
+import os
 import tempfile
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from apps.themes.store import get_store
 
 PLATFORM_KEY_ID = 'acme-test-key-platform'
 PARTNER_KEY_ID = 'acme-test-key-partner'
+STORE_KEY_ID = 'acme-test-key-store'
 
 
 def platform_superuser():
@@ -28,10 +30,14 @@ class ThemeTestMixin:
     def setUpClass(cls):
         cls._theme_keys = {}
         trusted = {}
-        for key_id, tier in ((PLATFORM_KEY_ID, 'platform'), (PARTNER_KEY_ID, 'partner')):
+        for key_id, tier in ((PLATFORM_KEY_ID, 'platform'), (PARTNER_KEY_ID, 'partner'), (STORE_KEY_ID, 'store')):
             private, public = generate_keypair()
             cls._theme_keys[key_id] = private
             trusted[key_id] = {'public_key': public, 'tier': tier}
+        # The store key's private PEM goes to a 0600 file (mkstemp), as the secrets store would mount it.
+        descriptor, cls._store_key_file = tempfile.mkstemp(prefix='acme-test-store-key-')
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(cls._theme_keys[STORE_KEY_ID])
         cls._theme_settings = override_settings(
             THEME_STORE='file://' + tempfile.mkdtemp(prefix='acme-test-store-'),
             THEME_CACHE_DIR=tempfile.mkdtemp(prefix='acme-test-cache-'),
@@ -39,6 +45,8 @@ class ThemeTestMixin:
             THEME_ASSET_URL='/theme-assets/',
             THEME_TRUSTED_KEYS=trusted,
             THEME_TRUST_DEV_KEY=False,
+            THEME_STORE_SIGNING_KEY_ID=STORE_KEY_ID,
+            THEME_STORE_SIGNING_KEY_FILE=cls._store_key_file,
         )
         cls._theme_settings.enable()
         super().setUpClass()
@@ -58,6 +66,10 @@ class ThemeTestMixin:
             Theme.objects.filter(tier='store').delete()
         super().tearDownClass()
         cls._theme_settings.disable()
+        try:
+            os.unlink(cls._store_key_file)
+        except OSError:
+            pass
 
     @classmethod
     def publish_theme(cls, source, version=None, key_id=PLATFORM_KEY_ID):

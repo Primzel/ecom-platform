@@ -78,3 +78,9 @@ THEME_STORE_MAX_TEMPLATE_BYTES = 512 * 1024
 
 # Largest total size of a store package's templates (rule `package-too-large`, checked before any file is linted).
 THEME_STORE_MAX_TEMPLATE_TOTAL_BYTES = 5 * 1024 * 1024
+
+# The platform's signing key for store-tier packages (the only key trusted with tier "store"). The id must be listed in
+# THEME_TRUSTED_KEYS with tier "store"; the file is the private PEM mounted from the secrets store. Never set key
+# material here or in the repository. Both empty means store uploads cannot be signed (apps.themes.store_signing).
+THEME_STORE_SIGNING_KEY_ID = os.getenv('THEME_STORE_SIGNING_KEY_ID', '')
+THEME_STORE_SIGNING_KEY_FILE = os.getenv('THEME_STORE_SIGNING_KEY_FILE', '')

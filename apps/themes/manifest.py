@@ -14,7 +14,8 @@ SCHEMA_VERSION = 1
 NAME_RE = re.compile(r'^[a-z][a-z0-9_-]{1,49}$')
 # Strict semver, with an optional pre-release such as 1.4.0-dev.3 (used by the dev loop).
 VERSION_RE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]{1,30})?$')
-TIERS = ('platform', 'partner')
+# 'store' manifests are written by the upload pipeline only; services._install refuses them (store_signing).
+TIERS = ('platform', 'partner', 'store')
 REQUIRED = ('schema', 'name', 'version', 'display_name', 'author', 'tier', 'platform', 'template_tags')
 OPTIONAL = ('parent', 'preview')
 
@@ -87,7 +88,7 @@ def parse_manifest(raw):
         raise ManifestInvalid('"version" must be semantic, like 1.4.0.')
     tier = data['tier']
     if tier not in TIERS:
-        raise ManifestInvalid('"tier" must be "platform" or "partner".')
+        raise ManifestInvalid('"tier" must be "platform", "partner" or "store".')
     platform = _text(data, 'platform', 100)
     try:
         SpecifierSet(platform)
