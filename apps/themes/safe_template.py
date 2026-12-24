@@ -344,6 +344,10 @@ def _owned_types():
     return types
 
 
+# Per-class caches (_FACTS here, and _SHARED_CLASSES, _USER_CLASSES, _PRINTABLE_CLASSES, _WALK_CLASSES) assume a class
+# is not changed after its first use: a `__getattribute__` or `__class__` assigned to a class at runtime, or a new base
+# patched in, would not be seen until restart. Acceptable because only platform code can do that (a store template
+# cannot define, assign to or patch a class); platform code must not monkey-patch model or value classes at runtime.
 # Per-class facts for the lookup checks: (internal, model, address, user, queryset, owner check, reflected kind,
 # untrusted). Computed once per class with issubclass, in the order of the per-object checks; an object whose class
 # overrides __class__ (LazyObject, mocks) gets them computed per object with isinstance instead.

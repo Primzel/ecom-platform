@@ -200,8 +200,8 @@ class CatalogueRenderBudgetTests(TierComparisonTestCase):
         return render
 
     def trial(self, platform, store):
-        """(platform median, store median) of RENDERS interleaved pairs, with the garbage collector off while timing
-        (a collection landing in one tier's render is noise, not cost)."""
+        """(platform times, store times) of RENDERS interleaved pairs, index-aligned, with the garbage collector off
+        while timing (a collection landing in one tier's render is noise, not cost)."""
         platform_times, store_times = [], []
         gc.collect()
         gc.disable()
@@ -213,7 +213,7 @@ class CatalogueRenderBudgetTests(TierComparisonTestCase):
                     (platform_times if render is platform else store_times).append(render()[0])
         finally:
             gc.enable()
-        return statistics.median(platform_times), statistics.median(store_times)
+        return platform_times, store_times
 
     def test_store_tier_catalogue_render_within_three_percent(self):
         values, request = self.captured_context()
@@ -226,15 +226,21 @@ class CatalogueRenderBudgetTests(TierComparisonTestCase):
         for _ in range(WARMUP):
             platform()
             store()
-        trials = [self.trial(platform, store) for _ in range(TRIALS)]
-        for index, (platform_median, store_median) in enumerate(trials, 1):
-            print(f'\nstore-tier render budget, trial {index}: platform median {platform_median * 1000:.3f} ms, '
-                  f'store median {store_median * 1000:.3f} ms, ratio {store_median / platform_median:.4f}')
-        # The best of independent trials: machine noise only ever adds time, so the smallest ratio is the closest to
-        # the guard's own cost. Same budget.
-        platform_median, store_median = min(trials, key=lambda pair: pair[1] / pair[0])
-        ratio = store_median / platform_median
-        print(f'store-tier render budget: platform median {platform_median * 1000:.3f} ms, '
-              f'store median {store_median * 1000:.3f} ms, ratio {ratio:.4f} (best of {TRIALS}, budget {BUDGET})')
-        self.assertLessEqual(store_median, platform_median * BUDGET,
+        pair_ratios, trial_ratios = [], []
+        for index in range(1, TRIALS + 1):
+            platform_times, store_times = self.trial(platform, store)
+            ratios = [s / p for p, s in zip(platform_times, store_times)]
+            pair_ratios += ratios
+            trial_ratios.append(statistics.median(store_times) / statistics.median(platform_times))
+            print(f'\nstore-tier render budget, trial {index}: platform median '
+                  f'{statistics.median(platform_times) * 1000:.3f} ms, store median '
+                  f'{statistics.median(store_times) * 1000:.3f} ms, ratio of medians {trial_ratios[-1]:.4f}, '
+                  f'median pair ratio {statistics.median(ratios):.4f}')
+        # The budget is asserted on the median over every pair of all trials together: each pair's two renders run
+        # back to back, so machine drift mostly cancels inside a pair, and the median of TRIALS * RENDERS pair ratios
+        # is robust to outliers without selecting a favourable trial.
+        ratio = statistics.median(pair_ratios)
+        print(f'store-tier render budget: median pair ratio {ratio:.4f} over {len(pair_ratios)} pairs '
+              f'(median of trial ratios {statistics.median(trial_ratios):.4f}; budget {BUDGET})')
+        self.assertLessEqual(ratio, BUDGET,
                              f'store-tier catalogue render is {ratio:.4f}x the platform render (budget {BUDGET}x)')
