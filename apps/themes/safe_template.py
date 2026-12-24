@@ -454,14 +454,27 @@ def _printable(context, value):
     """May `value` be turned into text? A primitive, a display model, a platform UI object, the shopper, a shopper-owned
     row that belongs to the shopper, a model reached on the shopper's trusted path in this render; or a list, tuple,
     dict or set of those (bounded walk, as _contains; over the limits fails closed)."""
+    verdict, structure = _printable_class(type(value))
+    if verdict is not None and (verdict or structure == _STRUCT_LEAF):
+        return verdict  # most values: decided by their class alone
     budget = [_HOLDS_SHARED_BUDGET]
 
     def walk(item, depth):
-        if _printable_leaf(context, item):
+        verdict, structure = _printable_class(type(item))
+        if verdict is None:  # decided per object (and always for a class that can lie about its class)
+            if _printable_leaf(context, item):
+                return True
+            if isinstance(item, dict):
+                structure = _STRUCT_MAP
+            elif isinstance(item, (list, tuple, set, frozenset, MappingView)):
+                structure = _STRUCT_ITER
+            else:
+                return False
+        elif verdict:
             return True
-        if isinstance(item, dict):
+        if structure == _STRUCT_MAP:
             children = [part for pair in item.items() for part in pair]
-        elif isinstance(item, (list, tuple, set, frozenset, MappingView)):
+        elif structure == _STRUCT_ITER:
             children = list(item)
         else:
             return False
@@ -474,6 +487,32 @@ def _printable(context, value):
         return True
 
     return walk(value, 0)
+
+
+def _printable_class(cls):
+    """(verdict, structure) of _printable_leaf for every instance of `cls`: verdict True or False, or None when the
+    object decides (users, shopper-owned rows and other models depend on the render; classes with a __class__
+    override); structure is _STRUCT_MAP for dicts, _STRUCT_ITER for lists, tuples, sets and MappingViews, else
+    _STRUCT_LEAF. Same issubclass order as _printable_leaf."""
+    answer = _PRINTABLE_CLASSES.get(cls)
+    if answer is None:
+        display, platform = _printable_types()
+        if _overrides_class(cls):
+            verdict = None
+        elif issubclass(cls, _PRIMITIVE_TYPES) or issubclass(cls, display) or issubclass(cls, platform):
+            verdict = True
+        elif issubclass(cls, _user_types()) or issubclass(cls, models.Model):
+            verdict = None  # the shopper, a shopper-owned row (all models) or a model reached on a trusted path
+        else:
+            verdict = False
+        if issubclass(cls, dict):
+            structure = _STRUCT_MAP
+        elif issubclass(cls, (list, tuple, set, frozenset, MappingView)):
+            structure = _STRUCT_ITER
+        else:
+            structure = _STRUCT_LEAF
+        answer = _PRINTABLE_CLASSES[cls] = (verdict, structure)
+    return answer
 
 
 def _shopper_pk(context):
@@ -567,48 +606,146 @@ def _user_lookup_allowed(context, user, part):
 def holds_shared(value):
     """True if `value` is shared-schema data or a container holding some, at any depth up to _HOLDS_SHARED_DEPTH.
     Values and raw querysets count as unsafe too (see _unsafe_queryset)."""
-    return _contains(value, lambda item: touches_shared_schema(item) or _unsafe_queryset(item))
+    structure, verdict = _shared_class(type(value))
+    if structure == _STRUCT_LEAF and verdict is not None:
+        return verdict  # most values: decided by their class alone
+    return _contains(value, _shared_item, _shared_class)
+
+
+def _shared_item(item):
+    return touches_shared_schema(item) or _unsafe_queryset(item)
 
 
 def _holds_other_user(context, value):
     """True if `value` is, or holds, a user other than the shopper rendering the page."""
+    structure, verdict = _user_class(type(value))
+    if structure == _STRUCT_LEAF and verdict is False:
+        return False
     types = _user_types()
     return _contains(value, lambda item: isinstance(item, types) and not (
-        isinstance(item, types[1]) or _is_request_user(context, item)))
+        isinstance(item, types[1]) or _is_request_user(context, item)), _user_class)
 
 
-def _contains(value, predicate):
+# Per-class answers for the container walks, so most elements cost one dict lookup instead of an isinstance chain
+# (several of them ABC checks). Every answer depends only on the class, and is computed with issubclass in the same
+# order as the per-object checks. Classes that can lie about their class (a __class__ override: LazyObject, mocks) are
+# never answered by class: they always take the per-object path.
+_STRUCT_SLOW, _STRUCT_LEAF, _STRUCT_MAP, _STRUCT_ITER = range(4)
+_SHARED_CLASSES = {}  # class -> (structure, verdict); dropped when THEME_SHARED_ONLY_APP_LABELS is replaced
+_SHARED_LABELS = [None]
+_USER_CLASSES = {}  # class -> (structure, verdict)
+_PRINTABLE_CLASSES = {}  # class -> (verdict, structure)
+
+
+def _overrides_class(cls):
+    return any('__class__' in vars(klass) for klass in cls.__mro__ if klass is not object)
+
+
+def _contains_structure(cls):
+    """How _contains treats an instance of `cls` after its predicate: walk it per object (_STRUCT_SLOW: Page, classes,
+    __class__ overrides), stop (_STRUCT_LEAF: strings, querysets, managers, plain objects), or walk its keys and values
+    (_STRUCT_MAP) or its items (_STRUCT_ITER)."""
+    if _overrides_class(cls) or issubclass(cls, (type, Page)):
+        return _STRUCT_SLOW
+    if issubclass(cls, _NOT_CONTAINERS) or issubclass(cls, _QUERYSET_TYPES):
+        return _STRUCT_LEAF
+    if issubclass(cls, Mapping):
+        return _STRUCT_MAP
+    if issubclass(cls, (MappingView, set, frozenset, Sequence)):
+        return _STRUCT_ITER
+    return _STRUCT_LEAF
+
+
+def _shared_class(cls):
+    """(structure, verdict) for holds_shared: verdict is _shared_item for every instance of `cls` (True, False) or None
+    (decided per object: querysets and managers, and anything _STRUCT_SLOW)."""
+    labels = settings.THEME_SHARED_ONLY_APP_LABELS
+    if labels is not _SHARED_LABELS[0]:
+        _SHARED_CLASSES.clear()
+        _SHARED_LABELS[0] = labels
+    answer = _SHARED_CLASSES.get(cls)
+    if answer is None:
+        structure = _contains_structure(cls)
+        if structure == _STRUCT_SLOW:
+            verdict = None
+        elif issubclass(cls, models.Model):
+            verdict = cls._meta.app_label in labels
+        elif issubclass(cls, _QUERYSET_TYPES):
+            verdict = None  # its model, and for a QuerySet its iterable class
+        else:
+            verdict = False
+        answer = _SHARED_CLASSES[cls] = (structure, verdict)
+    return answer
+
+
+def _user_class(cls):
+    """(structure, verdict) for _holds_other_user: verdict False if no instance of `cls` is a user, else None."""
+    answer = _USER_CLASSES.get(cls)
+    if answer is None:
+        structure = _contains_structure(cls)
+        verdict = None if structure == _STRUCT_SLOW or issubclass(cls, _user_types()) else False
+        answer = _USER_CLASSES[cls] = (structure, verdict)
+    return answer
+
+
+def _contains(value, predicate, classify=None):
     """True if predicate(item) holds for `value` or anything inside it, at any depth up to _HOLDS_SHARED_DEPTH.
 
     Walks Mapping keys and values, MappingViews, sets, Sequences (lists, tuples, custom sequences; not strings or ranges) and a
     Page's object_list. Querysets, managers and generators are never iterated (no queries, nothing consumed): a
     queryset is judged by its model. A container nested deeper than the limit, or more than _HOLDS_SHARED_BUDGET
     elements in one check, fails closed. Cost: at most one isinstance chain per element, bounded by the budget.
+
+    `classify(cls)`, if given, returns (structure, verdict) for a whole class (_shared_class, _user_class): verdict
+    True/False answers the predicate, None defers to the object; the walk then decides most elements with one dict
+    lookup. The result is the same either way.
     """
     budget = [_HOLDS_SHARED_BUDGET]
 
-    def walk(item, depth):
+    def children_of(item, structure, depth):
+        children = [part for pair in item.items() for part in pair] if structure == _STRUCT_MAP else item
+        if depth >= _HOLDS_SHARED_DEPTH:
+            return None, len(children) > 0
+        return children, False
+
+    def slow(item, depth):
         if predicate(item):
             return True
         if isinstance(item, Page):
             item = item.object_list
             if predicate(item):
                 return True
-        if isinstance(item, _NOT_CONTAINERS) or isinstance(item, (models.QuerySet, BaseManager, RawQuerySet)):
+        if isinstance(item, _NOT_CONTAINERS) or isinstance(item, _QUERYSET_TYPES):
             return False
         if isinstance(item, Mapping):
-            children = [part for pair in item.items() for part in pair]  # keys too: {tenant: 1}
+            structure = _STRUCT_MAP  # keys too: {tenant: 1}
         elif isinstance(item, (MappingView, set, frozenset, Sequence)):
-            children = item
+            structure = _STRUCT_ITER
         else:
             return False
-        if depth >= _HOLDS_SHARED_DEPTH:
-            return len(children) > 0
+        return walk_children(item, structure, depth)
+
+    def walk_children(item, structure, depth):
+        children, verdict = children_of(item, structure, depth)
+        if children is None:
+            return verdict
         for child in children:
             budget[0] -= 1
             if budget[0] < 0 or walk(child, depth + 1):
                 return True
         return False
+
+    def walk(item, depth):
+        if classify is None:
+            return slow(item, depth)
+        structure, verdict = classify(type(item))
+        if structure == _STRUCT_SLOW:
+            return slow(item, depth)
+        if verdict or (verdict is None and predicate(item)):
+            return True
+        if structure == _STRUCT_LEAF:
+            return False
+        return walk_children(item, structure, depth)
 
     return walk(value, 0)
 
