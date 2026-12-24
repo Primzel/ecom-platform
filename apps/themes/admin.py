@@ -214,6 +214,13 @@ class RejectForm(forms.Form):
                            strip=True, help_text='Shown to the store. Required.')
 
 
+class TakedownForm(forms.Form):
+    reason = forms.CharField(widget=forms.Textarea(attrs={'rows': 3}), max_length=5000, strip=True,
+                             help_text='Incident response (IR-4): moves every store off this version to its previous '
+                                       'platform theme (or the platform templates), revokes it and removes its '
+                                       'published files, now. Kept as the version\'s review note. Required.')
+
+
 def _items(value):
     return value if isinstance(value, list) else []
 
@@ -317,6 +324,7 @@ class StoreThemeReviewAdmin(admin.ModelAdmin):
             path('<int:object_id>/approve/', view(self.approve_view), name='%s_%s_approve' % info),
             path('<int:object_id>/reject/', view(self.reject_view), name='%s_%s_reject' % info),
             path('<int:object_id>/sandbox/', view(self.sandbox_view), name='%s_%s_sandbox' % info),
+            path('<int:object_id>/takedown/', view(self.takedown_view), name='%s_%s_takedown' % info),
         ] + super().get_urls()
 
     def _version(self, request, object_id):
@@ -346,7 +354,7 @@ class StoreThemeReviewAdmin(admin.ModelAdmin):
         version = self._version(request, object_id)
         return self._render_detail(request, version, RejectForm())
 
-    def _render_detail(self, request, version, reject_form, status=200):
+    def _render_detail(self, request, version, reject_form, status=200, takedown_form=None):
         theme, owner = version.theme, version.theme.owner_tenant
         store_services._require_platform_reviewer(request.user, 'review_view', theme=theme.name,
                                                   version=version.version, target_id=version.pk)
@@ -363,6 +371,8 @@ class StoreThemeReviewAdmin(admin.ModelAdmin):
             'reject_form': reject_form,
             'is_submitted': version.status == ThemeVersion.STATUS_SUBMITTED,
             'can_sandbox': version.status in (ThemeVersion.STATUS_SUBMITTED, ThemeVersion.STATUS_APPROVED),
+            'can_takedown': version.status != ThemeVersion.STATUS_REVOKED,
+            'takedown_form': takedown_form or TakedownForm(),
         }
         return TemplateResponse(request, 'themes/admin/review_detail.html', context, status=status)
 
@@ -391,6 +401,33 @@ class StoreThemeReviewAdmin(admin.ModelAdmin):
             self.message_user(request, str(error), messages.ERROR)
         else:
             self.message_user(request, f'Rejected {rejected}. The store sees your note.')
+        return HttpResponseRedirect(self._detail_url(version))
+
+    def takedown_view(self, request, object_id):
+        """The incident kill switch (apps.themes.operations.takedown): synchronous, audited, public schema only."""
+        from apps.themes.operations import takedown
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not can_review(request):
+            raise PermissionDenied
+        version = (StoreThemeReview.objects.filter(theme__tier=Theme.TIER_STORE, pk=object_id)
+                   .select_related('theme', 'theme__owner_tenant').first())
+        if version is None:
+            raise Http404
+        form = TakedownForm(request.POST)
+        if not form.is_valid():
+            return self._render_detail(request, version, RejectForm(), status=400, takedown_form=form)
+        try:
+            result = takedown(version, user=request.user, reason=form.cleaned_data['reason'])
+        except ThemeError as error:
+            self.message_user(request, str(error), messages.ERROR)
+        else:
+            moved = ', '.join(f'{schema}: {outcome}' for schema, outcome, _ in result.repinned) or 'no store pinned'
+            level = messages.SUCCESS if result.assets_removed else messages.WARNING
+            self.message_user(request, f'Took down {version.theme.name}@{version.version} ({moved}).'
+                              + ('' if result.assets_removed else ' Its published files could not be removed: '
+                                                                 'take it down again.'), level)
+            return HttpResponseRedirect(reverse('admin:themes_storethemereview_changelist'))  # revoked: not listed
         return HttpResponseRedirect(self._detail_url(version))
 
     def sandbox_view(self, request, object_id):

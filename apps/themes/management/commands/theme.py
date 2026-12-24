@@ -8,6 +8,9 @@
     warm                                                      fill this instance's cache with pinned versions
     migrate-legacy                                            pin stores still on Tenant.template_dir_name
     dev     NAME [--schema S]                                 watch themes/NAME: save, reload the page
+    takedown --version ID --reason TEXT                       pull a live store theme version now (IR-4 kill switch)
+    purge_store --schema S [--dry-run] [--yes]                offboarding: remove a store's own themes, versions,
+                                                              upload jobs, packages, assets and quarantined uploads
 
 Commands act as the system (audit user_id=None): only operators with shell access can run them.
 """
@@ -66,6 +69,15 @@ class Command(BaseCommand):
 
         sub.add_parser('warm', help="Fill this instance's cache with every pinned version.")
         sub.add_parser('migrate-legacy', help='Pin stores that still rely on Tenant.template_dir_name.')
+
+        takedown = sub.add_parser('takedown', help='Pull a live store theme version now: re-pin, revoke, unpublish.')
+        takedown.add_argument('--version', required=True, type=int, dest='version_id', help='ThemeVersion id.')
+        takedown.add_argument('--reason', required=True, help='Why (kept as the version\'s review note).')
+
+        purge = sub.add_parser('purge_store', help="Offboarding: remove one store's own themes and their files.")
+        purge.add_argument('--schema', required=True, help='The store schema name.')
+        purge.add_argument('--dry-run', action='store_true', help='List what would be removed; change nothing.')
+        purge.add_argument('--yes', action='store_true', help='Required to purge (anything but --dry-run).')
 
         dev = sub.add_parser('dev', help='Watch themes/NAME and publish, install and pin on every save.')
         dev.add_argument('name')
@@ -135,6 +147,32 @@ class Command(BaseCommand):
         self.stdout.write(f'Warmed {len(warmed)} theme version(s); {failed} failed.')
         if failed:
             raise CommandError('Some pinned theme versions are unavailable.')
+
+    def handle_takedown(self, version_id, reason, **_):
+        from apps.themes.operations import takedown
+        result = takedown(version_id, user=services.system_actor(), reason=reason)
+        for schema, outcome, to_version in result.repinned:
+            self.stdout.write(f'Store {schema}: pin {outcome}' + (f' (now {to_version})' if to_version else ''))
+        self.stdout.write(f'Revoked theme version {version_id}.')
+        if not result.assets_removed:
+            raise CommandError('The version is revoked, but its published assets could not be removed. '
+                               'Run the takedown again.')
+        self.stdout.write('Published assets removed.')
+
+    def handle_purge_store(self, schema, dry_run=False, yes=False, **_):
+        from multitenancy.models import Tenant
+        from apps.themes.operations import purge_store
+        if not dry_run and not yes:
+            raise CommandError('Refusing to purge without --yes (run with --dry-run first to see what would go).')
+        tenant = Tenant.objects.filter(schema_name=schema).first()
+        if tenant is None:
+            raise CommandError(f'No store with schema {schema!r}.')
+        plan = purge_store(tenant, user=services.system_actor(), dry_run=dry_run)
+        verb = 'Would remove' if dry_run else 'Removed'
+        for name, version in plan.versions:
+            self.stdout.write(f'{verb} theme version {name}@{version}')
+        self.stdout.write(f'{verb} {len(plan.jobs)} upload job(s) and {len(plan.quarantine_keys)} quarantined '
+                          f'file(s); pin: {plan.pin}.')
 
     def handle_migrate_legacy(self, **_):
         pinned, already, missing = services.migrate_legacy(user=services.system_actor())

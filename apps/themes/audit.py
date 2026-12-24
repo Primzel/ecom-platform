@@ -9,7 +9,13 @@ Actions:
   cache_fallback (a store-tier version could not be served; reason=<error class>; to_theme/to_version say what was
   served instead, `-` for platform templates), review_sandbox (a sandbox token accepted), review_sandbox_denied (a
   correctly signed token refused: reason=status|expired|schema; never the token itself; unsigned or malformed tokens
-  are a debug log line only), review_sandbox_url (a reviewer made a sandbox link).
+  are a debug log line only), review_sandbox_url (a reviewer made a sandbox link);
+- store assets (services, store_services): publish_assets (on approval, after commit; result=ok|error),
+  unpublish_assets (reject, revoke, takedown, purge);
+- operations (apps.themes.operations, public schema, platform operator only): takedown_repin (tenant_schema=the
+  pinned store, reason=<outcome>), takedown, purge_unpin, purge_version, purge_job, purge_store
+  (result=dry_run|denied|conflict|ok:versions=N,jobs=N). Free-text reasons stay in the version's review note, never
+  in the audit line.
 
 `target_id` is the database id that was asked for (a job or version id). It lets denied lookups of another store's ids
 be traced without logging anything else.

@@ -157,6 +157,15 @@ class FileSystemQuarantine:
         return sorted(found)
 
 
+    def keys_for_tenant(self, tenant_id):
+        """Every quarantined package and temp file of one store (offboarding: `theme purge_store`)."""
+        folder = self.root / str(int(tenant_id))
+        if not folder.is_dir() or folder.is_symlink():
+            return []
+        return sorted(f'{folder.name}/{p.name}' for p in folder.iterdir()
+                      if KEY_RE.fullmatch(f'{folder.name}/{p.name}') or TEMP_RE.fullmatch(f'{folder.name}/{p.name}'))
+
+
 class S3Quarantine:
     """Credentials come from boto3's default chain. Objects are encrypted at rest (SSE-S3)."""
 
@@ -225,6 +234,20 @@ class S3Quarantine:
                     key = item['Key'][len(base):]
                     if KEY_RE.fullmatch(key) and item['LastModified'] <= cutoff:
                         found.append(key)
+        except (ClientError, BotoCoreError) as error:
+            raise ThemeUnavailable('Could not list the quarantine.') from error
+        return sorted(found)
+
+    def keys_for_tenant(self, tenant_id):
+        """Every quarantined package of one store (offboarding: `theme purge_store`)."""
+        from botocore.exceptions import BotoCoreError, ClientError
+        base = f'{self.prefix}/' if self.prefix else ''
+        prefix = f'{base}{int(tenant_id)}/'
+        found = []
+        try:
+            for page in self.client.get_paginator('list_objects_v2').paginate(Bucket=self.bucket, Prefix=prefix):
+                found += [item['Key'][len(base):] for item in page.get('Contents', [])
+                          if KEY_RE.fullmatch(item['Key'][len(base):])]
         except (ClientError, BotoCoreError) as error:
             raise ThemeUnavailable('Could not list the quarantine.') from error
         return sorted(found)

@@ -50,6 +50,17 @@ shown by schema name only.
 {% else %}
 <p>This version is {{ version.get_status_display|lower }}: only submitted versions can be approved or rejected.</p>
 {% endif %}
+{% if can_takedown %}
+<h2>Take down</h2>
+<form method="post" action="{% url opts|admin_urlname:'takedown' version.pk %}">
+  {% csrf_token %}
+  {{ takedown_form.non_field_errors }}
+  {{ takedown_form.reason.errors }}
+  <p><label for="{{ takedown_form.reason.id_for_label }}">Reason</label><br>{{ takedown_form.reason }}<br>
+    <span class="help">{{ takedown_form.reason.help_text }}</span></p>
+  <input type="submit" class="deletelink" value="Take down now">
+</form>
+{% endif %}
 
 <h2>Review report</h2>
 {% if not report.present %}

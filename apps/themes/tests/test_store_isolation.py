@@ -35,7 +35,7 @@ from multitenancy.models import Tenant
 
 BASE = Path(settings.BASE_DIR)
 SCANNED_DIRS = ('apps/dashboard/store_themes',)
-SCANNED_FILES = ('apps/themes/store_services.py', 'apps/themes/tasks.py')
+SCANNED_FILES = ('apps/themes/store_services.py', 'apps/themes/tasks.py', 'apps/themes/operations.py')
 SKIPPED_PARTS = frozenset({'tests', 'migrations'})  # tests build cross-store rows on purpose; migrations hold no queries
 SCOPED_MODELS = frozenset({'Theme', 'ThemeVersion', 'ThemeUploadJob', 'StoreThemeReview'})
 MANAGERS = frozenset({'objects', '_default_manager', '_base_manager'})
@@ -61,8 +61,10 @@ EXEMPTIONS = {
         'platform reviewer only (public schema): the queue spans every store by design',
     ('apps.themes.store_services._locked_submitted', 'ThemeVersion', 'select_for_update'):
         'platform reviewer only (approve_store / reject, public schema): any store\'s submitted version',
-    ('apps.themes.store_services._warm', 'ThemeVersion', 'select_related'):
-        'on-commit hook of approve_store (platform): warms the cache for the version just approved',
+    ('apps.themes.store_services._publish_approved', 'ThemeVersion', 'select_related'):
+        'on-commit hook of approve_store (platform): publishes the assets of the version just approved',
+    ('apps.themes.operations.takedown', 'ThemeVersion', 'select_for_update'):
+        'platform incident takedown (public schema, platform permission): any store\'s version, by id',
     ('apps.themes.tasks._fail_exhausted', 'ThemeUploadJob', 'select_related'):
         'task body on the public schema: the job by id after the last retry',
     ('apps.themes.tasks._statuses_by_key', 'ThemeUploadJob', 'filter'):
