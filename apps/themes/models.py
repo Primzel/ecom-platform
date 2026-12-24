@@ -107,6 +107,17 @@ class ThemeVersion(models.Model):
         return self.status == self.STATUS_APPROVED
 
 
+class StoreThemeReview(ThemeVersion):
+    """The platform review queue for store-uploaded versions (proxy: no table). Its own permission lets a platform
+    reviewer approve or reject store themes without being a superuser."""
+
+    class Meta:
+        proxy = True
+        verbose_name = _('store theme review')
+        verbose_name_plural = _('store theme reviews')
+        permissions = [('review_store_theme', 'Can review store themes')]
+
+
 class TenantThemeAllowance(models.Model):
     """A theme a tenant's admins may choose from."""
     tenant = models.ForeignKey('multitenancy.Tenant', on_delete=models.CASCADE, related_name='theme_allowances')

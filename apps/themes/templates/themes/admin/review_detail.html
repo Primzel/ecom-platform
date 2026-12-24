@@ -1,0 +1,94 @@
+{% extends "admin/base_site.html" %}
+{% comment %}
+SECURITY: every value from the review report, the theme's display name and the review note is store-supplied,
+hostile text. It is printed with autoescaping only: never |safe, never rendered as a template. The owning store is
+shown by schema name only.
+{% endcomment %}
+{% load i18n admin_urls %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+<a href="{% url 'admin:index' %}">{% translate 'Home' %}</a>
+&rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+&rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+&rsaquo; {{ theme.name }}@{{ version.version }}
+</div>
+{% endblock %}
+{% block content %}
+<div id="content-main">
+<table>
+  <tr><th>Theme</th><td>{{ theme.name }}</td></tr>
+  <tr><th>Display name</th><td>{{ theme.display_name }}</td></tr>
+  <tr><th>Version</th><td>{{ version.version }}</td></tr>
+  <tr><th>Status</th><td>{{ version.get_status_display }}</td></tr>
+  <tr><th>Store schema</th><td>{{ owner_schema }}</td></tr>
+  <tr><th>Uploaded by (user id)</th><td>{{ version.uploaded_by_id|default:"-" }}</td></tr>
+  <tr><th>Submitted</th><td>{{ version.submitted_at|default:"-" }}</td></tr>
+  <tr><th>Reviewed</th><td>{{ version.reviewed_at|default:"-" }}{% if version.reviewed_by_id %} (user id {{ version.reviewed_by_id }}){% endif %}</td></tr>
+  {% if version.review_note %}<tr><th>Review note</th><td><pre>{{ version.review_note }}</pre></td></tr>{% endif %}
+  <tr><th>SHA-256</th><td><code>{{ version.sha256 }}</code></td></tr>
+  <tr><th>Compared with</th><td>{% if report.previous_version %}approved version {{ report.previous_version }}{% else %}no approved version (every file is new){% endif %}</td></tr>
+</table>
+
+<h2>Decision</h2>
+{% if can_sandbox %}
+<p><a class="button" href="{% url opts|admin_urlname:'sandbox' version.pk %}" target="_blank" rel="noopener noreferrer">Open sandbox preview</a>
+  <span class="help">A 15-minute link on the review sandbox store (synthetic data only).</span></p>
+{% endif %}
+{% if is_submitted %}
+<form method="post" action="{% url opts|admin_urlname:'approve' version.pk %}">
+  {% csrf_token %}
+  <input type="submit" class="default" value="Approve">
+</form>
+<form method="post" action="{% url opts|admin_urlname:'reject' version.pk %}">
+  {% csrf_token %}
+  {{ reject_form.non_field_errors }}
+  {{ reject_form.note.errors }}
+  <p><label for="{{ reject_form.note.id_for_label }}">Rejection note</label><br>{{ reject_form.note }}<br>
+    <span class="help">{{ reject_form.note.help_text }}</span></p>
+  <input type="submit" class="deletelink" value="Reject">
+</form>
+{% else %}
+<p>This version is {{ version.get_status_display|lower }}: only submitted versions can be approved or rejected.</p>
+{% endif %}
+
+<h2>Review report</h2>
+{% if not report.present %}
+<p>No review report was recorded for this version.</p>
+{% else %}
+<h3>Malware scan</h3>
+{% if not report.scan.known %}<p>Unknown.</p>
+{% elif report.scan.clean %}<p>Clean.</p>
+{% else %}<p><strong>Infected</strong>: {{ report.scan.signature|default:"(no signature)" }}</p>{% endif %}
+
+<h3>Lint ({{ report.lint|length }})</h3>
+{% if report.lint %}
+<ul>{% for item in report.lint %}<li><code>{{ item.path }}:{{ item.line }}</code> {{ item.rule }} {{ item.message }}</li>{% endfor %}</ul>
+{% else %}<p>No lint findings.</p>{% endif %}
+
+<h3>Files</h3>
+<p>Unchanged files: {{ report.unchanged_count|default:"0" }}</p>
+<h4>Added ({{ report.added|length }})</h4>
+<ul>{% for p in report.added %}<li><code>{{ p }}</code></li>{% empty %}<li>None.</li>{% endfor %}</ul>
+<h4>Changed ({{ report.changed|length }})</h4>
+<ul>{% for p in report.changed %}<li><code>{{ p }}</code></li>{% empty %}<li>None.</li>{% endfor %}</ul>
+<h4>Removed ({{ report.removed|length }})</h4>
+<ul>{% for p in report.removed %}<li><code>{{ p }}</code></li>{% empty %}<li>None.</li>{% endfor %}</ul>
+
+<h3>Binary files ({{ report.binaries|length }})</h3>
+{% if report.binaries %}
+<table>
+  <thead><tr><th>Path</th><th>Status</th><th>SHA-256</th><th>Size (bytes)</th></tr></thead>
+  <tbody>{% for item in report.binaries %}<tr><td><code>{{ item.path }}</code></td><td>{{ item.status }}</td><td><code>{{ item.sha256 }}</code></td><td>{{ item.size }}</td></tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>None.</p>{% endif %}
+
+<h3>Diffs</h3>
+{% if report.truncated %}<p class="errornote">The report was truncated: some diffs are cut short or skipped. Check the full package before approving.</p>{% endif %}
+{% for path, lines in report.diffs %}
+<h4><code>{{ path }}</code></h4>
+<pre>{% for line in lines %}{{ line }}
+{% endfor %}</pre>
+{% empty %}<p>No text diffs.</p>{% endfor %}
+{% endif %}
+</div>
+{% endblock %}
