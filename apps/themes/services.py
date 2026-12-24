@@ -1,0 +1,277 @@
+"""Every write to the theme registry goes through here. Views and commands stay thin.
+
+Authorisation is checked here as well as in views (deny by default):
+- platform functions (install, approve, revoke, allow, disallow) need an active superuser **on the public schema**,
+  so a store's own superuser can never act on the platform registry;
+- tenant functions (pin, rollback, preview) need active staff of the current store, and only ever touch the
+  current store's pin.
+Every call, allowed or denied, writes an audit event.
+"""
+from django.core.exceptions import PermissionDenied
+from django.db import connection, transaction
+from django.utils import timezone
+from django_tenants.utils import get_public_schema_name
+
+from apps.themes.assets import get_asset_target
+from apps.themes.audit import audit
+from apps.themes.cache import get_cache
+from apps.themes.errors import (ManifestInvalid, NotAllowed, PinConflict, SignatureInvalid, ThemeError,
+                                 ThemeUnavailable, VersionExists)
+from apps.themes.manifest import check_name_version, check_platform
+from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeVersion
+from apps.themes.package import digest, read_package, sha256
+from apps.themes.signing import key_tier, verify
+from apps.themes.store import get_store
+
+PREVIEW_SESSION_KEY = 'theme_preview'
+
+
+def _is_public():
+    return connection.schema_name == get_public_schema_name()
+
+
+def _require_superuser(user, action, theme='-', version='-'):
+    if not (_is_public() and user is not None and user.is_authenticated and user.is_active and user.is_superuser):
+        audit(action, theme=theme, version=version, user=user, result='denied')
+        raise PermissionDenied
+
+
+def _require_staff(user, action, theme='-', version='-'):
+    if _is_public() or user is None or not (user.is_authenticated and user.is_active and user.is_staff):
+        audit(action, theme=theme, version=version, user=user, result='denied')
+        raise PermissionDenied
+
+
+def _current_tenant():
+    return connection.tenant
+
+
+# --- platform admin -------------------------------------------------------------------------------------------
+
+def install(name, version, *, user):
+    """Fetch a published version from the theme store, verify it and register it as `installed`."""
+    _require_superuser(user, 'install', name, version)
+    try:
+        theme_version = _install(name, version, user)
+    except ThemeError:
+        audit('install', theme=name, version=version, user=user, result='error')
+        raise
+    audit('install', theme=name, version=version, user=user)
+    return theme_version
+
+
+def _install(name, version, user):
+    check_name_version(name, version)
+    if ThemeVersion.objects.filter(theme__name=name, version=version).exists():
+        raise VersionExists(f'{name}@{version} is already installed.')
+    package, signature = get_store().get(name, version)
+    # The signature is checked before the untrusted archive is opened at all.
+    key_id = verify(signature, digest(package), expected_tier=None)
+    manifest, _ = read_package(package)
+    if manifest.tier != key_tier(key_id):
+        raise SignatureInvalid(f'Signing key {key_id!r} may not sign {manifest.tier} themes.')
+    if (manifest.name, manifest.version) != (name, version):
+        raise ManifestInvalid('The package theme.json does not match the requested name and version.')
+    check_platform(manifest)
+
+    with transaction.atomic():
+        theme, created = Theme.objects.select_for_update().get_or_create(
+            name=name, defaults={'display_name': manifest.display_name, 'tier': manifest.tier})
+        if theme.tier != manifest.tier:
+            raise ManifestInvalid(f'{name} is a {theme.tier} theme; this version says {manifest.tier}.')
+        if not created and theme.display_name != manifest.display_name:
+            theme.display_name = manifest.display_name
+            theme.save(update_fields=['display_name'])
+        theme_version = ThemeVersion.objects.create(
+            theme=theme, version=version, manifest=manifest.as_dict(), sha256=sha256(package), key_id=key_id,
+            installed_by_id=user.pk)
+        folder = get_cache().ensure(theme_version)  # fails the install, and rolls it back, if unusable
+        get_asset_target().publish(name, version, folder / 'static')
+    return theme_version
+
+
+def approve(theme_version, *, user):
+    _require_superuser(user, 'approve', theme_version.theme.name, theme_version.version)
+    theme_version.status = ThemeVersion.STATUS_APPROVED
+    theme_version.approved_at = timezone.now()
+    theme_version.save(update_fields=['status', 'approved_at'])
+    audit('approve', theme=theme_version.theme.name, version=theme_version.version, user=user)
+    return theme_version
+
+
+def revoke(theme_version, *, user):
+    """Stop a version from being chosen. Refused while any store is pinned to it: move those stores first."""
+    name, version = theme_version.theme.name, theme_version.version
+    _require_superuser(user, 'revoke', name, version)
+    with transaction.atomic():
+        pinned = TenantThemePin.objects.select_for_update().filter(version=theme_version).count()
+        if pinned:
+            audit('revoke', theme=name, version=version, user=user, result='conflict')
+            raise PinConflict(f'{pinned} store(s) are pinned to {name}@{version}. Move them to another version first.')
+        theme_version.status = ThemeVersion.STATUS_REVOKED
+        theme_version.save(update_fields=['status'])
+    audit('revoke', theme=name, version=version, user=user)
+    return theme_version
+
+
+def allow(tenant, theme, *, user):
+    _require_superuser(user, 'allow', theme.name)
+    TenantThemeAllowance.objects.get_or_create(tenant=tenant, theme=theme)
+    audit('allow', theme=theme.name, user=user, schema=tenant.schema_name)
+
+
+def disallow(tenant, theme, *, user):
+    _require_superuser(user, 'disallow', theme.name)
+    with transaction.atomic():
+        if TenantThemePin.objects.select_for_update().filter(tenant=tenant, version__theme=theme).exists():
+            audit('disallow', theme=theme.name, user=user, schema=tenant.schema_name, result='conflict')
+            raise PinConflict('The store is pinned to this theme. Move it to another theme first.')
+        TenantThemeAllowance.objects.filter(tenant=tenant, theme=theme).delete()
+    audit('disallow', theme=theme.name, user=user, schema=tenant.schema_name)
+
+
+# --- store (tenant) admin -------------------------------------------------------------------------------------
+
+def choosable_versions(tenant):
+    """Approved versions of the themes a store may use, newest first within each theme."""
+    return (ThemeVersion.objects.filter(status=ThemeVersion.STATUS_APPROVED,
+                                        theme__allowances__tenant=tenant)
+            .select_related('theme').order_by('theme__name', '-installed_at'))
+
+
+def _require_choosable(tenant, theme_version, action, user):
+    allowed = TenantThemeAllowance.objects.filter(tenant=tenant, theme_id=theme_version.theme_id).exists()
+    if not (theme_version.is_approved and allowed):
+        audit(action, theme=theme_version.theme.name, version=theme_version.version, user=user, result='denied')
+        raise NotAllowed('This theme version is not available to this store.')
+
+
+def current_pin(tenant):
+    return TenantThemePin.objects.select_related('version__theme', 'previous_version__theme').filter(
+        tenant=tenant).first()
+
+
+def _ensure_available(theme_version, action, user):
+    try:
+        get_cache().ensure(theme_version)
+    except ThemeUnavailable:
+        audit(action, theme=theme_version.theme.name, version=theme_version.version, user=user, result='error')
+        raise
+
+
+def pin(theme_version, *, user, lock_version):
+    """Point the current store at an exact version. `lock_version` is the pin's version the page last saw (None
+    when the store had no pin); a mismatch means someone else changed it meanwhile."""
+    name, version = theme_version.theme.name, theme_version.version
+    _require_staff(user, 'pin', name, version)
+    tenant = _current_tenant()
+    _require_choosable(tenant, theme_version, 'pin', user)
+    _ensure_available(theme_version, 'pin', user)  # never pin a version this instance cannot serve
+    with transaction.atomic():
+        current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
+        if current is None:
+            if lock_version not in (None, 0):
+                raise PinConflict('The theme was changed by someone else. Reload to see it.')
+            current = TenantThemePin.objects.create(tenant=tenant, version=theme_version, changed_by_id=user.pk)
+        else:
+            if lock_version != current.lock_version:
+                raise PinConflict('The theme was changed by someone else. Reload to see it.')
+            if current.version_id != theme_version.pk:
+                current.previous_version_id = current.version_id
+                current.version = theme_version
+            current.changed_by_id = user.pk
+            current.lock_version += 1
+            current.save()
+    audit('pin', theme=name, version=version, user=user)
+    return current
+
+
+def rollback(*, user, lock_version):
+    """Swap the current store's pin with the version before it."""
+    _require_staff(user, 'rollback')
+    tenant = _current_tenant()
+    with transaction.atomic():
+        current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
+        if current is None or current.previous_version_id is None:
+            raise NotAllowed('There is no earlier theme version to go back to.')
+        if lock_version != current.lock_version:
+            raise PinConflict('The theme was changed by someone else. Reload to see it.')
+        previous = ThemeVersion.objects.select_related('theme').get(pk=current.previous_version_id)
+        _require_choosable(tenant, previous, 'rollback', user)
+        _ensure_available(previous, 'rollback', user)
+        current.previous_version_id, current.version = current.version_id, previous
+        current.changed_by_id = user.pk
+        current.lock_version += 1
+        current.save()
+    audit('rollback', theme=previous.theme.name, version=previous.version, user=user)
+    return current
+
+
+def start_preview(request, theme_version):
+    """Show a version to this staff user only (stored in their session) until they exit preview."""
+    name, version = theme_version.theme.name, theme_version.version
+    _require_staff(request.user, 'preview_start', name, version)
+    _require_choosable(_current_tenant(), theme_version, 'preview_start', request.user)
+    _ensure_available(theme_version, 'preview_start', request.user)
+    request.session[PREVIEW_SESSION_KEY] = theme_version.pk
+    audit('preview_start', theme=name, version=version, user=request.user)
+
+
+def end_preview(request):
+    if request.session.pop(PREVIEW_SESSION_KEY, None) is not None:
+        audit('preview_end', user=request.user)
+
+
+# --- operations (management commands, platform admin) ----------------------------------------------------------
+
+def admin_pin(tenant, theme_version, *, user):
+    """A platform admin points a store at an approved version (allowing the theme for it). Used by migrate-legacy,
+    the dev loop and the platform admin screens."""
+    name, version = theme_version.theme.name, theme_version.version
+    _require_superuser(user, 'admin_pin', name, version)
+    if not theme_version.is_approved:
+        raise NotAllowed('Only approved versions can be pinned.')
+    get_cache().ensure(theme_version)
+    with transaction.atomic():
+        TenantThemeAllowance.objects.get_or_create(tenant=tenant, theme=theme_version.theme)
+        current = TenantThemePin.objects.select_for_update().filter(tenant=tenant).first()
+        if current is None:
+            current = TenantThemePin.objects.create(tenant=tenant, version=theme_version, changed_by_id=user.pk)
+        elif current.version_id != theme_version.pk:
+            current.previous_version_id = current.version_id
+            current.version = theme_version
+            current.changed_by_id = user.pk
+            current.lock_version += 1
+            current.save()
+    audit('admin_pin', theme=name, version=version, user=user, schema=tenant.schema_name)
+    return current
+
+
+def migrate_legacy(*, user):
+    """Give every store that still relies on Tenant.template_dir_name an allowance and an exact pin to the newest
+    approved version of that theme. Idempotent. Returns counts only: (pinned, already_pinned, no_version)."""
+    from multitenancy.models import Tenant
+    from apps.themes.resolver import newest_approved
+    _require_superuser(user, 'migrate_legacy')
+    pinned = already = missing = 0
+    tenants = Tenant.objects.exclude(schema_name=get_public_schema_name()).exclude(
+        template_dir_name__isnull=True).exclude(template_dir_name='')
+    for tenant in tenants:
+        if TenantThemePin.objects.filter(tenant=tenant).exists():
+            already += 1
+            continue
+        version = newest_approved(tenant.template_dir_name)
+        if version is None:
+            missing += 1
+            continue
+        admin_pin(tenant, version, user=user)
+        pinned += 1
+    audit('migrate_legacy', user=user, result=f'ok:pinned={pinned},already={already},missing={missing}')
+    return pinned, already, missing
+
+
+def system_actor():
+    """The actor for management commands, which only operators with shell access can run. Audit lines show
+    user_id=None for these."""
+    from types import SimpleNamespace
+    return SimpleNamespace(pk=None, is_authenticated=True, is_active=True, is_superuser=True, is_staff=True)

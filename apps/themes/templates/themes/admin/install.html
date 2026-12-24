@@ -1,0 +1,9 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>Installs a version already published to the theme store. Its signature and checksum are verified first.</p>
+<form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <input type="submit" value="Install">
+</form>
+{% endblock %}

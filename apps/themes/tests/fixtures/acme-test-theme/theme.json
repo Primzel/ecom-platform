@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "acme-test-theme",
+  "version": "1.0.0",
+  "display_name": "ACME-TEST Theme",
+  "author": "ACME-TEST Author",
+  "tier": "platform",
+  "platform": ">=0.1,<1",
+  "parent": null,
+  "template_tags": ["i18n", "theme_tags"],
+  "preview": "static/img/acme-test.svg"
+}

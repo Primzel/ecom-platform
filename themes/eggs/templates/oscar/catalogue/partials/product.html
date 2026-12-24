@@ -1,0 +1,84 @@
+{% load reviews_tags %}
+{% load image_tags %}
+{% load i18n %}
+{% load display_tags %}
+{% load static theme_tags %}
+{% load purchase_info_tags %}
+{% load primzel_tags %}
+
+{% block product %}
+{% if product.is_parent %}{% variant_info product as vinfo %}{% endif %}
+<div class="card product-card">
+    {% include 'oscar/catalogue/partials/wishlist-button.html' %}
+    {% comment %}
+        Products without an image, and thumbnails that fail to generate, get the
+        placeholder. If the image file is missing from storage, image-fallback.js
+        swaps it in on the client.
+    {% endcomment %}
+    {% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+    {% with image=product.primary_image %}
+    {% if not image.is_missing %}{% oscar_thumbnail image.original "296x276" upscale=False as thumb %}{% endif %}
+    <a class="card-img-top d-block overflow-hidden" href="{{ product.get_absolute_url }}">
+        <img class="product-card-image" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}"
+             data-fallback-src="{{ placeholder_url }}" alt="{{ product.get_title }}" loading="lazy">
+    </a>
+    {% endwith %}
+
+    <div class="card-body py-2"><a class="product-meta d-block font-size-xs pb-1" href="#">{{ product.get_product_class }}</a>
+        <h3 class="product-title font-size-sm"><a href="{{ product.get_absolute_url }}">{{ product.get_title }}</a></h3>
+        <div class="d-flex justify-content-between">
+            {% block product_price %}
+            <div class="product-price">
+                <span class="text-accent" data-variant-price>
+                    {% include "oscar/catalogue/partials/stock_record.html" %}
+                </span>
+            </div>
+            {% endblock %}
+            {% iffeature "reviews" %}
+            {% include "oscar/catalogue/reviews/partials/review_stars.html" with yellow_stars=True total_reviews=product.reviews.count hide_review_count=True %}
+            {% endiffeature %}
+        </div>
+    </div>
+        <div class="card-body card-body-hidden">
+            {% if product.is_parent %}
+            {% comment %}
+                basket.js picks the child from the selected options and posts to
+                data-add-url-template with the child id in place of 0.
+            {% endcomment %}
+            <form class="mb-grid-gutter" id="basket-form-product-{{ product.id }}" method="post"
+                  action="{% url 'basket:add' pk=product.pk %}" data-variant-form
+                  data-add-url-template="{% url 'basket:add' pk=0 %}"
+                  data-variants-id="card-{{ product.id }}-variants"
+                  data-msg-choose="{% trans 'Please choose a %(attr)s.' %}"
+                  data-msg-unavailable="{% trans 'This combination is not available.' %}">
+                {% csrf_token %}
+                <input name="quantity" type="hidden" value="1"/>
+                {% if vinfo.any_available %}
+                <div class="text-center pb-2">
+                    {% render_variant_descriptors product "card" vinfo %}
+                </div>
+                <div class="text-danger font-size-sm text-center pb-2" data-variant-error role="alert" hidden></div>
+                <button class="btn btn-primary btn-shadow btn-block" type="submit" data-loading-text="{% trans "Adding..." %}"><i class="czi-cart font-size-lg mr-2"></i>{% trans "Add to Cart" %}</button>
+                {% else %}
+                <button class="btn btn-primary btn-shadow btn-block" type="submit" disabled="disabled"><i class="czi-cart font-size-lg mr-2"></i>{% trans "Out of stock" %}</button>
+                {% endif %}
+            </form>
+            {% with pid=product.id|stringformat:"s" %}{% with script_id="card-"|add:pid|add:"-variants" %}
+            {{ vinfo.variants|json_script:script_id }}
+            {% endwith %}{% endwith %}
+            {% endif %}
+
+            {% if not product.is_parent and not product.has_options %}
+            {% include "oscar/catalogue/partials/add_to_basket_form_compact.html" %}
+            {% endif %}
+
+            <div class="text-center">
+                <a class="nav-link-style font-size-ms eggs-quick-view" href="#quick-view" data-toggle="modal"
+                   data-product-detail-url="{% url 'catalogue:quick_detail' product_slug=product.slug pk=product.pk %}">
+                    <i class="czi-eye align-middle mr-1" ></i>{% trans "Quick view" %}
+                </a>
+            </div>
+        </div>
+</div>
+<hr class="d-sm-none">
+{% endblock %}

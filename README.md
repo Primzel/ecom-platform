@@ -32,7 +32,7 @@ Services started: Django (gunicorn), PostgreSQL, Redis, LocalStack S3, Stripe CL
 ### One-command setup
 
 ```shell
-make dev.setup                                   # build + start stack, wait for DB, run migrate_schemas
+make dev.setup                                   # build + start stack, wait for DB, run migrate_schemas, install themes
 make dev.setup schema=<schema> email=<email>     # also populate countries, collectstatic, create superuser
 ```
 
@@ -109,7 +109,29 @@ make dev.seed schema=<schema> args="--reset --yes"   # delete seeded rows only, 
   (default: local docker only). Never set `SANDBOX_SEED_ALLOWED` in production.
 
 To seed a fresh store, create it first (for example `acme_test` at `acme-test.localhost`), then run
-`make dev.tenant_setup schema=acme_test` and `make dev.seed schema=acme_test`.
+`make dev.tenant_setup schema=acme_test` and `make dev.seed schema=acme_test`. The seeded banners, announcement
+bar and footer are placed for the eggs theme: allow and pin it for the store (**Storefront themes** in the platform admin),
+or create the store with `template_dir_name='eggs'` and run `make dev.themes`.
+
+### Storefront themes
+
+Themes live in `themes/<name>/` (`theme.json` plus `templates/` and `static/`) and are not baked into the image:
+they are built into signed packages, published to a theme store, and each store is pinned to an exact version.
+Full guide: [docs/themes.md](docs/themes.md).
+
+```shell
+make dev.themes                          # publish, install and approve every theme in themes/; pin stores that use template_dir_name
+make dev.theme name=eggs schema=<schema> # dev loop: save a file in themes/eggs, reload the page (Ctrl-C to stop)
+```
+
+- **Platform admins** install, approve, revoke and allow versions in the Django admin on the platform host
+  (**Storefront themes**). **Store staff** preview a version (only they see it), make it live, or go back to the
+  previous one at **Dashboard > Settings > Storefront theme**.
+- A store with no pin falls back to its `template_dir_name`, using the newest approved version of that theme.
+  A store with neither renders the default templates.
+- `make dev.themes` signs with a per-machine dev key (`~/.config/primzel/theme-dev-key`), trusted only while
+  `DEBUG` is on. Signature checks are never turned off.
+- After pulling these changes, run `make dev.migrate` and then `make dev.themes`.
 
 ### Navigation menus
 
@@ -190,6 +212,14 @@ cloudformation/
 ```
 
 Stacks are deployed in order: `infra` → `task-definitions` → migrations → `service`. This guarantees migrations run against the new image before any traffic-serving tasks start.
+
+### Storefront themes on AWS
+
+Themes are not in the image, and the task definitions don't set the `THEME_*` variables yet. Before deploying a
+release that includes the theme store to an environment, follow **Rollout** in [docs/themes.md](docs/themes.md):
+set `THEME_STORE` (an `s3://` bucket for ECS), `THEME_TRUSTED_KEYS` and an asset target, and publish, install and
+approve the themes. Until then, stores render the default templates. A CDN or bucket asset target needs
+data-residency sign-off for government and defence stores first.
 
 ### Environment differences
 

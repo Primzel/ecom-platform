@@ -1,0 +1,41 @@
+"""Errors raised by the themes app. Messages never include tenant names, file contents or keys."""
+
+
+class ThemeError(Exception):
+    """Base class for every themes error."""
+
+
+class ManifestInvalid(ThemeError):
+    """theme.json is missing, malformed or breaks a rule."""
+
+
+class PackageInvalid(ThemeError):
+    """The package archive breaks a rule: a path, a file type, a size or a template tag library."""
+
+
+class SignatureInvalid(ThemeError):
+    """The signature is missing, malformed, made with an untrusted key or a key of the wrong tier, or does not match."""
+
+
+class VersionExists(ThemeError):
+    """A published version is immutable: it can never be written again."""
+
+
+class VersionNotFound(ThemeError):
+    """The store has no such theme version."""
+
+
+class ThemeUnavailable(ThemeError):
+    """A theme version could not be fetched, verified or unpacked into the local cache."""
+
+
+class IncompatiblePlatform(ThemeError):
+    """The theme's `platform` range does not include this platform's version."""
+
+
+class PinConflict(ThemeError):
+    """A change would break a pin: a stale lock version, or revoking or disallowing what a tenant is pinned to."""
+
+
+class NotAllowed(ThemeError):
+    """The version is not approved, or the theme is not allowed for this tenant."""

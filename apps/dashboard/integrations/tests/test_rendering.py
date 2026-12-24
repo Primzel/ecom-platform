@@ -107,10 +107,11 @@ class RenderingTests(TenantTestCase):
 
     def test_each_theme_chain_renders_head_and_body_once(self):
         # Mirror the loader order: the theme directory first, then the shared templates, then the apps (Oscar).
-        root = Path(settings.BASE_DIR) / 'templates' if hasattr(settings, 'BASE_DIR') else Path('templates')
+        root = Path(settings.BASE_DIR) / 'templates'
+        sources = Path(settings.BASE_DIR) / 'themes'  # theme sources (apps.themes packages)
         themes = {'default': ([root], 'oscar/base.html'),
-                  'localhost_db': ([root / 'localhost_db' / 'templates', root], 'oscar/base.html'),
-                  'eggs': ([root / 'eggs' / 'templates', root], 'oscar/egg-base.html')}
+                  'localhost_db': ([sources / 'localhost_db' / 'templates', root], 'oscar/base.html'),
+                  'eggs': ([sources / 'eggs' / 'templates', root], 'oscar/egg-base.html')}
         for theme, (dirs, name) in themes.items():
             with self.subTest(theme=theme):
                 default = engines['django'].engine

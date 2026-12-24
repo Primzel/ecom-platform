@@ -6,7 +6,7 @@ from django.template import Context, Template
 from apps.dashboard.announcements.models import AnnouncementBar
 from apps.dashboard.announcements.tests.utils import TenantTestCase, make_bar, make_message
 
-EGGS_TOPBAR = 'templates/eggs/templates/oscar/partials/nav_accounts.html'
+EGGS_TOPBAR = 'themes/eggs/templates/oscar/partials/nav_accounts.html'
 XSS = 'ACME-TEST <script>alert("x")</script>'
 
 

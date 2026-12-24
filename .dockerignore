@@ -1,0 +1,4 @@
+# Theme sources ship as signed packages through the theme store, not inside the app image.
+themes/
+.theme-store/
+.theme-cache/

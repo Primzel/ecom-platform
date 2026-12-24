@@ -17,6 +17,7 @@ develop-eggs/
 dist/
 downloads/
 eggs/
+!themes/eggs/
 .eggs/
 lib/
 lib64/
@@ -123,3 +124,7 @@ cmd.txt
 
 # Local development env (see .local.env.example)
 /.local.env
+
+# Local theme store and cache (apps.themes)
+.theme-store/
+.theme-cache/
