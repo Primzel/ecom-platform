@@ -1,8 +1,12 @@
 """Store-tier upload lint (apps.themes.store_validate). All data is obviously fake (ACME-TEST)."""
 import json
+import time
 from pathlib import Path
 
+from django.core import checks
 from django.test import SimpleTestCase, override_settings
+
+from apps.themes.checks import check_store_tag_libraries
 
 from apps.themes.store_validate import LintError, validate_store_package
 
@@ -35,9 +39,33 @@ HOSTILE_CASES = {
     'filter-stringformat.html': ('forbidden-filter', 3),
     'filter-dictsort-dotted.html': ('forbidden-filter', 3),
     'syntax-error.html': ('syntax', 3),
+    'split-script-comment.html': ('inline-script', 3),
+    'split-onerror-comment.html': ('inline-script', 3),
+    'split-javascript-comment.html': ('inline-script', 3),
+    'split-script-literal.html': ({'literal-markup', 'inline-script'}, 3),
+    'split-script-block-tag.html': ('inline-script', 3),
+    'literal-markup-arg.html': ('literal-markup', 3),
+    'literal-javascript-filter-arg.html': ('literal-markup', 3),
+    'event-slash.html': ('inline-script', 3),
+    'event-gt-in-attr.html': ('inline-script', 3),
+    'event-if-gt-in-tag.html': ('inline-script', 3),
+    'entity-javascript.html': ('inline-script', 3),
+    'entity-javascript-tab.html': ('inline-script', 3),
+    'entity-vbscript.html': ('inline-script', 3),
+    'srcdoc.html': ('inline-script', 3),
+    'script-unclosed.html': ('inline-script', 3),
+    'script-selfclosing.html': ('inline-script', 3),
+    'script-body-after-tags.html': ('inline-script', 3),
+    'external-script-https.html': ('external-source', 3),
+    'external-script-protocol-relative.html': ('external-source', 3),
+    'external-iframe-data.html': ('external-source', 3),
+    'element-base.html': ('forbidden-element', 3),
+    'element-meta-refresh.html': ('forbidden-element', 3),
+    'element-object.html': ('forbidden-element', 3),
+    'element-embed.html': ('forbidden-element', 3),
 }
 JS_CASES = {
-    'js-eval.js': 3, 'js-new-function.js': 3, 'js-cookie.js': 3, 'js-importscripts.js': 3,
+    'js-eval-spaced.js': 3, 'js-bare-function.js': 3, 'js-cookie-spaced.js': 3, 'js-eval.js': 3, 'js-new-function.js': 3, 'js-cookie.js': 3, 'js-importscripts.js': 3,
 }
 
 
@@ -66,7 +94,7 @@ class StoreValidateTests(SimpleTestCase):
             with self.subTest(name):
                 errors = lint_one(name)
                 self.assertTrue(errors, name)
-                self.assertEqual({e.rule for e in errors}, {rule}, errors)
+                self.assertEqual({e.rule for e in errors}, {rule} if isinstance(rule, str) else rule, errors)
                 self.assertEqual({e.line for e in errors}, {line}, errors)
 
     def test_js_patterns(self):
@@ -121,3 +149,43 @@ class StoreValidateTests(SimpleTestCase):
     def test_public_templates_come_from_settings(self):
         errors = lint_one(None, b'{% include "oscar/partials/alert_messages.html" %}')
         self.assertEqual({e.rule for e in errors}, {'include-target'})
+
+    def test_manifest_tier_must_be_store(self):
+        manifest, files = load_package(THEME)
+        manifest['tier'] = 'partner'
+        self.assertEqual([(e.path, e.rule) for e in validate_store_package(manifest, files)],
+                         [('theme.json', 'manifest-tier')])
+
+    def test_public_glob_star_does_not_cross_a_slash(self):
+        errors = lint_one(None, b'{% include "oscar/partials/sub/x.html" %}')
+        self.assertEqual({e.rule for e in errors}, {'include-target'})
+        self.assertEqual(lint_one(None, b'{% extends "oscar/layout.html" %}'), [])
+
+    def test_oversized_template_is_refused_without_parsing(self):
+        errors = lint_one(None, b'a' * (512 * 1024 + 1))
+        self.assertEqual([e.rule for e in errors], ['file-too-large'])
+
+    def test_adversarial_512kb_template_lints_quickly(self):
+        for source in ('<a' * 260000, '<a ' * 170000, '<script>' * 60000, '{# #}<a on' * 50000, '<a x="' * 80000):
+            with self.subTest(source[:12]):
+                started = time.monotonic()
+                lint_one(None, source.encode())
+                self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_adversarial_js_lints_quickly(self):
+        manifest, files = load_package(THEME)
+        for source in ('eval ' * 100000, 'new ' + ' ' * 400000 + 'x', 'document' + ' ' * 200000 + 'x'):
+            files['static/js/a.js'] = source.encode()
+            started = time.monotonic()
+            validate_store_package(manifest, files)
+            self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_static_paths_named_script_are_allowed(self):
+        self.assertEqual(lint_one(None, b"{% load static %}<script src=\"{% static 'js/script.js' %}\"></script>"), [])
+
+    def test_store_libraries_must_be_a_subset_of_platform_libraries(self):
+        self.assertEqual(check_store_tag_libraries(), [])
+        with override_settings(THEME_STORE_ALLOWED_TAG_LIBRARIES=frozenset({'i18n', 'acme_test_unlisted'})):
+            result = check_store_tag_libraries()
+        self.assertEqual([(e.id, e.level) for e in result], [('themes.E001', checks.ERROR)])
+        self.assertIn('acme_test_unlisted', result[0].msg)

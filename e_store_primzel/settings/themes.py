@@ -72,3 +72,6 @@ THEME_STORE_CONTEXT_ROOTS = frozenset({
 THEME_STORE_PUBLIC_TEMPLATES = (
     'base.html', 'layout.html', 'oscar/layout.html', 'oscar/partials/*.html',
 )
+
+# Largest store template the upload lint will read, in bytes (rule `file-too-large`).
+THEME_STORE_MAX_TEMPLATE_BYTES = 512 * 1024
