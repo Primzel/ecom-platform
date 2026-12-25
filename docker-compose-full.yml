@@ -237,6 +237,9 @@ services:
     # no route out), shared only with web and the themes worker, and on clamd-egress (nothing else on it) for freshclam
     # signature updates. Production pins the image by digest (docs/themes.md, "Deploying store themes").
     image: clamav/clamav:1.4
+    # The image is published for amd64 only. Apple Silicon Macs run it through Docker Desktop's x86 emulation
+    # (slower signature loading at start, covered by the health check's start_period); production is amd64.
+    platform: linux/amd64
     container_name: com.primzel.clamd
     hostname: clamd
     restart: unless-stopped
