@@ -1,4 +1,6 @@
-from django.conf import settings
+# DEBUG from base, not django.conf.settings: reading django.conf here while this package is still importing freezes
+# a half-built settings object when the package is imported directly (celery -A e_store_primzel.settings).
+from .base import DEBUG
 
 TENANT_APPS = [
     'django.contrib.admin',
@@ -85,5 +87,5 @@ SHARED_APPS = [
 
 INSTALLED_APPS = list(SHARED_APPS) + [app for app in TENANT_APPS if app not in SHARED_APPS]
 
-if settings.DEBUG:
+if DEBUG:
     INSTALLED_APPS = INSTALLED_APPS + ['debug_toolbar', ]
