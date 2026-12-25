@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "name": "acme-test-store-theme",
+  "version": "1.0.0",
+  "display_name": "ACME-TEST Store Theme",
+  "author": "ACME-TEST Author",
+  "tier": "store",
+  "platform": ">=0.1,<1",
+  "parent": null,
+  "template_tags": ["i18n", "static", "product_tags"]
+}

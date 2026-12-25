@@ -1,0 +1,53 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n %}
+
+{% block title %}{{ version.theme.display_name }} {{ version.version }} | {% trans "My themes" %} | {{ block.super }}{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a></li>
+            <li class="breadcrumb-item"><a href="{% url 'dashboard:store_themes:my_themes' %}">{% trans "My themes" %}</a></li>
+            <li class="breadcrumb-item active" aria-current="page">{{ version.theme.display_name }} {{ version.version }}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block headertext %}{{ version.theme.display_name }} <code>{{ version.version }}</code>{% endblock %}
+
+{% block dashboard_content %}
+    <div class="card card-body mb-4">
+        <dl class="row mb-0">
+            <dt class="col-sm-3">{% trans "Status" %}</dt>
+            <dd class="col-sm-9">
+                {% include 'store_themes/_status_badge.html' with status=version.status label=version.get_status_display %}
+                {% if pin and pin.version_id == version.pk %} <span class="badge badge-success">{% trans "Live" %}</span>{% endif %}
+            </dd>
+            <dt class="col-sm-3">{% trans "Uploaded" %}</dt>
+            <dd class="col-sm-9">{{ version.installed_at|date:"SHORT_DATETIME_FORMAT" }}</dd>
+            {% if version.submitted_at %}
+                <dt class="col-sm-3">{% trans "Submitted" %}</dt>
+                <dd class="col-sm-9">{{ version.submitted_at|date:"SHORT_DATETIME_FORMAT" }}</dd>
+            {% endif %}
+            {% if version.reviewed_at %}
+                <dt class="col-sm-3">{% trans "Reviewed" %}</dt>
+                <dd class="col-sm-9">{{ version.reviewed_at|date:"SHORT_DATETIME_FORMAT" }}</dd>
+            {% endif %}
+        </dl>
+    </div>
+
+    {% if version.status == 'rejected' and version.review_note %}
+        <div class="alert alert-warning" role="status">
+            <strong>{% trans "Reviewer's note:" %}</strong> {{ version.review_note|linebreaksbr }}
+        </div>
+    {% endif %}
+
+    {% if lint %}
+        <h3 class="h5">{% trans "Problems found" %}</h3>
+        <ul class="list-unstyled small">
+            {% for e in lint %}<li><code>{% if e.path %}{{ e.path }}{% if e.line %}:{{ e.line }}{% endif %} {% endif %}{{ e.rule }} {{ e.message }}</code></li>{% endfor %}
+        </ul>
+    {% endif %}
+
+    <div class="mt-3">{% include 'store_themes/_version_actions.html' %}</div>
+{% endblock %}

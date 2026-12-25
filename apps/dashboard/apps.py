@@ -54,6 +54,9 @@ class DashboardConfig(apps.DashboardConfig):
             path('settings/',
                  include((self.store_settings_app.urls[0], 'store_settings'), namespace='store_settings')),
             path('plan/', include((self.plan_app.urls[0], 'plan'), namespace='plan')),
+            # The store's own uploaded themes. Gated by the themes.custom_themes tier feature (subscriptions paths)
+            # and checked again in the views and services (staff, feature, custom-theme permissions).
+            path('theme/my/', include(('apps.dashboard.store_themes.urls', 'store_themes'), namespace='store_themes')),
             # Storefront theme chooser (apps.themes). Its views are staff-only themselves (deny by default).
             path('theme/', include(('apps.themes.urls', 'themes'), namespace='themes')),
             path('integrations/',

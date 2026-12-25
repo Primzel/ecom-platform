@@ -101,7 +101,14 @@ def validate_template_loads(manifest, templates):
 
 
 def validate_svg(name, data):
-    """SVGs can run script. Reject <script>, on* event attributes and javascript: URLs."""
+    """SVGs can run script. Reject <script>, on* event attributes and javascript: URLs.
+
+    LIMITS: this is a byte-substring check, not an XML parser. It does NOT catch a namespace-prefixed script element
+    (`<x:script>`), an entity-encoded `java&#115;cript:` URL, or `<iframe srcdoc="&lt;script&gt;…">` inside a
+    foreignObject (see the final review's probe). It is kept only for platform and partner packages, which are signed by
+    the platform's own keys and so trusted code. Store-tier packages never contain SVG at all: the upload lint refuses
+    them (rule `svg`), publish_assets refuses to publish one, and the preview asset view never serves one. Theme assets
+    are also served with `Content-Security-Policy: sandbox; default-src 'none'` and nosniff (nginx, preview view)."""
     lowered = data.lower()
     if b'<script' in lowered or b'javascript:' in lowered or SVG_EVENT_RE.search(data):
         raise PackageInvalid(f'SVG contains script or event handlers: {name!r}.')

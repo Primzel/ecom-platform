@@ -15,6 +15,12 @@
 {% block headertext %}{% trans "Storefront theme" %}{% endblock %}
 
 {% block dashboard_content %}
+    {% if show_my_themes %}
+        <ul class="nav nav-tabs mb-4">
+            <li class="nav-item"><a class="nav-link active" aria-current="page" href="{% url 'dashboard:themes:chooser' %}">{% trans "Available themes" %}</a></li>
+            <li class="nav-item"><a class="nav-link" href="{% url 'dashboard:store_themes:my_themes' %}">{% trans "My themes" %}</a></li>
+        </ul>
+    {% endif %}
     {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
 
     <div class="card card-body mb-4">

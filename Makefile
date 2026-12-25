@@ -18,7 +18,7 @@ PG_HOST_PORT    := $(or $(PG_HOST_PORT),$(if $(call port_busy,5432),5433,5432))
 LOCALSTACK_PORT := $(or $(LOCALSTACK_PORT),$(if $(call port_busy,4566),4566,4566))
 export PG_HOST_PORT LOCALSTACK_PORT LOCAL_STORAGE LOCALSTACK_AUTH_TOKEN
 
-.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup dev.seed dev.themes dev.theme
+.PHONY: help dev.setup dev.check dev.env dev.up dev.down dev.wait_for_db dev.wait_for_localstack dev.collectstatic.all dev.tenant_setup dev.seed dev.themes dev.theme dev.store_key
 
 help:
 	@echo "make dev.setup                                  # One-shot local setup: build, start, wait for DB, migrate"
@@ -27,6 +27,7 @@ help:
 	@echo "make dev.collectstatic.all                      # Re-upload static files for all tenants (after LocalStack restarts)"
 	@echo "make dev.themes                                 # Publish, install and pin the themes in themes/ (dev key)"
 	@echo "make dev.theme name=<theme> [schema=<schema>]   # Theme dev loop: save a file, reload the page"
+	@echo "make dev.store_key                              # Dev-only store-tier signing key, so local store uploads can be signed"
 	@echo "make dev.seed schema=<schema> [profile=minimal] [only=payments,shipping] [args=--reset]  # ACME-TEST sandbox data"
 
 ## ---------------------------------------------------------------------------
@@ -179,3 +180,19 @@ dev.import.prestashop:
 	fi
 	docker exec -it -e PRESTASHOP_CLIENT_ID -e PRESTASHOP_CLIENT_SECRET -e PRESTASHOP_WS_KEY -w /src/backend/ $(WEB_CONTAINER) \
 		python3 manage.py tenant_command import_from_prestashop --schema=$(schema) "$(host)" $(args)
+
+## Dev-only store-tier signing key (docs/themes.md, "Store themes"). The private key goes to .theme-keys/ (git- and
+## docker-ignored, created 0700, file 0600) and is never printed; only the public trusted-keys JSON is shown.
+STORE_DEV_KEY_ID   ?= acme-test-key-store-dev
+STORE_DEV_KEY_FILE ?= .theme-keys/store-dev.pem
+dev.store_key:
+	@git check-ignore -q $(STORE_DEV_KEY_FILE) || { echo "$(STORE_DEV_KEY_FILE) is not git-ignored; refusing to write a key there."; exit 1; }
+	@if [ -e "$(STORE_DEV_KEY_FILE)" ]; then echo "$(STORE_DEV_KEY_FILE) already exists; delete it first to make a new key."; exit 1; fi
+	@mkdir -p -m 700 $(dir $(STORE_DEV_KEY_FILE))
+	@out="$$(docker exec -w /src/backend/ $(WEB_CONTAINER) python3 manage.py theme keygen --key-id $(STORE_DEV_KEY_ID) --tier store --out /src/backend/$(STORE_DEV_KEY_FILE))" || exit 1; \
+		printf '%s\n' "$$out" | tail -n 1 > $(dir $(STORE_DEV_KEY_FILE))store-dev.public.json
+	@echo "Dev store key written to $(STORE_DEV_KEY_FILE). Add to .local.env, then recreate web and the themes worker:"
+	@echo "  THEME_STORE_SIGNING_KEY_ID=$(STORE_DEV_KEY_ID)"
+	@echo "  THEME_STORE_SIGNING_KEY_FILE=/src/backend/$(STORE_DEV_KEY_FILE)"
+	@echo "  THEME_TRUSTED_KEYS='$$(cat $(dir $(STORE_DEV_KEY_FILE))store-dev.public.json)'"
+	@echo "(THEME_TRUSTED_KEYS replaces the setting: keep any other keys you trust in the same JSON object.)"

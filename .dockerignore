@@ -2,3 +2,7 @@
 themes/
 .theme-store/
 .theme-cache/
+.theme-quarantine/
+# Dev-only private signing keys: never baked into an image.
+.theme-keys/
+.local.env

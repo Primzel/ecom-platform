@@ -16,7 +16,7 @@ from apps.themes.assets import clean_asset_path
 from apps.themes.cache import get_cache
 from apps.themes.errors import NotAllowed, PinConflict, ThemeError
 from apps.themes.manifest import VERSION_RE, NAME_RE
-from apps.themes.models import ThemeVersion
+from apps.themes.models import Theme, ThemeVersion
 from apps.themes.resolver import active_theme
 
 TEMPLATE = 'themes/dashboard/theme_chooser.html'
@@ -29,7 +29,15 @@ class ThemeChooserView(StaffRequiredMixin, View):
         tenant = connection.tenant
         pin = services.current_pin(tenant)
         previewing = request.session.get(services.PREVIEW_SESSION_KEY)
-        return {'versions': services.choosable_versions(tenant), 'pin': pin, 'previewing_id': previewing}
+        return {'versions': services.choosable_versions(tenant), 'pin': pin, 'previewing_id': previewing,
+                'show_my_themes': self.show_my_themes(request, tenant)}
+
+    @staticmethod
+    def show_my_themes(request, tenant):
+        """The "My themes" link: either custom-theme permission and the tier feature (the same check as the guards)."""
+        from apps.dashboard.store_themes.constants import PERM_PUBLISH, PERM_UPLOAD
+        from apps.themes.store_services import has_store_perm
+        return has_store_perm(request.user, (PERM_UPLOAD, PERM_PUBLISH), tenant)
 
     def get(self, request):
         return render(request, TEMPLATE, self.context(request))
@@ -82,11 +90,46 @@ def dev_asset(request, name, version, path):
         theme__name=name, version=version).exclude(status=ThemeVersion.STATUS_REVOKED).first()
     if theme_version is None:
         raise Http404
+    if theme_version.theme.tier == Theme.TIER_STORE and not theme_version.is_approved:
+        raise Http404  # like a real asset target: store-tier files are published only once approved
     try:
         folder = get_cache().ensure(theme_version)
     except ThemeError:
         raise Http404
     return serve(request, path, document_root=str(folder / 'static'))
+
+
+# Responses of preview_asset: never cached or shared, never sniffed, and anything but a script or stylesheet is a
+# sandboxed, unframeable document (SC-18). A CSP on a JS or CSS response does not affect <script src>/<link> use.
+PREVIEW_ASSET_SAFE_TYPES = ('text/javascript', 'application/javascript', 'text/css')
+
+
+def preview_asset(request, version_id, path):
+    """A static file of an unreviewed store-tier version, for the two people who may see it before approval: the
+    uploader previewing their own version (the resolver's JS binding) and the platform reviewer in the sandbox (the
+    resolver's signed sandbox claim). Both are re-checked by the resolver on this very request; the version id must
+    be the one it resolved. Anyone else gets a 404, as for an id that does not exist. SVG is never served."""
+    allowed = (getattr(request, 'theme_preview_js_version_id', None) == version_id
+               or (getattr(request, 'theme_review_sandbox', False) is True
+                   and getattr(request, 'theme_sandbox_version_id', None) == version_id))
+    theme_version = active_theme()  # the version the resolver chose for this request (or its fallback)
+    if (not allowed or theme_version is None or theme_version.pk != version_id
+            or theme_version.theme.tier != Theme.TIER_STORE or path.lower().endswith('.svg')):
+        raise Http404
+    try:
+        clean_asset_path(path)
+        folder = get_cache().ensure(theme_version)
+    except (ValueError, ThemeError):
+        raise Http404
+    response = serve(request, path, document_root=str(folder / 'static'))
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Cache-Control'] = 'private, no-store'
+    response['X-Frame-Options'] = 'DENY'
+    content_type = response.get('Content-Type', '').split(';')[0].strip().lower()
+    if content_type not in PREVIEW_ASSET_SAFE_TYPES:
+        response['Content-Security-Policy'] = "sandbox; default-src 'none'"
+        response.csp_sandboxed = True  # IntegrationsCSPMiddleware keeps this header (an uploaded file served as HTML)
+    return response
 
 
 def preview_context(request):

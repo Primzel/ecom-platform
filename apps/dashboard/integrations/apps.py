@@ -36,6 +36,16 @@ def check_csp_mode(app_configs, **kwargs):
                          id='integrations.E001')]
 
 
+def check_theme_assets_outside_static(app_configs, **kwargs):
+    """THEME_ASSET_URL under STATIC_URL would let the staff-safe CSP's STATIC_URL source admit store theme JS."""
+    from apps.dashboard.integrations.csp import assets_overlap_static
+    if not assets_overlap_static():
+        return []
+    return [checks.Error('THEME_ASSET_URL must not be under STATIC_URL.',
+                         hint='Serve theme assets from their own path or host (default /theme-assets/).',
+                         id='integrations.E002')]
+
+
 class IntegrationsConfig(OscarDashboardConfig):
     name = 'apps.dashboard.integrations'
     label = 'integrations'
@@ -99,6 +109,7 @@ class IntegrationsConfig(OscarDashboardConfig):
     def ready(self):
         super().ready()
         checks.register(check_csp_mode, checks.Tags.security)
+        checks.register(check_theme_assets_outside_static, checks.Tags.security)
         from apps.subscriptions.signals import feature_blocked
         feature_blocked.connect(_on_feature_blocked, dispatch_uid='integrations_feature_blocked')
         from apps.dashboard.integrations import signals  # noqa: F401 (connects receivers)

@@ -28,6 +28,12 @@ CAPTURE_PAYLOAD_SOURCES = {
 }
 
 
+def paypal_auto_submit(stripe_token, paypal_object_str):
+    """Whether preview.html auto-submits the place-order form: a PayPal capture is present and no Stripe token (the
+    template's own {% if stripe_token %}…{% elif paypal_object_str %} order)."""
+    return not stripe_token and bool(paypal_object_str)
+
+
 class PaymentDetailsView(PaymentDetailsView):
 
     def get_context_data(self, **kwargs):
@@ -46,6 +52,8 @@ class PaymentDetailsView(PaymentDetailsView):
             stripe_token=stripe_token,
             paypal_object_str=paypal_object_str
         ))
+        # Read by {% paypal_auto_submit %} (integrations_tags): view data a template can't rebind.
+        self.request.checkout_paypal_auto_submit = paypal_auto_submit(stripe_token, paypal_object_str)
 
         return ctx
 

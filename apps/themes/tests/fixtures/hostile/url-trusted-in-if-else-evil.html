@@ -1,0 +1,3 @@
+<p>ACME-TEST</p>
+
+<a href="{% if product %}{% url 'basket:summary' %}{% else %}{{ product.title }}{% endif %}">x</a>

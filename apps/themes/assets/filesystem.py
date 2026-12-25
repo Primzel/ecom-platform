@@ -27,3 +27,12 @@ class FileSystemAssetTarget:
             shutil.rmtree(staging, ignore_errors=True)
             if not target.exists():
                 raise
+
+    def unpublish(self, name, version):
+        """Remove a published version's folder (revoke, reject, takedown, purge). Missing is fine."""
+        check_name_version(name, version)
+        target = self.root / name / version
+        if target.is_symlink():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target)

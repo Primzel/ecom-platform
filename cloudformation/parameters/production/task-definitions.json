@@ -9,5 +9,9 @@
   "CeleryBeatCpu":             "256",
   "CeleryBeatMemory":          "512",
   "S3BucketName":              "primzel-production-media",
-  "PaymentSecretKeysArn":      ""
+  "PaymentSecretKeysArn":      "",
+  "ThemesWorkerCpu":           "1024",
+  "ThemesWorkerMemory":        "4096",
+  "ThemesWorkerConcurrency":   "2",
+  "ThemeReviewSandboxSchema":  "acme_test_sandbox"
 }

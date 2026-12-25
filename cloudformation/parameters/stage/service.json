@@ -3,5 +3,6 @@
   "WebDesiredCount":           "1",
   "WebMinCount":               "1",
   "WebMaxCount":               "3",
-  "CeleryWorkerDesiredCount":  "1"
+  "CeleryWorkerDesiredCount":  "1",
+  "ThemesWorkerDesiredCount":  "1"
 }

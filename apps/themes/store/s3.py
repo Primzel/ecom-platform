@@ -44,6 +44,15 @@ class S3Store:
                 raise VersionNotFound(f'{name}@{version} is not in the theme store.')
             raise ThemeUnavailable(f'Could not read {name}@{version} from the theme store.') from error
 
+    def delete(self, name, version):
+        """Remove a version (signature first, so it stops counting as published). Only for an orphan that no
+        ThemeVersion row refers to: a failed store upload. Missing is not an error (S3 deletes are idempotent)."""
+        try:
+            for filename in (SIGNATURE, PACKAGE):
+                self.client.delete_object(Bucket=self.bucket, Key=self._key(name, version, filename))
+        except ClientError as error:
+            raise ThemeUnavailable(f'Could not delete {name}@{version} from the theme store.') from error
+
     def exists(self, name, version):
         try:
             self.client.head_object(Bucket=self.bucket, Key=self._key(name, version, SIGNATURE))

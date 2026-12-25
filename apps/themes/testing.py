@@ -3,9 +3,12 @@
 ThemeTestMixin gives each test class its own temporary theme store, local cache and test signing keys, all trusted
 only inside the test (override_settings). Signature checks stay on: test packages are signed with test keys.
 """
+import os
 import tempfile
 from types import SimpleNamespace
 
+from django.db import DEFAULT_DB_ALIAS
+from django.db.backends.base.creation import TEST_DATABASE_PREFIX
 from django.test import override_settings
 from django.test.runner import DiscoverRunner
 from django_tenants.utils import schema_context
@@ -16,6 +19,7 @@ from apps.themes.store import get_store
 
 PLATFORM_KEY_ID = 'acme-test-key-platform'
 PARTNER_KEY_ID = 'acme-test-key-partner'
+STORE_KEY_ID = 'acme-test-key-store'
 
 
 def platform_superuser():
@@ -28,10 +32,14 @@ class ThemeTestMixin:
     def setUpClass(cls):
         cls._theme_keys = {}
         trusted = {}
-        for key_id, tier in ((PLATFORM_KEY_ID, 'platform'), (PARTNER_KEY_ID, 'partner')):
+        for key_id, tier in ((PLATFORM_KEY_ID, 'platform'), (PARTNER_KEY_ID, 'partner'), (STORE_KEY_ID, 'store')):
             private, public = generate_keypair()
             cls._theme_keys[key_id] = private
             trusted[key_id] = {'public_key': public, 'tier': tier}
+        # The store key's private PEM goes to a 0600 file (mkstemp), as the secrets store would mount it.
+        descriptor, cls._store_key_file = tempfile.mkstemp(prefix='acme-test-store-key-')
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(cls._theme_keys[STORE_KEY_ID])
         cls._theme_settings = override_settings(
             THEME_STORE='file://' + tempfile.mkdtemp(prefix='acme-test-store-'),
             THEME_CACHE_DIR=tempfile.mkdtemp(prefix='acme-test-cache-'),
@@ -39,21 +47,36 @@ class ThemeTestMixin:
             THEME_ASSET_URL='/theme-assets/',
             THEME_TRUSTED_KEYS=trusted,
             THEME_TRUST_DEV_KEY=False,
+            THEME_STORE_SIGNING_KEY_ID=STORE_KEY_ID,
+            THEME_STORE_SIGNING_KEY_FILE=cls._store_key_file,
         )
         cls._theme_settings.enable()
-        super().setUpClass()
+        try:
+            super().setUpClass()
+        except BaseException:
+            cls._theme_settings.disable()
+            os.unlink(cls._store_key_file)
+            raise
 
     @classmethod
     def tearDownClass(cls):
         # TenantTestCase.setUpClass opens no class-level transaction, so rows made there outlive the class.
-        from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeVersion
+        from apps.themes.models import TenantThemeAllowance, TenantThemePin, Theme, ThemeUploadJob, ThemeVersion
         with schema_context('public'):
             TenantThemePin.objects.all().delete()
             TenantThemeAllowance.objects.all().delete()
+            # FK order: jobs and pins point at versions/themes, versions at themes. Store-tier rows are test-made.
+            ThemeUploadJob.objects.all().delete()
             ThemeVersion.objects.filter(theme__name__startswith='acme-test').delete()
+            ThemeVersion.objects.filter(theme__tier='store').delete()
             Theme.objects.filter(name__startswith='acme-test').delete()
+            Theme.objects.filter(tier='store').delete()
         super().tearDownClass()
         cls._theme_settings.disable()
+        try:
+            os.unlink(cls._store_key_file)
+        except OSError:
+            pass
 
     @classmethod
     def publish_theme(cls, source, version=None, key_id=PLATFORM_KEY_ID):
@@ -127,8 +150,56 @@ class ThemeAwareTestRunner(DiscoverRunner):
         settings.THEME_TRUSTED_KEYS = {'acme-test-key-run': {'public_key': public, 'tier': 'platform'}}
         settings.THEME_TEST_SIGNING_KEY = ('acme-test-key-run', private)
         settings.THEME_TRUST_DEV_KEY = False
+        self._celery_environment = isolate_celery()
+
+    def teardown_test_environment(self, **kwargs):
+        restore_celery(self._celery_environment)
+        super().teardown_test_environment(**kwargs)
 
     def setup_databases(self, **kwargs):
         config = super().setup_databases(**kwargs)
-        install_platform_themes()
+        # Only into a test database this run set up: with no database created (a label of SimpleTestCases only, or a
+        # test module that failed to import) the default connection still points at the developer's real database.
+        if created_test_database(config):
+            install_platform_themes()
         return config
+
+
+TEST_BROKER_URL = 'memory://'
+TEST_RESULT_BACKEND = 'cache+memory://'
+
+
+def isolate_celery():
+    """Keep tasks queued by tests (on_commit receivers calling .delay()) inside the test process. Without this they
+    reach the developer's real Redis, and a running worker executes them against the real database, not the test
+    one. The in-memory broker holds them; nothing consumes them, as in CI where no worker runs.
+
+    Celery reads CELERY_BROKER_URL and CELERY_RESULT_BACKEND from the environment before its own config, so both are
+    overridden for this process. Returns the previous environment values for restore_celery."""
+    from e_store_primzel.settings.celery import celery_app
+    previous = {name: os.environ.get(name) for name in ('CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND')}
+    os.environ['CELERY_BROKER_URL'] = TEST_BROKER_URL
+    os.environ['CELERY_RESULT_BACKEND'] = TEST_RESULT_BACKEND
+    celery_app.conf.broker_url = TEST_BROKER_URL
+    celery_app.conf.result_backend = TEST_RESULT_BACKEND
+    return previous
+
+
+def restore_celery(previous):
+    for name, value in previous.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+def created_test_database(old_config, alias=DEFAULT_DB_ALIAS):
+    """True if Django's setup_databases (its return value, old_config) set up a test database for `alias` whose
+    NAME is a test database name: the `test_` prefix, or the TEST NAME configured for that database."""
+    for connection, _old_name, _destroy in old_config or ():
+        if connection.alias != alias:
+            continue
+        name = connection.settings_dict.get('NAME') or ''
+        configured = (connection.settings_dict.get('TEST') or {}).get('NAME')
+        return name.startswith(TEST_DATABASE_PREFIX) or (bool(configured) and name == configured)
+    return False

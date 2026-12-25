@@ -15,7 +15,9 @@ services:
       - './:/src/backend/'
     ports:
       - 8081:8080
-    environment:
+    environment: &app-env
+      # Celery workers import the settings package directly, so they need this (manage.py and wsgi.py default it).
+      DJANGO_SETTINGS_MODULE: e_store_primzel.settings
       CELERY_BROKER_URL: redis://redis.oscar.com:6379/
       CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
       POSTGRES_USER: primzel_store
@@ -24,6 +26,7 @@ services:
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
       PRIMZEL_DEBUG: 'True'
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
       # Same port inside the network and on the host, so URLs the app generates for the
       # browser (via an /etc/hosts entry for com.localstack.s3) reach this LocalStack.
       AWS_S3_ENDPOINT_URL: http://com.localstack.s3:${LOCALSTACK_PORT:-4566}/
@@ -39,6 +42,8 @@ services:
       primzel-docker-network:
         aliases:
           - store.oscar.com
+      # Only so the ClamAV integration test (EICAR) can run in this container; web itself never scans.
+      clamd-internal: {}
   redis:
     image: redis:latest
     container_name: com.oscar.redis
@@ -107,9 +112,72 @@ services:
       primzel-docker-network:
         aliases:
           - com.stripe.cli
+  clamd:
+    # Malware scanner for uploaded store themes (apps.themes.scan). No published ports. It sits on clamd-internal
+    # (internal: no route out), shared only with web and the themes worker, and on clamd-egress (its own network,
+    # nothing else on it) so freshclam can download signature updates. Redis, Postgres, LocalStack and the Stripe CLI
+    # cannot reach it. Production pins the image by digest (docs/themes.md, "Deploying store themes").
+    image: clamav/clamav:1.4
+    # The image is published for amd64 only. Apple Silicon Macs run it through Docker Desktop's x86 emulation
+    # (slower signature loading at start, covered by the health check's start_period); production is amd64.
+    platform: linux/amd64
+    container_name: com.primzel.clamd
+    hostname: clamd
+    restart: unless-stopped
+    volumes:
+      # freshclam signature database, kept across container recreation
+      - clamav-db:/var/lib/clamav
+      # Explicit scan limits and `User clamav` (see the file header); read-only over the image's own clamd.conf.
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+    healthcheck:
+      # Over clamd's local socket; loading the signature database takes a minute or two on first start.
+      test: ["CMD-SHELL", "clamdscan --ping 3 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+    networks:
+      clamd-internal:
+        aliases:
+          - clamd
+      clamd-egress: {}
+  celery_worker_themes:
+    # Store theme uploads (queue themes_uploads): validate, scan, sign. Low concurrency, one task at a time per
+    # process, so a slow scan never blocks other work. The source volume is shared with web, so the file://
+    # THEME_QUARANTINE / THEME_STORE defaults work locally; anywhere not shared they must be s3:// URLs.
+    command: bash -c 'while true; do celery --workdir /src/backend/ -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h; sleep 2; done'
+    container_name: com.oscar.celery_worker_themes
+    build: .
+    env_file:
+      - path: .local.env
+        required: false
+    volumes:
+      - './:/src/backend/'
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_started
+      clamd:
+        # Not required for correctness (an unreachable scanner fails the upload, never passes it), only to avoid
+        # retries while the signature database loads.
+        condition: service_healthy
+    # Same settings as web (YAML alias), so the local database settings are defined once.
+    environment: *app-env
+    networks:
+      - primzel-docker-network
+      - clamd-internal
 volumes:
+  clamav-db:
   postgres-data:
   localstack-data:
 networks:
   primzel-docker-network:
+    driver: bridge
+  # web and the themes worker reach clamd here; internal, so nothing on it has a route out.
+  clamd-internal:
+    driver: bridge
+    internal: true
+  # clamd only: outbound for freshclam signature updates.
+  clamd-egress:
     driver: bridge

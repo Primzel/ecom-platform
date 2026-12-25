@@ -29,7 +29,9 @@ services:
       - './:/src/backend/'
     ports:
       - 8081:8080
-    environment:
+    environment: &app-env
+      # Celery workers import the settings package directly, so they need this (manage.py and wsgi.py default it).
+      DJANGO_SETTINGS_MODULE: e_store_primzel.settings
       CELERY_BROKER_URL: redis://redis.oscar.com:6379/
       CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
       POSTGRES_USER: primzel_store
@@ -37,12 +39,14 @@ services:
       POSTGRES_DB: primzel_store
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
       PRIMZEL_DEBUG: 'True'
       AWS_S3_ENDPOINT_URL: http://com.localstack.s3:4566/
     links:
       - redis
       - postgres
       - celery_worker
+      - celery_worker_themes
       - celery_beat
       - mysql
     depends_on:
@@ -56,6 +60,8 @@ services:
       primzel-docker-network:
         aliases:
           - store.oscar.com
+      # Only for the ClamAV integration test (EICAR); web itself never scans.
+      clamd-internal: {}
 
   celery_worker:
     command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q celery_app -l debug --workdir /src/backend/; sleep 2; done'
@@ -77,8 +83,34 @@ services:
       POSTGRES_DB: primzel_store
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
     networks:
       - primzel-docker-network
+  celery_worker_themes:
+    # Store theme uploads: scan, validate and sign packages. Low concurrency and one task at a time per process
+    # (--prefetch-multiplier=1) so a slow scan never blocks other jobs. Also runs the daily quarantine cleanup and
+    # entitlement enforcement. The default worker (-Q celery_app) does not consume this queue.
+    command: bash -c 'while true; do celery --workdir /src/backend/ -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h; sleep 2; done'
+    # The worker must see the same files as web: a file:// THEME_QUARANTINE / THEME_STORE / THEME_CACHE_DIR (defaults
+    # live under the source tree) only works because both containers mount the same source volume below. Anywhere that
+    # is not shared (separate hosts, production) those must be s3:// URLs.
+    container_name: com.oscar.celery_worker_themes
+    build: .
+    stdin_open: true
+    tty: true
+    volumes:
+      - './:/src/backend/'
+    links:
+      - redis
+      - postgres
+    depends_on:
+      - redis
+      - postgres
+    # Same settings as web (YAML alias), so the local database settings are defined once.
+    environment: *app-env
+    networks:
+      - primzel-docker-network
+      - clamd-internal
   celery_beat:
     command: bash -c 'while true; do celery -A e_store_primzel.settings  beat -l debug --workdir /src/backend/; sleep 2; done'
     container_name: com.oscar.celery_beat
@@ -99,6 +131,7 @@ services:
       POSTGRES_DB: primzel_store
       POSTGRES_HOST: psql.primzel.com
       POSTGRES_PORT: 5432
+      THEME_CLAMD_ADDRESS: tcp://clamd:3310
     networks:
       - primzel-docker-network
   redis:
@@ -199,6 +232,40 @@ services:
       primzel-docker-network:
         aliases:
           - com.primzel.apm
+  clamd:
+    # Malware scanner for uploaded store themes (apps.themes.scan). No published ports. On clamd-internal (internal:
+    # no route out), shared only with web and the themes worker, and on clamd-egress (nothing else on it) for freshclam
+    # signature updates. Production pins the image by digest (docs/themes.md, "Deploying store themes").
+    image: clamav/clamav:1.4
+    # The image is published for amd64 only. Apple Silicon Macs run it through Docker Desktop's x86 emulation
+    # (slower signature loading at start, covered by the health check's start_period); production is amd64.
+    platform: linux/amd64
+    container_name: com.primzel.clamd
+    hostname: clamd
+    restart: unless-stopped
+    volumes:
+      # freshclam signature database, kept across container recreation
+      - clamav-db:/var/lib/clamav
+      # Explicit scan limits and `User clamav` (see the file header); read-only over the image's own clamd.conf.
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clamdscan --ping 3 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+    networks:
+      clamd-internal:
+        aliases:
+          - clamd
+      clamd-egress: {}
+volumes:
+  clamav-db:
 networks:
   primzel-docker-network:
+    driver: bridge
+  clamd-internal:
+    driver: bridge
+    internal: true
+  clamd-egress:
     driver: bridge

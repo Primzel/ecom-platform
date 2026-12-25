@@ -77,8 +77,77 @@ Parameters:
     NoEcho: true
     Description: 'Plain-text DB password. Used only when DBSecretArn is empty.'
 
+  # ── Store-uploaded themes (docs/themes.md, "Deploying store themes") ──────────
+  # No bucket names, key material or account ids in this repository: deploy.sh reads these from the environment.
+
+  ThemesWorkerCpu:
+    Type: Number
+    Default: 1024
+
+  ThemesWorkerMemory:
+    Type: Number
+    Default: 4096
+    Description: 'Task memory for the themes_uploads worker and its clamd sidecar (clamd holds the signature database in memory, about 1.5 GB; ConcurrentDatabaseReload is off, so reloads do not double it).'
+
+  ThemesWorkerConcurrency:
+    Type: Number
+    Default: 2
+
+  ClamdImageUri:
+    Type: String
+    Description: 'The clamd sidecar image (clamav/Dockerfile) in the private registry, pinned by digest: <repo>@sha256:<64 hex>.'
+    AllowedPattern: '^[^@\s]+@sha256:[a-f0-9]{64}$'
+    ConstraintDescription: 'Must be an image reference pinned by digest (…@sha256:<64 hex>). Tags are refused.'
+
+  ThemeStoreUrl:
+    Type: String
+    Description: 'THEME_STORE: where signed theme packages are published. Shared by web and the workers, so it must be s3://.'
+    AllowedPattern: '^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/.*)?$'
+    ConstraintDescription: 'Must be an s3:// URL.'
+
+  ThemeQuarantineUrl:
+    Type: String
+    Description: 'THEME_QUARANTINE: where unsigned store uploads wait for the worker. Never served; must not share a prefix with THEME_STORE (check themes.E002).'
+    AllowedPattern: '^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/.+$'
+    ConstraintDescription: 'Must be an s3:// URL with a prefix (s3://bucket/prefix).'
+
+  ThemeTrustedKeysArn:
+    Type: String
+    Description: 'Secrets Manager ARN (primzel/<env>/theme-trusted-keys) holding the THEME_TRUSTED_KEYS JSON: public keys only, including the store key with tier "store".'
+    AllowedPattern: 'arn:aws[a-z-]*:secretsmanager:.+:secret:primzel/.+'
+    ConstraintDescription: 'Must be a Secrets Manager ARN under primzel/<env>/'
+
+  ThemeStoreSigningKeyId:
+    Type: String
+    Description: 'THEME_STORE_SIGNING_KEY_ID: the key id listed in THEME_TRUSTED_KEYS with tier "store".'
+    AllowedPattern: '^[A-Za-z0-9._-]{1,64}$'
+
+  ThemeStoreSigningKeyArn:
+    Type: String
+    Description: 'Secrets Manager ARN (primzel/<env>/theme-store-signing-key) holding the store-tier private PEM. Given to the themes_uploads worker only.'
+    AllowedPattern: 'arn:aws[a-z-]*:secretsmanager:.+:secret:primzel/.+'
+    ConstraintDescription: 'Must be a Secrets Manager ARN under primzel/<env>/'
+
+  ThemeReviewSandboxSchema:
+    Type: String
+    Default: 'acme_test_sandbox'
+    Description: 'THEME_REVIEW_SANDBOX_SCHEMA: the dedicated ACME-TEST sandbox store reviewers render submissions against. Never public, never a real store.'
+    AllowedPattern: '^[a-z_][a-z0-9_]{0,62}$'
+
+  ThemeAssetTarget:
+    Type: String
+    Default: ''
+    Description: 'THEME_ASSET_TARGET (optional). Empty keeps the app default. A bucket or CDN target needs data-residency sign-off for government and defence stores.'
+
+  ThemeAssetUrl:
+    Type: String
+    Default: ''
+    Description: 'THEME_ASSET_URL (optional). Empty keeps the app default (/theme-assets/).'
+
 Conditions:
   HasDBSecret: !Not [!Equals [!Ref DBSecretArn, '']]
+  HasThemeAssetTarget: !Not [!Equals [!Ref ThemeAssetTarget, '']]
+  HasThemeAssetUrl: !Not [!Equals [!Ref ThemeAssetUrl, '']]
 
 Resources:
 
@@ -148,6 +217,22 @@ Resources:
               Value: !Ref AWS::Region
             - Name: ENVIRONMENT
               Value: !Ref Environment
+            - Name: THEME_STORE
+              Value: !Ref ThemeStoreUrl
+            - Name: THEME_QUARANTINE
+              Value: !Ref ThemeQuarantineUrl
+            - Name: THEME_REVIEW_SANDBOX_SCHEMA
+              Value: !Ref ThemeReviewSandboxSchema
+            - !If
+              - HasThemeAssetTarget
+              - Name: THEME_ASSET_TARGET
+                Value: !Ref ThemeAssetTarget
+              - !Ref AWS::NoValue
+            - !If
+              - HasThemeAssetUrl
+              - Name: THEME_ASSET_URL
+                Value: !Ref ThemeAssetUrl
+              - !Ref AWS::NoValue
             - !If
               - HasDBSecret
               - !Ref AWS::NoValue
@@ -171,6 +256,8 @@ Resources:
               - !Ref AWS::NoValue
             - Name: PAYMENT_SECRET_KEYS
               ValueFrom: !Ref PaymentSecretKeysArn
+            - Name: THEME_TRUSTED_KEYS
+              ValueFrom: !Ref ThemeTrustedKeysArn
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -248,6 +335,22 @@ Resources:
               Value: !Ref AWS::Region
             - Name: ENVIRONMENT
               Value: !Ref Environment
+            - Name: THEME_STORE
+              Value: !Ref ThemeStoreUrl
+            - Name: THEME_QUARANTINE
+              Value: !Ref ThemeQuarantineUrl
+            - Name: THEME_REVIEW_SANDBOX_SCHEMA
+              Value: !Ref ThemeReviewSandboxSchema
+            - !If
+              - HasThemeAssetTarget
+              - Name: THEME_ASSET_TARGET
+                Value: !Ref ThemeAssetTarget
+              - !Ref AWS::NoValue
+            - !If
+              - HasThemeAssetUrl
+              - Name: THEME_ASSET_URL
+                Value: !Ref ThemeAssetUrl
+              - !Ref AWS::NoValue
             - !If
               - HasDBSecret
               - !Ref AWS::NoValue
@@ -271,6 +374,8 @@ Resources:
               - !Ref AWS::NoValue
             - Name: PAYMENT_SECRET_KEYS
               ValueFrom: !Ref PaymentSecretKeysArn
+            - Name: THEME_TRUSTED_KEYS
+              ValueFrom: !Ref ThemeTrustedKeysArn
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -365,6 +470,154 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: celery-beat
 
+  # ── Store themes worker Task Definition (queue themes_uploads) + clamd sidecar ─
+
+  # Validates, scans and signs store theme uploads. clamd runs as a sidecar in the same task: Fargate tasks share one
+  # network namespace, so the worker reaches it on 127.0.0.1:3310 and clamd (built by clamav/Dockerfile) listens on
+  # loopback only. Nothing outside the task can connect to it, and the task's security group has no ingress for 3310.
+  # Only this task receives the store-tier signing key (SC-12).
+  ThemesWorkerTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub 'primzel-${Environment}-celery-worker-themes'
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: !Ref ThemesWorkerCpu
+      Memory: !Ref ThemesWorkerMemory
+      ExecutionRoleArn:
+        'Fn::ImportValue': !Sub '${InfraStackName}-ECSTaskExecutionRoleArn'
+      TaskRoleArn:
+        'Fn::ImportValue': !Sub '${InfraStackName}-ECSTaskRoleArn'
+      ContainerDefinitions:
+        - Name: clamd
+          Image: !Ref ClamdImageUri
+          Essential: true
+          # The image entrypoint starts as root to fix volume ownership, then clamd drops to `User clamav`
+          # (clamav/clamd.conf). freshclam updates signatures over the NAT gateway (outbound only).
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - 'clamdscan --ping 3 || exit 1'
+            Interval: 30
+            Timeout: 10
+            Retries: 3
+            StartPeriod: 300
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/primzel/${Environment}/clamd'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: clamd
+        - Name: celery-worker-themes
+          Image: !Ref ImageUri
+          Essential: true
+          WorkingDirectory: /src/backend
+          DependsOn:
+            - ContainerName: clamd
+              Condition: HEALTHY
+          # The app reads the signing key from a file (THEME_STORE_SIGNING_KEY_FILE). Fargate cannot mount a secret as
+          # a file, so the secret arrives as an environment variable, is written 0600 to the task's encrypted ephemeral
+          # storage and removed from the environment before celery starts. It is never echoed.
+          Command:
+            - bash
+            - '-c'
+            - !Sub |
+              set -eu
+              umask 077
+              mkdir -p /run/theme-keys
+              printf '%s\n' "$THEME_STORE_SIGNING_KEY_PEM" > /run/theme-keys/store-signing.pem
+              unset THEME_STORE_SIGNING_KEY_PEM
+              exec celery -A e_store_primzel.settings worker -Q themes_uploads --loglevel=info --concurrency=${ThemesWorkerConcurrency} --prefetch-multiplier=1 -n themes@%h
+          Environment:
+            - Name: DJANGO_SETTINGS_MODULE
+              Value: e_store_primzel.settings
+            - Name: PRIMZEL_DEBUG
+              Value: 'False'
+            - Name: POSTGRES_PORT
+              Value: '5432'
+            - Name: POSTGRES_DB
+              Value:
+                'Fn::ImportValue': !Sub '${InfraStackName}-DBName'
+            - Name: POSTGRES_HOST
+              Value: !Ref DBEndpoint
+            - Name: CELERY_BROKER_URL
+              Value:
+                'Fn::Sub':
+                  - 'rediss://${Host}:${Port}/0?ssl_cert_reqs=none'
+                  - Host:
+                      'Fn::ImportValue': !Sub '${InfraStackName}-RedisEndpoint'
+                    Port:
+                      'Fn::ImportValue': !Sub '${InfraStackName}-RedisPort'
+            - Name: CELERY_RESULT_BACKEND
+              Value:
+                'Fn::Sub':
+                  - 'rediss://${Host}:${Port}/1?ssl_cert_reqs=none'
+                  - Host:
+                      'Fn::ImportValue': !Sub '${InfraStackName}-RedisEndpoint'
+                    Port:
+                      'Fn::ImportValue': !Sub '${InfraStackName}-RedisPort'
+            - Name: AWS_STORAGE_BUCKET_NAME
+              Value: !Ref S3BucketName
+            - Name: AWS_DEFAULT_REGION
+              Value: !Ref AWS::Region
+            - Name: ENVIRONMENT
+              Value: !Ref Environment
+            - Name: THEME_STORE
+              Value: !Ref ThemeStoreUrl
+            - Name: THEME_QUARANTINE
+              Value: !Ref ThemeQuarantineUrl
+            - Name: THEME_REVIEW_SANDBOX_SCHEMA
+              Value: !Ref ThemeReviewSandboxSchema
+            - !If
+              - HasThemeAssetTarget
+              - Name: THEME_ASSET_TARGET
+                Value: !Ref ThemeAssetTarget
+              - !Ref AWS::NoValue
+            - !If
+              - HasThemeAssetUrl
+              - Name: THEME_ASSET_URL
+                Value: !Ref ThemeAssetUrl
+              - !Ref AWS::NoValue
+            - Name: THEME_CLAMD_ADDRESS
+              Value: 'tcp://127.0.0.1:3310'
+            - Name: THEME_STORE_SIGNING_KEY_ID
+              Value: !Ref ThemeStoreSigningKeyId
+            - Name: THEME_STORE_SIGNING_KEY_FILE
+              Value: /run/theme-keys/store-signing.pem
+            - !If
+              - HasDBSecret
+              - !Ref AWS::NoValue
+              - Name: POSTGRES_USER
+                Value: !Ref DBUser
+            - !If
+              - HasDBSecret
+              - !Ref AWS::NoValue
+              - Name: POSTGRES_PASSWORD
+                Value: !Ref DBPassword
+          Secrets:
+            - !If
+              - HasDBSecret
+              - Name: POSTGRES_USER
+                ValueFrom: !Sub '${DBSecretArn}:username::'
+              - !Ref AWS::NoValue
+            - !If
+              - HasDBSecret
+              - Name: POSTGRES_PASSWORD
+                ValueFrom: !Sub '${DBSecretArn}:password::'
+              - !Ref AWS::NoValue
+            # No PAYMENT_SECRET_KEYS: this task handles untrusted uploads and none of its tasks touch payment data.
+            # The key is only needed by the payment.E001 system check, which Celery workers do not run (AC-6, SC-12).
+            - Name: THEME_TRUSTED_KEYS
+              ValueFrom: !Ref ThemeTrustedKeysArn
+            - Name: THEME_STORE_SIGNING_KEY_PEM
+              ValueFrom: !Ref ThemeStoreSigningKeyArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/primzel/${Environment}/celery-worker-themes'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: celery-worker-themes
+
 Outputs:
   WebTaskDefinitionArn:
     Value: !Ref WebTaskDefinition
@@ -380,3 +633,8 @@ Outputs:
     Value: !Ref CeleryBeatTaskDefinition
     Export:
       Name: !Sub '${AWS::StackName}-CeleryBeatTaskDefinitionArn'
+
+  ThemesWorkerTaskDefinitionArn:
+    Value: !Ref ThemesWorkerTaskDefinition
+    Export:
+      Name: !Sub '${AWS::StackName}-ThemesWorkerTaskDefinitionArn'

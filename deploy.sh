@@ -13,6 +13,11 @@ usage() {
   echo "  --tag <tag>           Image tag to deploy (default: last built tag or <version>-<git-sha>)"
   echo "  --stack <target>      infra | app | all  (default: all)"
   echo "  --run-migrations      Run 'manage.py migrate_schemas' as a one-off ECS task"
+  echo "                        (unapplied-migration and database system checks always run as a one-off task"
+  echo "                        before services update)"
+  echo "  --collectstatic       Run 'manage.py collectstatic_schemas' for every store schema, one process per schema,"
+  echo "                        as a one-off ECS task on the new image after the release checks and before services"
+  echo "                        update; any failing schema stops the deploy (also: COLLECTSTATIC=1)"
   echo "  --create-db           Create the primzel_store database on RDS (run once after infra deploy)"
   echo "  --force-rds           Provision an RDS instance even for dev/stage (overrides CreateRDS=false)"
   echo "  --dry-run             Print commands without executing"
@@ -29,6 +34,7 @@ ENV="$1"; shift
 IMAGE_TAG=""
 STACK_TARGET="all"
 RUN_MIGRATIONS=false
+COLLECTSTATIC="$([[ "${COLLECTSTATIC:-}" == "1" ]] && echo true || echo false)"
 CREATE_DB=false
 FORCE_RDS=false
 DRY_RUN=false
@@ -38,6 +44,7 @@ while [[ $# -gt 0 ]]; do
     --tag)              IMAGE_TAG="$2"; shift 2 ;;
     --stack)            STACK_TARGET="$2"; shift 2 ;;
     --run-migrations)   RUN_MIGRATIONS=true; shift ;;
+    --collectstatic)    COLLECTSTATIC=true; shift ;;
     --create-db)        CREATE_DB=true; shift ;;
     --force-rds)        FORCE_RDS=true; shift ;;
     --dry-run)          DRY_RUN=true; shift ;;
@@ -210,6 +217,27 @@ deploy_task_defs() {
     exit 1
   fi
 
+  # Store-uploaded themes (docs/themes.md, "Deploying store themes"). Bucket URLs, secret ARNs, the key id and the
+  # clamd image digest come from the environment so none of them is committed. Unset ones keep the stack's previous
+  # value (aws cloudformation deploy reuses it); the first deploy fails on the template's AllowedPattern until all are set.
+  local theme_overrides=()
+  local pair
+  for pair in \
+      "ThemeStoreUrl=${THEME_STORE_URL:-}" \
+      "ThemeQuarantineUrl=${THEME_QUARANTINE_URL:-}" \
+      "ThemeTrustedKeysArn=${THEME_TRUSTED_KEYS_ARN:-}" \
+      "ThemeStoreSigningKeyId=${THEME_STORE_SIGNING_KEY_ID:-}" \
+      "ThemeStoreSigningKeyArn=${THEME_STORE_SIGNING_KEY_ARN:-}" \
+      "ClamdImageUri=${CLAMD_IMAGE_URI:-}" \
+      "ThemeAssetTarget=${THEME_ASSET_TARGET:-}" \
+      "ThemeAssetUrl=${THEME_ASSET_URL:-}"; do
+    if [[ -n "${pair#*=}" ]]; then
+      theme_overrides+=("$pair")
+    else
+      echo "    Note: ${pair%%=*} not set in the environment; keeping the stack's previous value."
+    fi
+  done
+
   deploy_stack \
     "$TASKDEFS_STACK" \
     "$CFN_DIR/task-definitions.yml" \
@@ -218,7 +246,8 @@ deploy_task_defs() {
     "InfraStackName=${INFRA_STACK}" \
     "DBEndpoint=${db_endpoint}" \
     "DBSecretArn=${db_secret_arn}" \
-    "PaymentSecretKeysArn=${payment_keys_arn}"
+    "PaymentSecretKeysArn=${payment_keys_arn}" \
+    "${theme_overrides[@]+"${theme_overrides[@]}"}"
 }
 
 deploy_services() {
@@ -343,6 +372,145 @@ run_migrations() {
   echo "    Migrations completed successfully."
 }
 
+# Deploy gate, as a one-off task before services move to the new image:
+#  1. `migrate_schemas --check` fails if any schema has unapplied migrations;
+#  2. database-tagged system checks (themes.W003 reserved store theme names; themes.E003 if the registry can't be
+#     read) run only with a database, so plain `check` at image build skips them. Any warning fails the deploy.
+run_release_checks() {
+  echo ""
+  echo "==> Running release checks (migrate_schemas --check; check --database default --tag database --fail-level WARNING)..."
+
+  local cluster subnet sg task_def task_arn exit_code
+
+  cluster="$(stack_output "$INFRA_STACK" ECSClusterName)"
+  subnet="$(stack_output "$INFRA_STACK" PrivateSubnet1)"
+  sg="$(stack_output "$INFRA_STACK" ECSSecurityGroup)"
+  task_def="primzel-${ENV}-web"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    echo "[DRY RUN] aws ecs run-task --cluster $cluster --task-definition $task_def --overrides '{...check --database default...}'"
+    return
+  fi
+
+  task_arn="$(aws ecs run-task \
+    --cluster "$cluster" \
+    --task-definition "$task_def" \
+    --launch-type FARGATE \
+    --network-configuration "awsvpcConfiguration={subnets=[$subnet],securityGroups=[$sg],assignPublicIp=DISABLED}" \
+    --overrides '{
+      "containerOverrides": [{
+        "name": "web",
+        "command": ["bash", "-c", "python manage.py migrate_schemas --check && python manage.py check --database default --tag database --fail-level WARNING"]
+      }]
+    }' \
+    --region "$AWS_REGION" \
+    --query 'tasks[0].taskArn' \
+    --output text)"
+
+  echo "    Task ARN : $task_arn"
+  echo "    Waiting for release checks to complete..."
+
+  aws ecs wait tasks-stopped \
+    --cluster "$cluster" \
+    --tasks "$task_arn" \
+    --region "$AWS_REGION"
+
+  exit_code="$(aws ecs describe-tasks \
+    --cluster "$cluster" \
+    --tasks "$task_arn" \
+    --region "$AWS_REGION" \
+    --query 'tasks[0].containers[0].exitCode' \
+    --output text)"
+
+  if [[ "$exit_code" != "0" ]]; then
+    echo "ERROR: Release checks failed with exit code $exit_code; services were not updated."
+    echo "       Check CloudWatch logs at /primzel/${ENV}/web"
+    exit 1
+  fi
+
+  echo "    Release checks passed."
+}
+
+# Uploads static files for every store schema to its bucket (<store>/static/), as a one-off task on the new image,
+# before services move to it. One process per schema: `collectstatic_schemas --all-schemas` reuses a single
+# collectstatic instance and skips every file after the first store as "already copied" (see the Makefile).
+# Every schema is attempted; the task exits non-zero if any failed, which stops the deploy.
+COLLECTSTATIC_SCRIPT="$(cat <<'SCRIPT'
+schemas="$(python manage.py shell -c "from django_tenants.utils import get_tenant_model; [print('SCHEMA:' + s) for s in get_tenant_model().objects.values_list('schema_name', flat=True)]" | sed -n 's/^SCHEMA://p')"
+[ -n "$schemas" ] || { echo "ERROR: no tenant schemas found"; exit 1; }
+failed=0
+for s in $schemas; do
+  echo "== collectstatic: $s"
+  python manage.py collectstatic_schemas --noinput --schema="$s" || { echo "ERROR: collectstatic failed for $s"; failed=$((failed + 1)); }
+done
+[ "$failed" -eq 0 ] || { echo "ERROR: collectstatic failed for $failed schema(s)"; exit 1; }
+echo "collectstatic done for all schemas"
+SCRIPT
+)"
+
+run_collectstatic() {
+  echo ""
+  echo "==> Running collectstatic_schemas for every store schema as one-off ECS task..."
+
+  local cluster subnet sg task_def task_arn exit_code overrides attempt
+
+  cluster="$(stack_output "$INFRA_STACK" ECSClusterName)"
+  subnet="$(stack_output "$INFRA_STACK" PrivateSubnet1)"
+  sg="$(stack_output "$INFRA_STACK" ECSSecurityGroup)"
+  task_def="primzel-${ENV}-web"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    echo "[DRY RUN] aws ecs run-task --cluster $cluster --task-definition $task_def --overrides '{...collectstatic_schemas per schema...}'"
+    return
+  fi
+
+  overrides="$(jq -cn --arg script "$COLLECTSTATIC_SCRIPT" \
+    '{containerOverrides: [{name: "web", command: ["bash", "-c", $script]}]}')"
+
+  task_arn="$(aws ecs run-task \
+    --cluster "$cluster" \
+    --task-definition "$task_def" \
+    --launch-type FARGATE \
+    --network-configuration "awsvpcConfiguration={subnets=[$subnet],securityGroups=[$sg],assignPublicIp=DISABLED}" \
+    --overrides "$overrides" \
+    --region "$AWS_REGION" \
+    --query 'tasks[0].taskArn' \
+    --output text)"
+
+  echo "    Task ARN : $task_arn"
+  echo "    Waiting for collectstatic task to complete..."
+
+  # One store takes a while; the ECS waiter gives up after 10 minutes, so wait up to 6 times (about an hour).
+  for attempt in 1 2 3 4 5 6; do
+    if aws ecs wait tasks-stopped \
+        --cluster "$cluster" \
+        --tasks "$task_arn" \
+        --region "$AWS_REGION"; then
+      break
+    fi
+    if [[ "$attempt" == "6" ]]; then
+      echo "ERROR: collectstatic task still running after the wait limit; services were not updated."
+      exit 1
+    fi
+    echo "    Still running, waiting again ($attempt/6)..."
+  done
+
+  exit_code="$(aws ecs describe-tasks \
+    --cluster "$cluster" \
+    --tasks "$task_arn" \
+    --region "$AWS_REGION" \
+    --query 'tasks[0].containers[0].exitCode' \
+    --output text)"
+
+  if [[ "$exit_code" != "0" ]]; then
+    echo "ERROR: collectstatic task failed with exit code $exit_code; services were not updated."
+    echo "       Check CloudWatch logs at /primzel/${ENV}/web"
+    exit 1
+  fi
+
+  echo "    collectstatic completed for every store schema."
+}
+
 wait_for_service() {
   local cluster="$1"
   local service="$2"
@@ -364,6 +532,8 @@ case "$STACK_TARGET" in
     deploy_task_defs
     [[ "$CREATE_DB" == "true" ]] && create_db
     [[ "$RUN_MIGRATIONS" == "true" ]] && run_migrations
+    run_release_checks
+    [[ "$COLLECTSTATIC" == "true" ]] && run_collectstatic
     deploy_services
     ;;
   all)
@@ -371,6 +541,8 @@ case "$STACK_TARGET" in
     deploy_task_defs
     [[ "$CREATE_DB" == "true" ]] && create_db
     [[ "$RUN_MIGRATIONS" == "true" ]] && run_migrations
+    run_release_checks
+    [[ "$COLLECTSTATIC" == "true" ]] && run_collectstatic
     deploy_services
     ;;
 esac

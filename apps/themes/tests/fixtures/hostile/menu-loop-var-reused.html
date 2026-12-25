@@ -1,0 +1,3 @@
+{% load menu_tags %}
+
+{% menu_tree as menu_items %}{% for m in menu_items %}{% endfor %}{% for m in products %}<a href="{{ m.url }}">x</a>{% endfor %}

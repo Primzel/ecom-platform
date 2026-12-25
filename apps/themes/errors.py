@@ -2,7 +2,12 @@
 
 
 class ThemeError(Exception):
-    """Base class for every themes error."""
+    """Base class for every themes error. `path` optionally names the package entry at fault, kept out of the
+    message so the message stays fixed text."""
+
+    def __init__(self, *args, path=None):
+        super().__init__(*args)
+        self.path = path
 
 
 class ManifestInvalid(ThemeError):
@@ -39,3 +44,24 @@ class PinConflict(ThemeError):
 
 class NotAllowed(ThemeError):
     """The version is not approved, or the theme is not allowed for this tenant."""
+
+
+class ScannerUnavailable(ThemeError):
+    """The malware scanner could not give a verdict (unreachable, timed out, misconfigured or an unreadable reply)."""
+
+
+class ScanTooLarge(ThemeError):
+    """A package or one of its files is over the scanner's size limit, so it cannot be scanned (never treated as clean)."""
+
+
+class UploadRejected(ThemeError):
+    """A store upload failed a cheap request-time check (size, zip magic bytes). Nothing is stored."""
+
+
+class LimitExceeded(ThemeError):
+    """A subscription limit (upload rate, number of themes, versions kept) would be exceeded."""
+
+
+class ReviewSandboxUnavailable(ThemeUnavailable):
+    """The store version under review in the sandbox could not be loaded. Never falls back to another version: the
+    middleware answers 503 instead, so a reviewer never approves what they did not see."""

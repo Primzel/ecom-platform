@@ -1,0 +1,3 @@
+{% extends "oscar/layout.html" %}
+{# ACME-TEST: text in this block would land inside the platform onbodyload script #}
+{% block onbodyload %}fetch("/dashboard/");{% endblock %}

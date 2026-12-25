@@ -31,6 +31,10 @@ Parameters:
     Type: Number
     Default: 1
 
+  ThemesWorkerDesiredCount:
+    Type: Number
+    Default: 1
+
 Conditions:
   IsProduction: !Equals [!Ref Environment, production]
 
@@ -81,6 +85,36 @@ Resources:
       TaskDefinition:
         'Fn::ImportValue': !Sub '${TaskDefsStackName}-CeleryWorkerTaskDefinitionArn'
       DesiredCount: !Ref CeleryWorkerDesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups:
+            - 'Fn::ImportValue': !Sub '${InfraStackName}-ECSSecurityGroup'
+          Subnets:
+            - 'Fn::ImportValue': !Sub '${InfraStackName}-PrivateSubnet1'
+            - 'Fn::ImportValue': !Sub '${InfraStackName}-PrivateSubnet2'
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: !If [IsProduction, 50, 0]
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # Store theme uploads (queue themes_uploads) with its clamd sidecar. The default workers (-Q celery_app) never
+  # consume this queue, so slow scans never delay orders or emails. Beat (below) already schedules its daily jobs.
+  ThemesWorkerService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub 'primzel-${Environment}-celery-worker-themes'
+      Cluster:
+        'Fn::ImportValue': !Sub '${InfraStackName}-ECSClusterArn'
+      TaskDefinition:
+        'Fn::ImportValue': !Sub '${TaskDefsStackName}-ThemesWorkerTaskDefinitionArn'
+      DesiredCount: !Ref ThemesWorkerDesiredCount
       LaunchType: FARGATE
       NetworkConfiguration:
         AwsvpcConfiguration:
@@ -177,3 +211,8 @@ Outputs:
     Value: !GetAtt CeleryWorkerService.Name
     Export:
       Name: !Sub '${AWS::StackName}-CeleryWorkerServiceName'
+
+  ThemesWorkerServiceName:
+    Value: !GetAtt ThemesWorkerService.Name
+    Export:
+      Name: !Sub '${AWS::StackName}-ThemesWorkerServiceName'

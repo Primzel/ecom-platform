@@ -44,6 +44,20 @@ class StoreContract:
                          ['1.2.0-dev.1', '1.2.0-dev.2', '1.2.0-dev.10', '1.2.0', '1.10.0'])
         self.assertEqual(self.store.versions('acme-test-other'), [])
 
+    def test_delete(self):
+        self.store.put('acme-test-theme', '1.0.0', b'a', b'b')
+        self.store.put('acme-test-theme', '1.1.0', b'c', b'd')
+        self.store.delete('acme-test-theme', '1.0.0')
+        self.assertFalse(self.store.exists('acme-test-theme', '1.0.0'))
+        with self.assertRaises(VersionNotFound):
+            self.store.get('acme-test-theme', '1.0.0')
+        self.assertEqual(self.store.versions('acme-test-theme'), ['1.1.0'])
+        self.store.delete('acme-test-theme', '1.0.0')  # missing is fine
+        self.store.put('acme-test-theme', '1.0.0', b'e', b'f')  # the version can be written again
+        self.assertEqual(self.store.get('acme-test-theme', '1.0.0'), (b'e', b'f'))
+        with self.assertRaises(ManifestInvalid):
+            self.store.delete('../etc', '1.0.0')
+
     def test_rejects_unsafe_names(self):
         for name, version in (('../etc', '1.0.0'), ('acme-test-theme', '../../x'), ('acme-test-theme', '1.0')):
             with self.subTest(name=name, version=version), self.assertRaises(ManifestInvalid):
@@ -85,6 +99,19 @@ class S3StoreTests(StoreContract, SimpleTestCase):
             'LocationConstraint': store.client.meta.region_name}
             if store.client.meta.region_name not in (None, 'us-east-1') else {})
         return store
+
+
+class S3StoreDeleteTests(SimpleTestCase):
+    """S3 delete without LocalStack: the signature goes first, so the version stops counting as published."""
+
+    def test_delete_order_and_keys(self):
+        from unittest import mock
+        with mock.patch('apps.themes.store.s3.boto3') as boto3:
+            store = S3Store('acme-test-bucket', 'themes')
+            store.delete('acme-test-theme', '1.0.0')
+        keys = [c.kwargs['Key'] for c in boto3.client.return_value.delete_object.call_args_list]
+        self.assertEqual(keys, ['themes/acme-test-theme/1.0.0/package.zip.sig',
+                                'themes/acme-test-theme/1.0.0/package.zip'])
 
 
 class GetStoreTests(SimpleTestCase):

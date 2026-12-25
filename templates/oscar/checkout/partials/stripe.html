@@ -1,3 +1,4 @@
+{% load integrations_tags %}
 <script src="https://js.stripe.com/v3/"></script>
 
 <form action="{% url "checkout:preview"%}" method="post" id="payment-form">
@@ -18,10 +19,10 @@
 <button>Submit Payment</button>
 </form>
 
-<script type="text/javascript">
+<script type="text/javascript" nonce="{% csp_nonce %}">
     // Create a Stripe client.
     onload=function () {
-        var stripe = Stripe('{{payment_method.publishable_key}}');
+        var stripe = Stripe('{{ payment_method.publishable_key|escapejs }}');
 
         // Create an instance of Elements.
         var elements = stripe.elements();

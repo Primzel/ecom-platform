@@ -47,3 +47,16 @@ class S3AssetTarget:
             self.client.put_object(Bucket=self.bucket, Key=self._key(name, version, MARKER), Body=b'')
         except ClientError as error:
             raise ThemeUnavailable(f'Could not publish assets for {name}@{version}.') from error
+
+    def unpublish(self, name, version):
+        """Delete every object of a published version, marker included (revoke, reject, takedown, purge)."""
+        check_name_version(name, version)
+        prefix = self._key(name, version, '') + '/'
+        try:
+            paginator = self.client.get_paginator('list_objects_v2')
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+                keys = [{'Key': item['Key']} for item in page.get('Contents', [])]
+                if keys:
+                    self.client.delete_objects(Bucket=self.bucket, Delete={'Objects': keys, 'Quiet': True})
+        except ClientError as error:
+            raise ThemeUnavailable(f'Could not remove the assets of {name}@{version}.') from error
