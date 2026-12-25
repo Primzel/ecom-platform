@@ -248,9 +248,17 @@ contents or upload filenames.
 ### CSP on store-tier pages
 
 - The policy is **always enforcing** on a store-tier page, whatever `INTEGRATIONS_CSP_MODE` says.
-- **No `'self'` in `script-src` or `style-src`.** Both name `STATIC_URL` and the prefix of the one version being served
-  (`<THEME_ASSET_URL><name>/<version>/` when approved, `/theme-preview-assets/<id>/` for an unreviewed preview), so
-  another version's or another store's files under the same origin can't be loaded. `script-src` keeps the nonce and
+- **No `'self'` in `script-src` or `style-src`.** Both name the static prefix and the prefix of the one version being
+  served (`<THEME_ASSET_URL><name>/<version>/` when approved, `/theme-preview-assets/<id>/` for an unreviewed preview),
+  so another version's or another store's files under the same origin can't be loaded.
+- **The static prefix** is the real base URL of the store's static storage (`static_source` in
+  `apps/dashboard/integrations/csp.py`): with the S3 storages, `<bucket URL>/<store>/static/`; with local storages,
+  `STATIC_URL` on the site. It is never the store's media prefix `<store>/`, where staff-uploaded (unreviewed) files
+  live. If the base is not a plain `http(s)://host[:port]/path/` (a store name with `;`, `,`, a quote, `*` or
+  whitespace that the storage leaves unencoded), the source is dropped and a warning logged: the page then loses the
+  platform CSS and JS rather than the header gaining a directive. `THEME_ASSET_URL` must not lie under the static
+  prefix: the system check `integrations.E002` compares it with `STATIC_URL`, and each store-tier response compares
+  it with the real prefix (and fails if it overlaps). `script-src` keeps the nonce and
   approved integrations, with no `unsafe-eval`.
 - **Store JS runs only on `GENERAL` pages.** Login, register, password reset, checkout and payment pages get no theme
   prefix in `script-src`. Payment pages also drop it from `style-src` and `font-src`.
@@ -382,6 +390,20 @@ ids only.
   warning or error stops the deploy before services update: for example `themes.W003` (platform themes using reserved
   store names) or `themes.E003` (the theme registry couldn't be read, so the check couldn't run).
 
+**Static files** (this release moves them). With the S3 storages (`settings/aws.py`), collected static files now live
+under `<store>/static/` in each store's bucket, apart from media (still `<store>/`); only collectstatic writes there.
+Pages of the new image point at the new prefix, so **re-run collectstatic for every store before traffic moves to the
+new image**, or its pages reference files not yet uploaded. Run it once per schema, not with `--all-schemas` (that
+reuses one collectstatic instance and skips every file after the first store as already copied):
+
+- locally: `make dev.collectstatic.all`;
+- production: `manage.py collectstatic_schemas --noinput --schema=<schema>` for each store schema, as one-off tasks
+  on the new image.
+
+Neither `deploy.sh` nor the `cloudformation/` templates (nor the `Dockerfile`) run collectstatic today: it is a manual
+step. The old files under `<store>/` (outside `static/`) stay where they are; they are harmless and can be cleaned up
+later. Nothing is deleted by this release.
+
 **The clamd image.** Pin it by digest and verify it before the first deploy:
 
 ```bash
@@ -414,7 +436,8 @@ deployment has no body limit; the view enforces the size itself.
    store and `THEME_TRUSTED_KEYS` (with the store key, tier `store`) as a secret; the `s3://` theme store and
    quarantine locations (buckets `primzel-<env>-*`, public access blocked); the clamd image built from a pinned digest
    and pushed to the private registry. Export their values for `deploy.sh`.
-1. Deploy the migrations. They only add, so the previous image keeps working.
+1. Deploy the migrations. They only add, so the previous image keeps working. Re-run collectstatic for every store
+   on the new image (see **Static files** above) before its services take traffic.
 2. Deploy clamd and the `themes_uploads` worker with the key and settings from step 0.
 3. Ship with `themes.custom_themes` enabled on **no** tier. Turn it on for the ACME-TEST sandbox store first, then for
    chosen tiers.
