@@ -288,15 +288,28 @@ class StoreValidateTests(SimpleTestCase):
         self.assertEqual([e.rule for e in errors], ['file-too-large'])
 
     def test_adversarial_512kb_template_lints_quickly(self):
-        def lines(unit, total=512 * 1024 - 1000, width=8000):
+        """Lint time must grow linearly with the template, so a hostile upload cannot pin a worker. Checked as a
+        ratio, not a fixed wall-clock budget, so a slow CI runner does not fail it: four times the input must take
+        well under 16 times as long (quadratic). The absolute ceiling only catches a catastrophic regression."""
+        def lines(unit, total, width=8000):
             row = unit * (width // len(unit)) + '\n'
             return row * (total // len(row))
-        for source in (lines('<a'), lines('<a '), lines('<script>'), lines('{# #}<a on'), lines('<a x="'),
-                       lines('<a{{ x }}'), lines('a{{ x }}<'), lines('<title>'), lines('<!--'), lines('<b{% if x %}')):
-            with self.subTest(source[:12]):
+
+        def seconds(source):  # best of three, to keep scheduler noise out of the ratio
+            timings = []
+            for _ in range(3):
                 started = time.monotonic()
-                lint_one(None, source.encode())
-                self.assertLess(time.monotonic() - started, 2.0)
+                lint_one(None, source)
+                timings.append(time.monotonic() - started)
+            return min(timings)
+
+        for unit in ('<a', '<a ', '<script>', '{# #}<a on', '<a x="', '<a{{ x }}', 'a{{ x }}<', '<title>', '<!--',
+                     '<b{% if x %}'):
+            with self.subTest(unit):
+                small = seconds(lines(unit, 128 * 1024 - 250).encode())
+                large = seconds(lines(unit, 512 * 1024 - 1000).encode())
+                self.assertLess(large, 10.0)
+                self.assertLess(large, 8 * max(small, 0.01))
 
     def test_adversarial_js_lints_quickly(self):
         manifest, files = load_package(THEME)
