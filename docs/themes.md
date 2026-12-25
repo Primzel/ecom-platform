@@ -250,16 +250,27 @@ contents or upload filenames.
 - The policy is **always enforcing** on a store-tier page, whatever `INTEGRATIONS_CSP_MODE` says.
 - **No `'self'` in `script-src` or `style-src`.** Both name the static prefix and the prefix of the one version being
   served (`<THEME_ASSET_URL><name>/<version>/` when approved, `/theme-preview-assets/<id>/` for an unreviewed preview),
-  so another version's or another store's files under the same origin can't be loaded.
+  so another version's or another store's files under the same origin can't be loaded. `script-src` keeps the nonce
+  and approved integrations, with no `unsafe-eval`.
 - **The static prefix** is the real base URL of the store's static storage (`static_source` in
   `apps/dashboard/integrations/csp.py`): with the S3 storages, `<bucket URL>/<store>/static/`; with local storages,
   `STATIC_URL` on the site. It is never the store's media prefix `<store>/`, where staff-uploaded (unreviewed) files
-  live. If the base is not a plain `http(s)://host[:port]/path/` (a store name with `;`, `,`, a quote, `*` or
-  whitespace that the storage leaves unencoded), the source is dropped and a warning logged: the page then loses the
-  platform CSS and JS rather than the header gaining a directive. `THEME_ASSET_URL` must not lie under the static
-  prefix: the system check `integrations.E002` compares it with `STATIC_URL`, and each store-tier response compares
-  it with the real prefix (and fails if it overlaps). `script-src` keeps the nonce and
-  approved integrations, with no `unsafe-eval`.
+  live. The source is dropped (fail closed: the page loses the platform CSS and JS rather than the header gaining a
+  directive or another store's folder), with a warning logged once per store per process and without tenant data,
+  when:
+  - the base is not a plain `http(s)://host[:port]/path/`. With `AWS_S3_CUSTOM_DOMAIN` set, django-storages leaves
+    `'`, `*`, `!`, `(` and `)` unencoded, so a store name with `'` or `*` hits this. A signed URL (query string)
+    does too: keep `AWS_QUERYSTRING_AUTH` unset, because `settings/aws.py` reads any non-empty value, even `False`,
+    as true;
+  - the S3 path is not exactly `[/<bucket>]/<store>/static/`;
+  - the store name is not one path segment (contains `/` or `\`, or is `.`, `..` or empty). The S3 storages refuse
+    to build a key prefix from such a name at all (`backends.storage_backends.store_segment`), so its media and
+    static operations fail too. Otherwise a store named `<other store>/static` on a shared bucket would put its media
+    under the other store's script-allowed static prefix. Before deploying, check that no store name contains `/` or
+    `\`; rename any that does (its existing media keys stay where they are).
+- **`THEME_ASSET_URL` must not lie under the static prefix.** The system check `integrations.E002` compares it with
+  `STATIC_URL`; each store-tier response compares it with the real prefix and fails (500) if they overlap, since the
+  check has no tenant. Do not point `THEME_ASSET_URL` at a store bucket.
 - **Store JS runs only on `GENERAL` pages.** Login, register, password reset, checkout and payment pages get no theme
   prefix in `script-src`. Payment pages also drop it from `style-src` and `font-src`.
 - **Every directive is named:** `default-src 'self'`, `img-src` (`'self'`, `data:`, the static and media origins, the
@@ -392,17 +403,31 @@ ids only.
 
 **Static files** (this release moves them). With the S3 storages (`settings/aws.py`), collected static files now live
 under `<store>/static/` in each store's bucket, apart from media (still `<store>/`); only collectstatic writes there.
-Pages of the new image point at the new prefix, so **re-run collectstatic for every store before traffic moves to the
-new image**, or its pages reference files not yet uploaded. Run it once per schema, not with `--all-schemas` (that
-reuses one collectstatic instance and skips every file after the first store as already copied):
+Every page of the new image (all tiers, not only store themes) points at the new prefix, so **collectstatic must run
+for every store on the new image before its services take traffic**, or pages reference files not yet uploaded. It
+runs once per schema, each in its own process, never with `--all-schemas` (that reuses one collectstatic instance and
+skips every file after the first store as already copied).
 
-- locally: `make dev.collectstatic.all`;
-- production: `manage.py collectstatic_schemas --noinput --schema=<schema>` for each store schema, as one-off tasks
-  on the new image.
+- **Production / stage / dev on AWS:** deploy this release with `--collectstatic` (or `COLLECTSTATIC=1`):
 
-Neither `deploy.sh` nor the `cloudformation/` templates (nor the `Dockerfile`) run collectstatic today: it is a manual
-step. The old files under `<store>/` (outside `static/`) stay where they are; they are harmless and can be cleaned up
-later. Nothing is deleted by this release.
+  ```bash
+  ./deploy.sh <env> --stack app --tag <tag> --run-migrations --collectstatic
+  ```
+
+  `deploy.sh` then registers the new task definitions, runs migrations, runs the release checks, then runs one one-off
+  task on the new image that calls `manage.py collectstatic_schemas --noinput --schema=<schema>` for every tenant
+  schema, each as its own process, and only then updates the services. Every schema is attempted. If any fails, the
+  task exits non-zero, the deploy stops, and the services keep the previous image (which still serves the old files),
+  so fix the cause and rerun the same command. The task waits up to about an hour. Without the flag, `deploy.sh`
+  behaves as before and runs no collectstatic. Later releases only need the flag when static files change.
+- **Locally:** `make dev.collectstatic.all`.
+
+Old files under `<store>/` (outside `static/`) stay where they are: the previous image, the documented rollback,
+still serves them. Remove them only after the rollback window has passed. Nothing is deleted by this release.
+
+Possible follow-up (not implemented): a release check that fails when `<store>/static/staticfiles.json` is missing for
+any store, so a deploy without collectstatic fails closed. It would fail every deploy until collectstatic has run, so
+it needs its own rollout.
 
 **The clamd image.** Pin it by digest and verify it before the first deploy:
 
@@ -436,8 +461,9 @@ deployment has no body limit; the view enforces the size itself.
    store and `THEME_TRUSTED_KEYS` (with the store key, tier `store`) as a secret; the `s3://` theme store and
    quarantine locations (buckets `primzel-<env>-*`, public access blocked); the clamd image built from a pinned digest
    and pushed to the private registry. Export their values for `deploy.sh`.
-1. Deploy the migrations. They only add, so the previous image keeps working. Re-run collectstatic for every store
-   on the new image (see **Static files** above) before its services take traffic.
+1. Deploy the migrations. They only add, so the previous image keeps working. Deploy this release with
+   `deploy.sh ... --collectstatic` so every store's static files are uploaded before the services move (see
+   **Static files** above).
 2. Deploy clamd and the `themes_uploads` worker with the key and settings from step 0.
 3. Ship with `themes.custom_themes` enabled on **no** tier. Turn it on for the ACME-TEST sandbox store first, then for
    chosen tiers.
