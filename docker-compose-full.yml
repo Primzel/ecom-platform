@@ -30,6 +30,8 @@ services:
     ports:
       - 8081:8080
     environment: &app-env
+      # Celery workers import the settings package directly, so they need this (manage.py and wsgi.py default it).
+      DJANGO_SETTINGS_MODULE: e_store_primzel.settings
       CELERY_BROKER_URL: redis://redis.oscar.com:6379/
       CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
       POSTGRES_USER: primzel_store
@@ -88,7 +90,7 @@ services:
     # Store theme uploads: scan, validate and sign packages. Low concurrency and one task at a time per process
     # (--prefetch-multiplier=1) so a slow scan never blocks other jobs. Also runs the daily quarantine cleanup and
     # entitlement enforcement. The default worker (-Q celery_app) does not consume this queue.
-    command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h --workdir /src/backend/; sleep 2; done'
+    command: bash -c 'while true; do celery --workdir /src/backend/ -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h; sleep 2; done'
     # The worker must see the same files as web: a file:// THEME_QUARANTINE / THEME_STORE / THEME_CACHE_DIR (defaults
     # live under the source tree) only works because both containers mount the same source volume below. Anywhere that
     # is not shared (separate hosts, production) those must be s3:// URLs.

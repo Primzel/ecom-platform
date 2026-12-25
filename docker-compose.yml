@@ -16,6 +16,8 @@ services:
     ports:
       - 8081:8080
     environment: &app-env
+      # Celery workers import the settings package directly, so they need this (manage.py and wsgi.py default it).
+      DJANGO_SETTINGS_MODULE: e_store_primzel.settings
       CELERY_BROKER_URL: redis://redis.oscar.com:6379/
       CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
       POSTGRES_USER: primzel_store
@@ -140,7 +142,7 @@ services:
     # Store theme uploads (queue themes_uploads): validate, scan, sign. Low concurrency, one task at a time per
     # process, so a slow scan never blocks other work. The source volume is shared with web, so the file://
     # THEME_QUARANTINE / THEME_STORE defaults work locally; anywhere not shared they must be s3:// URLs.
-    command: bash -c 'while true; do celery -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h --workdir /src/backend/; sleep 2; done'
+    command: bash -c 'while true; do celery --workdir /src/backend/ -A e_store_primzel.settings worker -Q themes_uploads -c 2 --prefetch-multiplier=1 -l info -n themes@%h; sleep 2; done'
     container_name: com.oscar.celery_worker_themes
     build: .
     env_file:
