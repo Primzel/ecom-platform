@@ -1,3 +1,4 @@
+import os
 from unittest import mock
 
 from django.test import SimpleTestCase
@@ -33,3 +34,31 @@ class WordpressImportCredentialsTests(SimpleTestCase):
             import_categories_from_wordpress(**CREDENTIALS)
         client.assert_called_once_with(url='https://shop.example.test', consumer_key='ck_ACME-TEST',
                                        consumer_secret='cs_ACME-TEST')
+
+
+class WorkerSettingsImportTests(SimpleTestCase):
+    """`celery -A e_store_primzel.settings worker` imports the settings package before Django has set itself up.
+    A settings module that reads django.conf.settings at import time then freezes a half-built settings object
+    (no INSTALLED_APPS), and the worker registers no tasks at all."""
+
+    def test_worker_style_import_sees_complete_settings(self):
+        import subprocess
+        import sys
+
+        from django.conf import settings
+
+        script = (
+            'from e_store_primzel.settings import celery_app\n'
+            'from django.conf import settings\n'
+            'celery_app.loader.import_default_modules()\n'
+            "print('apps', len(settings.INSTALLED_APPS))\n"
+            "print('middleware', len(settings.MIDDLEWARE))\n"
+        )
+        env = dict(os.environ, DJANGO_SETTINGS_MODULE='e_store_primzel.settings')
+        result = subprocess.run([sys.executable, '-c', script], cwd=str(settings.BASE_DIR), env=env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        lines = dict(line.split(' ', 1) for line in result.stdout.splitlines()
+                     if line.startswith(('apps ', 'middleware ')))
+        self.assertEqual(lines.get('apps'), str(len(settings.INSTALLED_APPS)))
+        self.assertEqual(lines.get('middleware'), str(len(settings.MIDDLEWARE)))

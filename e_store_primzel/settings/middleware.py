@@ -1,4 +1,6 @@
-from django.conf import settings
+# DEBUG from base, not django.conf.settings: reading django.conf here while this package is still importing freezes
+# a half-built settings object when the package is imported directly (celery -A e_store_primzel.settings).
+from .base import DEBUG
 
 MIDDLEWARE = [
     'middlewares.multitenancy.TenantTemplatesMiddleware',
@@ -16,7 +18,7 @@ MIDDLEWARE = [
     'django.contrib.flatpages.middleware.FlatpageFallbackMiddleware',
 ]
 
-if settings.DEBUG:
+if DEBUG:
     MIDDLEWARE = MIDDLEWARE + [
         'debug_toolbar.middleware.DebugToolbarMiddleware',
         'middlewares.logging.HeadersLoggingMiddleware',
