@@ -1149,7 +1149,8 @@ def _tag_argument_allowed(context, value):
 def _tag_argument_class(cls):
     """_tag_argument_allowed for every instance of `cls`: True (None, the request, a class _printable always allows),
     False (a leaf class _printable always refuses that is not a model), or None when the object decides (models,
-    containers, and any class that can lie about its class: _overrides_class). Cached per class like _printable_class."""
+    containers, and any class that can lie about its class: _overrides_class). Cached per class, as
+    _printable_class."""
     answer = _TAG_ARGUMENT_CLASSES.get(cls, _UNSEEN)
     if answer is _UNSEEN:
         if _overrides_class(cls):

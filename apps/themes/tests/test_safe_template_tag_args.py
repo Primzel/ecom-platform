@@ -1,6 +1,7 @@
 """Final review, Important 4 (org rule 1, ledger 13b): simple- and inclusion-tag arguments and {% url %}'s view name
 get the printable check, and any exception raised while rendering a store-tier template is logged without its
-message (class name and template name only) and replaced by a generic StoreRenderError. All data is obviously fake (ACME-TEST)."""
+message (class name and template name only) and replaced by a generic StoreRenderError. All data is obviously fake
+(ACME-TEST)."""
 import logging
 from unittest import mock
 
