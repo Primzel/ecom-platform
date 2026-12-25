@@ -6,7 +6,7 @@ from unittest import mock
 
 from celery.exceptions import Retry
 from django.db import InterfaceError, OperationalError
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from apps.dashboard.store_themes.constants import FEATURE
 from apps.themes import services, store_services, tasks
@@ -16,7 +16,7 @@ from apps.themes.quarantine import get_quarantine
 from apps.themes.tests.helpers import FIXTURE_THEME
 from apps.themes.tests.test_store_services import (CLEAN, SCAN, StoreServiceTestCase, enable_store, named_file,
                                                    set_entitlement, store_zip)
-from apps.themes.testing import platform_superuser
+from apps.themes.testing import TEST_BROKER_URL, platform_superuser
 from django_tenants.utils import schema_context
 
 PROCESS = 'apps.themes.store_services.process_upload'
@@ -455,3 +455,26 @@ class SignalTests(StoreServiceTestCase):
                 self.captureOnCommitCallbacks(execute=True):
             set_entitlement(self.tenant, 'themes.custom_themes_max', 3)
         delay.assert_not_called()
+
+
+class TestRunCeleryIsolationTests(SimpleTestCase):
+    """ThemeAwareTestRunner keeps tasks queued by tests inside the test process: a task sent here must never reach a
+    real broker, where a developer's worker would run it against the real database."""
+
+    def test_the_test_run_uses_the_in_memory_broker(self):
+        from e_store_primzel.settings.celery import celery_app
+        self.assertEqual(celery_app.conf.broker_url, TEST_BROKER_URL)
+        with celery_app.connection_for_write() as connection:
+            self.assertEqual(connection.transport_cls, 'memory')
+
+    def test_a_queued_task_stays_in_the_test_process(self):
+        from e_store_primzel.settings.celery import celery_app
+        result = tasks.enforce_custom_theme_entitlements.delay(tenant_id=-1)
+        queued = []  # earlier tests in this process may have queued tasks too: they are in the same memory queue
+        with celery_app.connection_for_write() as connection:
+            queue = connection.SimpleQueue(tasks.QUEUE)
+            while len(queue):
+                message = queue.get(timeout=1)
+                queued.append(message.headers['id'])
+                message.ack()
+        self.assertIn(result.id, queued)

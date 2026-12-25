@@ -150,6 +150,11 @@ class ThemeAwareTestRunner(DiscoverRunner):
         settings.THEME_TRUSTED_KEYS = {'acme-test-key-run': {'public_key': public, 'tier': 'platform'}}
         settings.THEME_TEST_SIGNING_KEY = ('acme-test-key-run', private)
         settings.THEME_TRUST_DEV_KEY = False
+        self._celery_environment = isolate_celery()
+
+    def teardown_test_environment(self, **kwargs):
+        restore_celery(self._celery_environment)
+        super().teardown_test_environment(**kwargs)
 
     def setup_databases(self, **kwargs):
         config = super().setup_databases(**kwargs)
@@ -158,6 +163,34 @@ class ThemeAwareTestRunner(DiscoverRunner):
         if created_test_database(config):
             install_platform_themes()
         return config
+
+
+TEST_BROKER_URL = 'memory://'
+TEST_RESULT_BACKEND = 'cache+memory://'
+
+
+def isolate_celery():
+    """Keep tasks queued by tests (on_commit receivers calling .delay()) inside the test process. Without this they
+    reach the developer's real Redis, and a running worker executes them against the real database, not the test
+    one. The in-memory broker holds them; nothing consumes them, as in CI where no worker runs.
+
+    Celery reads CELERY_BROKER_URL and CELERY_RESULT_BACKEND from the environment before its own config, so both are
+    overridden for this process. Returns the previous environment values for restore_celery."""
+    from e_store_primzel.settings.celery import celery_app
+    previous = {name: os.environ.get(name) for name in ('CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND')}
+    os.environ['CELERY_BROKER_URL'] = TEST_BROKER_URL
+    os.environ['CELERY_RESULT_BACKEND'] = TEST_RESULT_BACKEND
+    celery_app.conf.broker_url = TEST_BROKER_URL
+    celery_app.conf.result_backend = TEST_RESULT_BACKEND
+    return previous
+
+
+def restore_celery(previous):
+    for name, value in previous.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 def created_test_database(old_config, alias=DEFAULT_DB_ALIAS):
