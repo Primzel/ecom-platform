@@ -74,7 +74,7 @@ _CATALOGUE = [
     ('integrations.catalog', FEATURE, 'Analytics integrations', 'Storefront', False),
     ('integrations.custom_scripts', FEATURE, 'Custom scripts', 'Storefront', False),
     ('themes.custom_themes', FEATURE, 'Custom themes', 'Storefront', False),
-    ('themes.custom_themes_max', LIMIT, 'Custom themes', 'Limits', 0),
+    ('themes.custom_themes_max', LIMIT, 'Custom themes allowed', 'Limits', 0),
     ('themes.custom_theme_versions_kept', LIMIT, 'Custom theme versions kept', 'Limits', 0),
     ('themes.custom_theme_max_bytes', LIMIT, 'Custom theme upload size (bytes)', 'Limits', 0),
     ('themes.custom_theme_uploads_per_hour', LIMIT, 'Custom theme uploads per hour', 'Limits', 0),

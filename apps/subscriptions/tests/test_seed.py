@@ -10,6 +10,7 @@ from apps.dashboard.configurable_menu.tests.utils import TenantTestCase
 
 from apps.subscriptions import registry
 from apps.subscriptions.models import Entitlement, SubscriptionEvent, TenantSubscription, Tier, TierEntitlement
+from apps.subscriptions.services import validate_values
 from apps.subscriptions.sync import sync_entitlements
 
 
@@ -32,6 +33,18 @@ class SeedTests(TestCase):
         self.assertEqual(free_values['domains.max_custom'], 0)
         self.assertIs(free_values['payments.gateway.cod'], True)
         self.assertIs(free_values['dashboard.banners'], False)
+
+    def test_every_seeded_tier_row_passes_the_admin_validation(self):
+        # The Legacy seed (0002) once stored enabled=True on limits too, which the admin refuses ("A limit is not
+        # switched on or off"), so the Legacy tier could not be saved at all. Migration 0009 cleared it.
+        for row in TierEntitlement.objects.select_related('entitlement', 'tier'):
+            with self.subTest(tier=row.tier.slug, key=row.entitlement.key):
+                validate_values(row.entitlement, enabled=row.enabled, limit=row.limit, unlimited=row.unlimited)
+
+    def test_entitlement_labels_are_unique(self):
+        labels = [d.label for d in registry.all_definitions()]
+        self.assertEqual(sorted({label for label in labels if labels.count(label) > 1}), [])
+        self.assertEqual(Entitlement.objects.get(key='themes.custom_themes_max').label, 'Custom themes allowed')
 
     def test_sync_deactivates_unknown_keys_and_fills_missing_rows(self):
         stale = Entitlement.objects.create(key='acme-test.removed', kind=registry.FEATURE, label='x', group='x')
