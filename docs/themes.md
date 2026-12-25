@@ -391,6 +391,11 @@ ids only.
   loopback only and the security group has no ingress for 3310. Only this task gets the store signing key. Logs go to
   `/primzel/<env>/celery-worker-themes` and `/primzel/<env>/clamd`. Beat (already deployed) schedules the daily
   quarantine cleanup and entitlement enforcement on the same queue.
+- Sizing: one worker task per environment. Uploads are rare (at most 10 per store per hour, and every version waits
+  for review), so a short queue is fine. Dev and stage run 3 GB with one upload at a time. Production runs 4 GB with
+  two at a time (`parameters/production/task-definitions.json`). clamd's signature database needs about 1.5 GB of
+  that. If uploads wait more than a few minutes, raise `ThemesWorkerDesiredCount` (`parameters/<env>/service.json`)
+  or the concurrency. A stopped task loses nothing: the upload task is `acks_late`, so it waits in the queue.
 - `deploy.sh` reads these from the environment (nothing identifying is committed): `THEME_STORE_URL`,
   `THEME_QUARANTINE_URL` (both `s3://`, in buckets named `primzel-<env>-*` so the task role can reach them),
   `THEME_TRUSTED_KEYS_ARN`, `THEME_STORE_SIGNING_KEY_ARN` (Secrets Manager, under `primzel/<env>/`),

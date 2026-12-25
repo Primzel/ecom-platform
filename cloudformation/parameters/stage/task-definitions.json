@@ -13,7 +13,7 @@
   "DBPassword":                "",
   "PaymentSecretKeysArn":      "",
   "ThemesWorkerCpu":           "1024",
-  "ThemesWorkerMemory":        "4096",
-  "ThemesWorkerConcurrency":   "2",
+  "ThemesWorkerMemory":        "3072",
+  "ThemesWorkerConcurrency":   "1",
   "ThemeReviewSandboxSchema":  "acme_test_sandbox"
 }
