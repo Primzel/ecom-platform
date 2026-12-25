@@ -388,7 +388,7 @@ ids only.
 
 - `ThemesWorkerTaskDefinition` / `ThemesWorkerService`: a Celery worker on `-Q themes_uploads` (concurrency per
   environment, `ThemesWorkerConcurrency` in `parameters/<env>/task-definitions.json`; prefetch 1) with a **clamd sidecar**. The worker reaches clamd on `127.0.0.1:3310` inside the task; clamd listens on
-  loopback only and the security group has no ingress for 3310. Only this task gets the store signing key. Logs go to
+  loopback only and the security group has no ingress for 3310. Only this task gets the store signing key, and it gets no `PAYMENT_SECRET_KEYS` (none of its tasks touch payment data). Logs go to
   `/primzel/<env>/celery-worker-themes` and `/primzel/<env>/clamd`. Beat (already deployed) schedules the daily
   quarantine cleanup and entitlement enforcement on the same queue.
 - Sizing: one worker task per environment. Uploads are rare (at most 10 per store per hour, and every version waits

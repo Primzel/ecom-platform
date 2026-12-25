@@ -605,8 +605,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
-            - Name: PAYMENT_SECRET_KEYS
-              ValueFrom: !Ref PaymentSecretKeysArn
+            # No PAYMENT_SECRET_KEYS: this task handles untrusted uploads and none of its tasks touch payment data.
+            # The key is only needed by the payment.E001 system check, which Celery workers do not run (AC-6, SC-12).
             - Name: THEME_TRUSTED_KEYS
               ValueFrom: !Ref ThemeTrustedKeysArn
             - Name: THEME_STORE_SIGNING_KEY_PEM
