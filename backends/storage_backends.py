@@ -1,6 +1,7 @@
 import logging
 
 from django.contrib.staticfiles.storage import ManifestFilesMixin
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from storages.backends.s3boto3 import S3Boto3Storage
 from storages.utils import setting
@@ -8,6 +9,16 @@ from storages.utils import setting
 from multitenancy.models import Tenant
 
 log = logging.getLogger('primzel.logger')
+
+
+def store_segment(name):
+    """The store's key prefix, which must be exactly one path segment. Store names are free text and stores can share a
+    bucket: a name like `<other store>/static` would put this store's media under the other store's static folder,
+    which the store-tier CSP allows as a script source (AC-4, SC-18). Refused, not rewritten: existing stores keep
+    their keys."""
+    if not name or '/' in name or '\\' in name or name in ('.', '..'):
+        raise ImproperlyConfigured('The store name is not usable as a storage path segment.')
+    return name
 
 
 class MediaStorage(S3Boto3Storage):
@@ -44,7 +55,7 @@ class MediaStorage(S3Boto3Storage):
 
     @property
     def location(self):
-        return self.tenant.name
+        return store_segment(self.tenant.name)
 
 
 class StaticFileStorage(ManifestFilesMixin, MediaStorage):

@@ -23,7 +23,7 @@ cookieless asset origin (follow-up).
 import logging
 import re
 import secrets
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from django.conf import settings
 from django.contrib.staticfiles.storage import HashedFilesMixin
@@ -31,6 +31,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.files.storage import storages
 from django.db import connection
 from django.urls import reverse
+from storages.backends.s3boto3 import S3Boto3Storage
 
 from apps.dashboard.integrations import zones
 from apps.themes.errors import ManifestInvalid
@@ -50,6 +51,9 @@ BUCKET_RE = re.compile(r'[a-z0-9][a-z0-9.-]{1,62}')
 STATIC_SOURCE_RE = re.compile(r"https?://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?"
                               r"/(?:[A-Za-z0-9._~!()/-]|%[0-9A-Fa-f]{2})*/")
 _STATIC_PROBE = 'csp-probe'
+# Schemas whose dropped static source was already logged in this process (once per store, not per request).
+_static_warned = set()
+_STATIC_WARNED_MAX = 10000
 
 log = logging.getLogger('primzel.logger')
 
@@ -151,24 +155,55 @@ def _storage_url(name):
     return storage.url(name)
 
 
+def _is_store_key_prefix(storage, base):
+    """On S3 the base path must be exactly `[/<bucket>]/<location>/` (path-style URLs carry the bucket as one
+    segment): no extra segments, and the storage's own key prefix, so it can't be another store's folder."""
+    if not isinstance(storage, S3Boto3Storage):
+        return True
+    location = storage.location.strip('/')  # ImproperlyConfigured for a name that is not one path segment
+    suffix = '/' + location + '/' if location else '/'
+    path = unquote(urlsplit(base).path)
+    if not path.endswith(suffix):
+        return False
+    prefix = path[:-len(suffix)]
+    return prefix == '' or (prefix.startswith('/') and len(prefix) > 1 and '/' not in prefix[1:])
+
+
+def _static_dropped():
+    key = getattr(connection, 'schema_name', None)
+    if key not in _static_warned:
+        if len(_static_warned) >= _STATIC_WARNED_MAX:
+            _static_warned.clear()
+        _static_warned.add(key)
+        log.warning('Store theme CSP: the static storage URL is not a plain URL prefix; static source dropped.')
+    return None
+
+
 def static_source(request):
     """The static source for store-tier script-src and style-src: the real base URL of the current tenant's static
     storage when it produces absolute URLs (S3: `<bucket>/<store>/static/`, never the media prefix `<store>/`), else
-    STATIC_URL on this site. Always ends in '/'. None (and a warning, without tenant data) when the base is not a
-    plain URL prefix: the source is dropped rather than emitted. No queries beyond the storage's own tenant cache."""
-    url = _storage_url(_STATIC_PROBE)
-    parts = urlsplit(url)
-    if not parts.scheme and not parts.netloc:  # relative: a local storage served by this site
-        base = _absolute_prefix(request, settings.STATIC_URL)
-    elif url.endswith('/' + _STATIC_PROBE):
-        base = url[:-len(_STATIC_PROBE)]
-        if base.startswith('//'):
-            base = request.scheme + ':' + base
-    else:
-        base = None  # a query string (signed URL) or fragment: no fixed prefix
+    STATIC_URL on this site. Always ends in '/'. None when the base is not a plain URL prefix, when the store name
+    is not one path segment (the storage refuses it) or when an S3 path is not `[/<bucket>]/<store>/static/`: the
+    source is dropped rather than emitted, with a warning (no tenant data) once per store per process. No queries
+    beyond the storage's own tenant cache."""
+    try:
+        storage = storages['staticfiles']
+        url = _storage_url(_STATIC_PROBE)
+        parts = urlsplit(url)
+        if not parts.scheme and not parts.netloc:  # relative: a local storage served by this site
+            base = _absolute_prefix(request, settings.STATIC_URL)
+        elif url.endswith('/' + _STATIC_PROBE):
+            base = url[:-len(_STATIC_PROBE)]
+            if base.startswith('//'):
+                base = request.scheme + ':' + base
+            if not _is_store_key_prefix(storage, base):
+                base = None
+        else:
+            base = None  # a query string (signed URL) or fragment: no fixed prefix
+    except ImproperlyConfigured:  # backends.storage_backends.store_segment refused the store name
+        base = None
     if base is None or not STATIC_SOURCE_RE.fullmatch(base):
-        log.warning('Store theme CSP: the static storage URL is not a plain URL prefix; static source dropped.')
-        return None
+        return _static_dropped()
     return base
 
 

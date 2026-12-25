@@ -26,8 +26,13 @@ RAW_STORAGES = static_storages('apps.dashboard.integrations.tests.test_static_so
 
 
 class RawUrlStorage(FakeTenantMixin, MediaStorage):
-    """A storage that does not encode its URLs: what an unencoded tenant name would put in the header."""
+    """A storage that does not encode its URLs: what an unencoded tenant name would put in the header. Its key prefix
+    is `<name>/static`, like StaticFileStorage."""
     raw_url = None
+
+    @property
+    def location(self):
+        return '{}/static'.format(super().location)
 
     def url(self, name, parameters=None, expire=None, http_method=None):
         if self.raw_url is not None:
@@ -39,7 +44,14 @@ def tenant(name):
     return SimpleNamespace(name=name, s3_bucket_name='acme-test-bucket')
 
 
-class S3StaticSourceTests(StoreCspTestCase):
+class StaticSourceTestCase(StoreCspTestCase):
+    def setUp(self):
+        super().setUp()
+        csp._static_warned.clear()  # the dropped-source warning is logged once per store per process
+        self.addCleanup(csp._static_warned.clear)
+
+
+class S3StaticSourceTests(StaticSourceTestCase):
     def setUp(self):
         super().setUp()
         storages = override_settings(STORAGES=S3_STORAGES)
@@ -74,8 +86,19 @@ class S3StaticSourceTests(StoreCspTestCase):
     def test_theme_assets_on_the_site_do_not_overlap_the_bucket(self):
         self.assertIn(S3_STATIC, self.store_policy()['script-src'])  # default THEME_ASSET_URL: /theme-assets/
 
+    def test_a_store_name_that_is_not_one_path_segment_drops_the_source(self):
+        # "ACME-TEST Store/static" would make this store's static prefix another store's, and its media
+        # (`ACME-TEST Store/static/partner_image/...`) would fall under that store's script-allowed prefix.
+        for name in ('ACME-TEST Store/static', 'ACME-TEST\\Store', '..', '.'):
+            csp._static_warned.clear()
+            with self.subTest(name=name), mock.patch.object(AcmeTestStaticStorage, 'fake_tenant', tenant(name)), \
+                    self.assertLogs('primzel.logger', 'WARNING') as logs:
+                _, response = self.respond(version=self.live)
+                self.assertNotIn('acme-test-bucket.invalid', response[ENFORCE])
+                self.assertNotIn('ACME-TEST', '\n'.join(logs.output))
 
-class FailClosedTests(StoreCspTestCase):
+
+class FailClosedTests(StaticSourceTestCase):
     """A static base that is not a plain http(s) URL prefix is dropped (and logged without tenant data): a `;` would
     inject a directive, a quote or whitespace would add sources."""
     EXPECTED_DIRECTIVES = {'script-src', 'connect-src', 'frame-src', 'object-src', 'base-uri', 'default-src',
@@ -98,6 +121,7 @@ class FailClosedTests(StoreCspTestCase):
         for name in ('ACME-TEST;script-src *', 'ACME-TEST,Store', "ACME-TEST'Store", 'ACME-TEST"Store',
                      'ACME-TEST Store', 'ACME-TEST\tStore', 'ACME-TEST\nStore', 'ACME-TEST\x00Store',
                      'ACME-TEST*Store', 'ACME-TEST%zzStore'):
+            csp._static_warned.clear()
             with self.subTest(name=name), mock.patch.object(RawUrlStorage, 'fake_tenant', tenant(name)), \
                     self.assertLogs('primzel.logger', 'WARNING') as logs:
                 _, response = self.respond(version=self.live)
@@ -110,10 +134,36 @@ class FailClosedTests(StoreCspTestCase):
                     'http://acme-test-bucket.invalid/static/csp-probe?X-Amz-Signature=acme-test',
                     'http://acme-test-bucket.invalid;/static/csp-probe', 'http:///static/csp-probe',
                     'http://user@acme-test-bucket.invalid/static/csp-probe'):
+            csp._static_warned.clear()
             with self.subTest(url=url), mock.patch.object(RawUrlStorage, 'raw_url', url), \
                     self.assertLogs('primzel.logger', 'WARNING'):
                 _, response = self.respond(version=self.live)
                 self.assert_dropped(response, 'csp-probe')
+
+    def test_a_path_that_is_not_bucket_plus_store_prefix_is_dropped(self):
+        # The S3 path must be [/<bucket>]/<store>/static/: extra segments, or another store's prefix, are refused.
+        for url in ('http://acme-test-bucket.invalid/acme-test/extra/ACME-TEST%20Store/static/csp-probe',
+                    'http://acme-test-bucket.invalid/ACME-TEST%20Other/static/csp-probe',
+                    'http://acme-test-bucket.invalid/ACME-TEST%20Store/csp-probe',
+                    'http://acme-test-bucket.invalid/ACME-TEST%2FStore/static/csp-probe'):
+            csp._static_warned.clear()
+            with self.subTest(url=url), mock.patch.object(RawUrlStorage, 'raw_url', url), \
+                    self.assertLogs('primzel.logger', 'WARNING'):
+                _, response = self.respond(version=self.live)
+                self.assert_dropped(response, 'csp-probe')
+
+    def test_a_path_style_bucket_segment_is_allowed(self):
+        url = 'http://acme-test-s3.invalid:4566/acme-test-bucket/ACME-TEST%20Store/static/csp-probe'
+        with mock.patch.object(RawUrlStorage, 'raw_url', url):
+            d = self.store_policy()
+        self.assertIn('http://acme-test-s3.invalid:4566/acme-test-bucket/ACME-TEST%20Store/static/', d['script-src'])
+
+    def test_the_warning_is_logged_once_per_store(self):
+        with mock.patch.object(RawUrlStorage, 'fake_tenant', tenant('ACME-TEST;Store')), \
+                self.assertLogs('primzel.logger', 'WARNING') as logs:
+            for _ in range(3):
+                self.respond(version=self.live)
+        self.assertEqual(len(logs.records), 1)
 
     def test_the_nonce_and_platform_sources_remain(self):
         with mock.patch.object(RawUrlStorage, 'fake_tenant', tenant('ACME-TEST;Store')), \
