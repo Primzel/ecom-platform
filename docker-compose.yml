@@ -15,7 +15,7 @@ services:
       - './:/src/backend/'
     ports:
       - 8081:8080
-    environment:
+    environment: &app-env
       CELERY_BROKER_URL: redis://redis.oscar.com:6379/
       CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
       POSTGRES_USER: primzel_store
@@ -157,17 +157,8 @@ services:
         # Not required for correctness (an unreachable scanner fails the upload, never passes it), only to avoid
         # retries while the signature database loads.
         condition: service_healthy
-    environment:
-      CELERY_BROKER_URL: redis://redis.oscar.com:6379/
-      CELERY_RESULT_BACKEND: redis://redis.oscar.com:6379/
-      POSTGRES_USER: primzel_store
-      POSTGRES_PASSWORD: primzel_store
-      POSTGRES_DB: primzel_store
-      POSTGRES_HOST: psql.primzel.com
-      POSTGRES_PORT: 5432
-      PRIMZEL_DEBUG: 'True'
-      THEME_CLAMD_ADDRESS: tcp://clamd:3310
-      AWS_S3_ENDPOINT_URL: http://com.localstack.s3:${LOCALSTACK_PORT:-4566}/
+    # Same settings as web (YAML alias), so the local database settings are defined once.
+    environment: *app-env
     networks:
       - primzel-docker-network
       - clamd-internal
