@@ -2,28 +2,33 @@
 
 Pages rendered with a store-tier theme (store-uploaded code, SC-18, AC-6, SC-7) get a stricter, always enforcing
 policy (store_theme_policy):
-- `'self'` is never a script or style source: script-src is STATIC_URL, the nonce (platform inline script only: store
-  templates cannot carry inline script), the base sources (ajax.googleapis.com narrowed to JQUERY_CDN_PREFIX) and at
-  most ONE theme asset prefix, the served version's own. So an approved v1.0.0 page can never load another version's
-  or another store's files (/theme-assets/<name>/1.0.1/app.js);
+- `'self'` is never a script or style source: script-src is the static source (static_source: the real static base
+  of the store's static storage, on S3 `<bucket>/<store>/static/`, never the media prefix `<store>/`; dropped if it is
+  not a plain URL prefix), the nonce (platform inline script only: store templates cannot carry inline script), the
+  base sources (ajax.googleapis.com narrowed to JQUERY_CDN_PREFIX) and at most ONE theme asset prefix, the served
+  version's own. So an approved v1.0.0 page can never load another version's or another store's files
+  (/theme-assets/<name>/1.0.1/app.js);
 - the theme prefix is a script source only in the GENERAL zone (catalogue, basket, CMS pages), never on login,
   registration, account, checkout or payment pages, and never in a dashboard-capable session, except the uploader
   previewing their own version. It is the published prefix for an approved version owned by this store, and the
   authenticated preview prefix (/theme-preview-assets/<id>/) for the uploader's preview or the reviewer's sandbox of
   an unreviewed version;
-- default-src 'self', img-src ('self', data:, the static and media origins), font-src, style-src (STATIC_URL, the
+- default-src 'self', img-src ('self', data:, the static and media origins), font-src, style-src (the static source, the
   theme prefix outside PAYMENT, 'unsafe-inline' for style attributes; store templates cannot contain <style>),
   frame-ancestors 'self' and form-action are always set.
 Residual risk (documented in docs/themes.md): reviewed store JS can still reach the store's own origin ('self' in
 connect-src, img-src and default-src), so same-origin requests ride the visitor's cookies; the real fix is a separate
 cookieless asset origin (follow-up).
 """
+import logging
 import re
 import secrets
 from urllib.parse import quote, urlsplit
 
 from django.conf import settings
+from django.contrib.staticfiles.storage import HashedFilesMixin
 from django.core.exceptions import ImproperlyConfigured
+from django.core.files.storage import storages
 from django.db import connection
 from django.urls import reverse
 
@@ -38,6 +43,15 @@ JQUERY_CDN_PREFIX = 'https://ajax.googleapis.com/ajax/libs/jquery/3.6.0/'
 _RESTRICTED_NARROWING = {'https://ajax.googleapis.com': JQUERY_CDN_PREFIX}
 
 BUCKET_RE = re.compile(r'[a-z0-9][a-z0-9.-]{1,62}')
+
+# A static source the header may carry: http(s), a plain host (no userinfo), optional port, and a path of unreserved
+# characters, '!', '(', ')', '/' and %XX escapes, ending in '/'. Tenant names end up in the path: ';' or ',' would
+# start a new directive or policy, quotes and whitespace new sources, so anything else is dropped (fail closed).
+STATIC_SOURCE_RE = re.compile(r"https?://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?"
+                              r"/(?:[A-Za-z0-9._~!()/-]|%[0-9A-Fa-f]{2})*/")
+_STATIC_PROBE = 'csp-probe'
+
+log = logging.getLogger('primzel.logger')
 
 MODES = {'report-only': 'Content-Security-Policy-Report-Only', 'enforce': 'Content-Security-Policy'}
 
@@ -115,14 +129,47 @@ def _absolute_prefix(request, base):
     return base if base.endswith('/') else base + '/'
 
 
-def assets_overlap_static(origin='http://acme-test.invalid'):
-    """True when THEME_ASSET_URL lies under STATIC_URL: the STATIC_URL source would then admit store theme files."""
+def assets_overlap_static(origin='http://acme-test.invalid', static_base=None):
+    """True when THEME_ASSET_URL lies under the static base, so the static source would admit store theme files.
+    `static_base` is the real static base of a request (static_source); without one (the system check, which has no
+    tenant) STATIC_URL is compared."""
     def absolute(base):
         if base.startswith('//'):
             base = 'http:' + base
         base = base if base.startswith(('http://', 'https://')) else origin + '/' + base.lstrip('/')
         return base if base.endswith('/') else base + '/'
-    return absolute(settings.THEME_ASSET_URL).startswith(absolute(settings.STATIC_URL))
+    static = static_base if static_base is not None else settings.STATIC_URL
+    return absolute(settings.THEME_ASSET_URL).startswith(absolute(static))
+
+
+def _storage_url(name):
+    """The configured static storage's URL for `name`, before ManifestFilesMixin's hashing (no manifest lookup) and
+    before its unquoting (HashedFilesMixin returns unquoted URLs; browsers request the encoded one)."""
+    storage = storages['staticfiles']
+    if isinstance(storage, HashedFilesMixin):
+        return super(HashedFilesMixin, storage).url(name)
+    return storage.url(name)
+
+
+def static_source(request):
+    """The static source for store-tier script-src and style-src: the real base URL of the current tenant's static
+    storage when it produces absolute URLs (S3: `<bucket>/<store>/static/`, never the media prefix `<store>/`), else
+    STATIC_URL on this site. Always ends in '/'. None (and a warning, without tenant data) when the base is not a
+    plain URL prefix: the source is dropped rather than emitted. No queries beyond the storage's own tenant cache."""
+    url = _storage_url(_STATIC_PROBE)
+    parts = urlsplit(url)
+    if not parts.scheme and not parts.netloc:  # relative: a local storage served by this site
+        base = _absolute_prefix(request, settings.STATIC_URL)
+    elif url.endswith('/' + _STATIC_PROBE):
+        base = url[:-len(_STATIC_PROBE)]
+        if base.startswith('//'):
+            base = request.scheme + ':' + base
+    else:
+        base = None  # a query string (signed URL) or fragment: no fixed prefix
+    if base is None or not STATIC_SOURCE_RE.fullmatch(base):
+        log.warning('Store theme CSP: the static storage URL is not a plain URL prefix; static source dropped.')
+        return None
+    return base
 
 
 def _asset_prefix(request, name, version):
@@ -218,14 +265,21 @@ def store_theme_sources(request, nonce, zone, verified=True):
 
     `verified` is False when the templates were not rendered before this ran (a streaming response): the served
     version is unknown, so no theme prefix is ever added."""
-    if assets_overlap_static():  # also a system check (integrations.E002); never admit store files via STATIC_URL
-        raise ImproperlyConfigured('THEME_ASSET_URL must not be under STATIC_URL.')
-    static = _absolute_prefix(request, settings.STATIC_URL)
-    script = [static, "'nonce-{}'".format(nonce)]
+    _static, script, style, prefix = _store_theme_sources(request, nonce, zone, verified)
+    return script, style, prefix
+
+
+def _store_theme_sources(request, nonce, zone, verified):
+    static = static_source(request)
+    # Also a system check against STATIC_URL (integrations.E002); here against the real static base.
+    if assets_overlap_static(origin=_origin(request), static_base=static):
+        raise ImproperlyConfigured('THEME_ASSET_URL must not be under the static files URL.')
+    statics = [static] if static is not None else []
+    script = statics + ["'nonce-{}'".format(nonce)]
     script += [_RESTRICTED_NARROWING.get(source, source) for source in settings.INTEGRATIONS_CSP_BASE_SCRIPT_SOURCES]
-    style = [static, "'unsafe-inline'"]
+    style = statics + ["'unsafe-inline'"]
     if not verified:
-        return script, style, None
+        return static, script, style, None
     js_version_id = getattr(request, 'theme_preview_js_version_id', None)
     if js_version_id is not None and js_version_id == getattr(request, 'theme_served_version_id', None):
         prefix, js_allowed = _uploader_prefix(request), True  # the uploader previewing their own version
@@ -237,7 +291,7 @@ def store_theme_sources(request, nonce, zone, verified=True):
             script.append(prefix)
         if not _is_payment(zone):
             style.append(prefix)
-    return script, style, prefix
+    return static, script, style, prefix
 
 
 def _origin_of(url):
@@ -251,7 +305,7 @@ def _origin_of(url):
     return None
 
 
-def store_img_sources(request):
+def store_img_sources(request, static=None):
     """img-src for store-tier pages: this site, data: URIs, the static and media origins and, when media is on this
     store's own S3 bucket, that bucket only (no wildcard bucket host: that would let theme JS send data to any
     bucket), plus THEME_STORE_CSP_IMG_SOURCES."""
@@ -274,15 +328,18 @@ def store_img_sources(request):
             sources.append('https://{}.s3.amazonaws.com'.format(bucket))
             if region and BUCKET_RE.fullmatch(region):
                 sources.append('https://{}.s3.{}.amazonaws.com'.format(bucket, region))
+    if static is not None:  # images the platform CSS references, on the static base (static_source)
+        sources.append(static)
     sources += list(getattr(settings, 'THEME_STORE_CSP_IMG_SOURCES', ()))
     return sources
 
 
 def store_theme_policy(request, nonce, zone, tags, verified=True):
     """The whole header value for a page rendered with a store-tier theme (see the module docstring)."""
-    script, style, prefix = store_theme_sources(request, nonce, zone, verified)
-    images = store_img_sources(request)
-    fonts = ["'self'", 'data:', script[0]] + ([prefix] if prefix is not None and not _is_payment(zone) else [])
+    static, script, style, prefix = _store_theme_sources(request, nonce, zone, verified)
+    images = store_img_sources(request, static)
+    fonts = ["'self'", 'data:'] + ([static] if static is not None else [])
+    fonts += [prefix] if prefix is not None and not _is_payment(zone) else []
 
     def extra(connect, frame):
         # Integrations' beacons (GA) are image requests to their connect hosts; payment SDKs load their own images.

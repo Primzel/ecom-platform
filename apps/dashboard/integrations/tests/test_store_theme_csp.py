@@ -101,6 +101,7 @@ def theme_sources(sources):
 class StoreCspTestCase(StoreResolverTestCase):
     def setUp(self):
         super().setUp()
+        use_plain_storages(self)  # the static source comes from the static storage (S3: see test_static_source)
         self.live = self.store_version(status=ThemeVersion.STATUS_APPROVED)
         self.live.theme  # noqa: B018 (load it now: the helpers read its tier inside query-count blocks)
         self.staff = store_user('acme-test-staff')

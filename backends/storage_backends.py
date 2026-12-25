@@ -48,9 +48,16 @@ class MediaStorage(S3Boto3Storage):
 
 
 class StaticFileStorage(ManifestFilesMixin, MediaStorage):
+    """Collected static files, under `<store>/static/` in the store's bucket: apart from staff-uploaded media (at
+    `<store>/`), so the store-tier CSP can allow this prefix as a script source without admitting media (SC-18).
+    Only collectstatic writes here."""
     file_overwrite = True
     manifest_strict = False
     secure_urls = False
+
+    @property
+    def location(self):
+        return '{}/static'.format(super().location)
 
     def get_default_settings(self):
         settings = super(StaticFileStorage, self).get_default_settings()
