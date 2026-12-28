@@ -37,6 +37,7 @@ DB_PORT="5432"
 CREATE_DB=1               # create role + database with the local postgres superuser (peer auth)
 ENABLE_UFW=0
 NGINX_CATCH_ALL=0         # also answer unknown host names with 444 (only if nothing else on this nginx needs default_server)
+NGINX_SITE_NAME="primzel-platform"   # file name of the one nginx site this script writes
 PUBLISH_THEMES=0
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -61,6 +62,8 @@ Options:
   --no-create-db              database and role already exist; put POSTGRES_PASSWORD in /etc/primzel/app.env first
   --enable-ufw                allow OpenSSH + HTTP/HTTPS and enable ufw (check your SSH port first)
   --nginx-catch-all           add a default_server that drops unknown host names (only if this nginx serves nothing else)
+  --nginx-site-name NAME      file name for the nginx site (default primzel-platform). The script only ever overwrites
+                              a file it wrote itself; it stops if a file of that name belongs to someone else
   --publish-themes            create a platform theme key (once) and publish/install/approve every theme in themes/
 EOF
 }
@@ -79,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     --no-create-db) CREATE_DB=0; shift ;;
     --enable-ufw) ENABLE_UFW=1; shift ;;
     --nginx-catch-all) NGINX_CATCH_ALL=1; shift ;;
+    --nginx-site-name) NGINX_SITE_NAME="$2"; shift 2 ;;
     --publish-themes) PUBLISH_THEMES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
@@ -108,6 +112,7 @@ done
 [[ "$DB_USER" =~ $ident_re ]] || die "--db-user must match $ident_re"
 [[ "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || die "--db-port must be a number"
 [[ "$STORAGE" == filesystem || "$STORAGE" == s3 ]] || die "--storage must be filesystem or s3"
+[[ "$NGINX_SITE_NAME" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || die "--nginx-site-name must match ^[a-z0-9][a-z0-9_-]{0,63}$"
 
 mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 (( mem_mb >= 3500 )) || warn "only ${mem_mb} MB RAM: ClamAV alone needs about 1.5 GB. 4 GB or more is recommended."
@@ -503,12 +508,27 @@ server_names=$(echo $server_names)   # squeeze spaces
 nginx -t -q 2>/dev/null || die "the existing nginx configuration does not pass 'nginx -t'. Fix it first; nothing was changed."
 # Read once: piping 'nginx -T' into 'grep -q' can fail under pipefail (SIGPIPE) and look like "not found".
 nginx_dump=$(nginx -T 2>/dev/null)
-if grep -qE '^\s*include\s+/etc/nginx/sites-enabled/' <<<"$nginx_dump"; then
-  SITE_FILE=/etc/nginx/sites-available/primzel
-  SITE_LINK=/etc/nginx/sites-enabled/primzel
-else
-  SITE_FILE=/etc/nginx/conf.d/primzel.conf
-  SITE_LINK=""
+SITE_MARKER='# Written by setup-production.sh'
+ours() { [[ -f "$1" && ! -L "$1" ]] && head -n1 "$1" | grep -qF "$SITE_MARKER"; }   # a file this script wrote
+site_paths() {  # site_paths NAME -> sets SITE_FILE and SITE_LINK for this nginx's layout
+  if grep -qE '^\s*include\s+/etc/nginx/sites-enabled/' <<<"$nginx_dump"; then
+    SITE_FILE="/etc/nginx/sites-available/$1"; SITE_LINK="/etc/nginx/sites-enabled/$1"
+  else
+    SITE_FILE="/etc/nginx/conf.d/$1.conf"; SITE_LINK=""
+  fi
+}
+# Installs made before --nginx-site-name used the name "primzel": keep updating that file, but only if this script
+# wrote it. A "primzel" site that someone else wrote is left alone (and checked for conflicts like any other site).
+site_paths primzel
+if ! ours "$SITE_FILE"; then
+  site_paths "$NGINX_SITE_NAME"
+fi
+# Never overwrite a file, or replace a link, that this script did not write.
+if [[ -e "$SITE_FILE" ]] && ! ours "$SITE_FILE"; then
+  die "$SITE_FILE already exists and was not written by this script. Choose another name with --nginx-site-name. Nothing was changed."
+fi
+if [[ -n "$SITE_LINK" && ( -e "$SITE_LINK" || -L "$SITE_LINK" ) && "$(readlink -f "$SITE_LINK")" != "$SITE_FILE" ]]; then
+  die "$SITE_LINK already exists and does not point to $SITE_FILE. Choose another name with --nginx-site-name. Nothing was changed."
 fi
 
 # Refuse to take over a host name another site on this nginx already serves.
@@ -551,7 +571,7 @@ fi
 backup=""
 if [[ -f "$SITE_FILE" ]]; then
   install -d -m 700 /etc/nginx/primzel-backups
-  backup="/etc/nginx/primzel-backups/primzel.$(date -u +%Y%m%d%H%M%S)"
+  backup="/etc/nginx/primzel-backups/$(basename "$SITE_FILE").$(date -u +%Y%m%d%H%M%S)"
   cp -p "$SITE_FILE" "$backup"
 fi
 
