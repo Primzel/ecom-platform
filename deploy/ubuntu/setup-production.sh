@@ -29,6 +29,8 @@ DOMAIN=""                 # main storefront domain; stores on subdomains of it a
 ADMIN_HOST=""             # host for the platform admin (public schema); empty = no platform admin
 EXTRA_HOSTS=""            # comma-separated extra store domains (custom domains)
 LE_EMAIL=""               # set to request a Let's Encrypt certificate for DOMAIN (+ ADMIN_HOST)
+TLS_CERT=""               # or: your own certificate + key (e.g. a Cloudflare Origin Certificate for Full (strict))
+TLS_KEY=""
 STORAGE="filesystem"      # filesystem | s3 (s3 keeps settings/aws.py; set AWS_* in /etc/primzel/app.env)
 DB_NAME="primzel_store"
 DB_USER="primzel_store"
@@ -57,6 +59,9 @@ Options:
   --admin-host HOST           platform admin host (Django admin on the public schema)
   --extra-hosts A,B           extra store domains to allow (custom store domains)
   --letsencrypt-email EMAIL   get a TLS certificate with certbot (DNS must already point here)
+  --tls-cert FILE --tls-key FILE
+                              serve HTTPS with your own certificate instead, e.g. a Cloudflare Origin Certificate
+                              (Cloudflare SSL/TLS mode Full (strict)). The key must be readable by root only.
   --storage filesystem|s3     media/static storage (default filesystem)
   --db-name NAME --db-user USER --db-host HOST --db-port PORT
   --no-create-db              database and role already exist; put POSTGRES_PASSWORD in /etc/primzel/app.env first
@@ -74,6 +79,8 @@ while [[ $# -gt 0 ]]; do
     --admin-host) ADMIN_HOST="$2"; shift 2 ;;
     --extra-hosts) EXTRA_HOSTS="$2"; shift 2 ;;
     --letsencrypt-email) LE_EMAIL="$2"; shift 2 ;;
+    --tls-cert) TLS_CERT="$2"; shift 2 ;;
+    --tls-key) TLS_KEY="$2"; shift 2 ;;
     --storage) STORAGE="$2"; shift 2 ;;
     --db-name) DB_NAME="$2"; shift 2 ;;
     --db-user) DB_USER="$2"; shift 2 ;;
@@ -112,6 +119,17 @@ done
 [[ "$DB_USER" =~ $ident_re ]] || die "--db-user must match $ident_re"
 [[ "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || die "--db-port must be a number"
 [[ "$STORAGE" == filesystem || "$STORAGE" == s3 ]] || die "--storage must be filesystem or s3"
+if [[ -n "$TLS_CERT$TLS_KEY" ]]; then
+  [[ -n "$TLS_CERT" && -n "$TLS_KEY" ]] || die "--tls-cert and --tls-key go together."
+  [[ -z "$LE_EMAIL" ]] || die "use either --tls-cert/--tls-key or --letsencrypt-email, not both."
+  [[ -f "$TLS_CERT" && -f "$TLS_KEY" ]] || die "--tls-cert / --tls-key: file not found."
+  TLS_CERT=$(readlink -f "$TLS_CERT"); TLS_KEY=$(readlink -f "$TLS_KEY")
+  (( ( 8#$(stat -c %a "$TLS_KEY") & 8#077 ) == 0 )) && [[ "$(stat -c %u "$TLS_KEY")" == 0 ]] \
+    || die "$TLS_KEY must be owned by root and not readable by others: sudo chown root:root $TLS_KEY && sudo chmod 600 $TLS_KEY"
+  [[ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]] \
+    || die "--tls-cert and --tls-key do not belong together (or are not PEM files)."
+  openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null || die "$TLS_CERT has expired."
+fi
 [[ "$NGINX_SITE_NAME" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || die "--nginx-site-name must match ^[a-z0-9][a-z0-9_-]{0,63}$"
 
 mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
@@ -575,15 +593,39 @@ if [[ -f "$SITE_FILE" ]]; then
   cp -p "$SITE_FILE" "$backup"
 fi
 
+if [[ -n "$TLS_CERT" ]]; then
+  # HTTPS with the given certificate. Port 80 only redirects, so nothing is ever served over plain HTTP. Django sees
+  # X-Forwarded-Proto https, so secure cookies and CSRF origin checks work (also behind Cloudflare in Full (strict)).
+  http_redirect="server {
+    listen 80;
+    listen [::]:80;
+    server_name $server_names;
+    server_tokens off;
+    return 301 https://\$host\$request_uri;
+}
+"
+  listen_block="listen 443 ssl;
+    listen [::]:443 ssl;
+    ssl_certificate $TLS_CERT;
+    ssl_certificate_key $TLS_KEY;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:primzel_ssl:10m;
+    ssl_session_timeout 1d;"
+else
+  http_redirect=""
+  listen_block="listen 80;
+    listen [::]:80;"
+fi
+
 cat > "$SITE_FILE" <<EOF
-# Written by setup-production.sh on every run: edit the script's options, not this file. HTTPS is re-applied by
-# certbot after each run.
+# Written by setup-production.sh on every run: edit the script's options, not this file. HTTPS comes from
+# --tls-cert/--tls-key, or is re-applied by certbot after each run.
 upstream primzel_web { server 127.0.0.1:8000; keepalive 16; }
 
 $catch_all
+$http_redirect
 server {
-    listen 80;
-    listen [::]:80;
+    $listen_block
     server_name $server_names;
 
     server_tokens off;
@@ -643,7 +685,7 @@ fi
 systemctl enable nginx >/dev/null 2>&1 || true
 systemctl reload nginx
 
-if [[ -n "$LE_EMAIL" || -d "/etc/letsencrypt/live/$DOMAIN" ]]; then
+if [[ -z "$TLS_CERT" ]] && [[ -n "$LE_EMAIL" || -d "/etc/letsencrypt/live/$DOMAIN" ]]; then
   log "Let's Encrypt certificate"
   command -v certbot >/dev/null && dpkg -s python3-certbot-nginx &>/dev/null || apt-get install -y -q certbot python3-certbot-nginx
   cert_args=(--cert-name "$DOMAIN" -d "$DOMAIN")
