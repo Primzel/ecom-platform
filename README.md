@@ -181,6 +181,28 @@ make dev.import.prestashop schema=<schema> host=https://shop.example.com
 
 ---
 
+## Single-server install (Ubuntu)
+
+`deploy/ubuntu/setup-production.sh` installs the platform on one Ubuntu 22.04/24.04 server, using a PostgreSQL that
+is already on it. It sets up gunicorn, Celery (worker, themes worker, beat), Redis, ClamAV and systemd units, and adds
+one nginx site (an nginx that is already installed is kept, and its other sites are left alone). It makes no AWS calls.
+
+```shell
+sudo ./deploy/ubuntu/setup-production.sh --domain shop.example.com --admin-host admin.example.com \
+     --letsencrypt-email ops@example.com
+```
+
+- Run it from a checkout on the server. Re-running it is how you deploy a new version: each run builds a new release
+  under `/opt/primzel/releases/`, migrates, and switches `/opt/primzel/current` to it.
+- Secrets are generated once into `/etc/primzel/` (root only) and never regenerated. Back that folder up: without
+  `PAYMENT_SECRET_KEYS`, stored gateway secrets cannot be read.
+- `sudo primzel-manage <command>` runs `manage.py` with the production settings.
+- `--help` lists every option (storage, database, firewall, theme publishing).
+- ClamAV downloads signatures from public mirrors: government and defence stores need egress sign-off or a private
+  mirror first.
+
+---
+
 ## AWS Deployment
 
 ### Prerequisites
