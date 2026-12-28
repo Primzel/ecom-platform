@@ -217,6 +217,18 @@ deploy_task_defs() {
     exit 1
   fi
 
+  # DJANGO_SECRET_KEY: the Secrets Manager secret primzel/<env>/django-secret-key (50+ random characters, a different
+  # value in every environment), created first like the payment keys. Its ARN goes in
+  # parameters/<env>/task-definitions.json as DjangoSecretKeyArn.
+  local secret_key_arn
+  secret_key_arn="$(jq -r '.DjangoSecretKeyArn // ""' "$CFN_DIR/parameters/${ENV}/task-definitions.json")"
+  if [[ -z "$secret_key_arn" ]]; then
+    echo "ERROR: DjangoSecretKeyArn is empty."
+    echo "       Create the secret primzel/${ENV}/django-secret-key in Secrets Manager, then set its ARN"
+    echo "       as DjangoSecretKeyArn in parameters/${ENV}/task-definitions.json."
+    exit 1
+  fi
+
   # Store-uploaded themes (docs/themes.md, "Deploying store themes"). Bucket URLs, secret ARNs, the key id and the
   # clamd image digest come from the environment so none of them is committed. Unset ones keep the stack's previous
   # value (aws cloudformation deploy reuses it); the first deploy fails on the template's AllowedPattern until all are set.
@@ -247,6 +259,7 @@ deploy_task_defs() {
     "DBEndpoint=${db_endpoint}" \
     "DBSecretArn=${db_secret_arn}" \
     "PaymentSecretKeysArn=${payment_keys_arn}" \
+    "DjangoSecretKeyArn=${secret_key_arn}" \
     "${theme_overrides[@]+"${theme_overrides[@]}"}"
 }
 

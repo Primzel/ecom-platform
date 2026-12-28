@@ -11,6 +11,9 @@ https://docs.djangoproject.com/en/1.11/ref/settings/
 """
 
 import os
+import sys
+
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy as _
 
 from oscar.defaults import *
@@ -18,14 +21,25 @@ from oscar.defaults import *
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/1.11/howto/deployment/checklist/
-
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = '-t&x9om9(9s_q4qn_*4zj5^u2(__vyfmy47s+zx4st5nl!$2($'
-
 # SECURITY WARNING: don't run with debug turned on in production!
 TEMPLATE_DEBUG = DEBUG = eval(os.getenv('PRIMZEL_DEBUG', 'False'))
+
+# Signs sessions, password reset links, theme review links and integration ids (SC-12, SC-13). Comes from the
+# environment only (Secrets Manager on ECS, /etc/primzel/app.env on a server). Never commit a key.
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if len(sys.argv) > 1 and sys.argv[1] == 'test':
+        # Test runs only: a throwaway key for this process, as in settings/payment.py.
+        from django.core.management.utils import get_random_secret_key
+        SECRET_KEY = get_random_secret_key()
+    elif DEBUG:
+        # Local development only: a public, well-known value, so dev sessions survive restarts and are shared by
+        # every gunicorn worker. It is refused whenever DEBUG is off.
+        SECRET_KEY = 'django-insecure-local-development-only-not-a-secret'
+    else:
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY is not set.')
+elif len(SECRET_KEY) < 50:
+    raise ImproperlyConfigured('DJANGO_SECRET_KEY is too short (50 characters or more).')
 
 ALLOWED_HOSTS = ['*']
 

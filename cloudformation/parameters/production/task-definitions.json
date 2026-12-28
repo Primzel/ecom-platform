@@ -10,6 +10,7 @@
   "CeleryBeatMemory":          "512",
   "S3BucketName":              "primzel-production-media",
   "PaymentSecretKeysArn":      "",
+  "DjangoSecretKeyArn":        "",
   "ThemesWorkerCpu":           "1024",
   "ThemesWorkerMemory":        "4096",
   "ThemesWorkerConcurrency":   "2",
