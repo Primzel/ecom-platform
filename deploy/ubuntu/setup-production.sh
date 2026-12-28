@@ -263,7 +263,7 @@ python3 -m venv "$RELEASE/.venv"
 "$RELEASE/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 13))' && "$RELEASE/.venv/bin/pip" install -q legacy-cgi
 
 # Production settings: settings/__init__.py includes env/local.py last, so these win. Everything secret comes from the
-# environment (the SECRET_KEY committed in settings/base.py is never used in production).
+# environment (settings/base.py also refuses to start without DJANGO_SECRET_KEY when DEBUG is off).
 cat > "$RELEASE/e_store_primzel/settings/env/local.py" <<'PY'
 # Production overrides, written by deploy/ubuntu/setup-production.sh on every release. Edit /etc/primzel/app.env, not this.
 import os
