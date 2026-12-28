@@ -321,6 +321,11 @@ For production (RDS is provisioned automatically):
 
 1. Replace `REPLACE_ME` in `cloudformation/parameters/production/infra.json` with a valid ACM certificate ARN.
 2. Create the S3 media buckets: `primzel-dev-media`, `primzel-stage-media`, `primzel-production-media`.
+3. Create the Django secret key in Secrets Manager as `primzel/<env>/django-secret-key` (50+ random characters,
+   e.g. `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`, a different value per environment) and set its
+   ARN as `DjangoSecretKeyArn` in `cloudformation/parameters/<env>/task-definitions.json`. With DEBUG off the app
+   refuses to start without it. Changing it logs everyone out, invalidates password reset and theme review links, and
+   changes the order ids sent to analytics integrations (orders before and after no longer match).
 
 ### Required IAM permissions
 

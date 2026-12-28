@@ -12,6 +12,7 @@
   "DBUser":                    "primzel_dev",
   "DBPassword":                "",
   "PaymentSecretKeysArn":      "",
+  "DjangoSecretKeyArn":        "",
   "ThemesWorkerCpu":           "1024",
   "ThemesWorkerMemory":        "3072",
   "ThemesWorkerConcurrency":   "1",

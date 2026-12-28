@@ -66,6 +66,12 @@ Parameters:
     AllowedPattern: 'arn:aws[a-z-]*:secretsmanager:.+:secret:primzel/.+'
     ConstraintDescription: 'Must be a Secrets Manager ARN under primzel/<env>/'
 
+  DjangoSecretKeyArn:
+    Type: String
+    Description: 'Secrets Manager ARN (primzel/<env>/django-secret-key) holding DJANGO_SECRET_KEY (50+ random characters) as a plain-string secret. Required: the app refuses to start without it.'
+    AllowedPattern: 'arn:aws[a-z-]*:secretsmanager:.+:secret:primzel/.+'
+    ConstraintDescription: 'Must be a Secrets Manager ARN under primzel/<env>/'
+
   DBUser:
     Type: String
     Default: ''
@@ -254,6 +260,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: DJANGO_SECRET_KEY
+              ValueFrom: !Ref DjangoSecretKeyArn
             - Name: PAYMENT_SECRET_KEYS
               ValueFrom: !Ref PaymentSecretKeysArn
             - Name: THEME_TRUSTED_KEYS
@@ -372,6 +380,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: DJANGO_SECRET_KEY
+              ValueFrom: !Ref DjangoSecretKeyArn
             - Name: PAYMENT_SECRET_KEYS
               ValueFrom: !Ref PaymentSecretKeysArn
             - Name: THEME_TRUSTED_KEYS
@@ -461,6 +471,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: DJANGO_SECRET_KEY
+              ValueFrom: !Ref DjangoSecretKeyArn
             - Name: PAYMENT_SECRET_KEYS
               ValueFrom: !Ref PaymentSecretKeysArn
           LogConfiguration:
@@ -605,6 +617,8 @@ Resources:
               - Name: POSTGRES_PASSWORD
                 ValueFrom: !Sub '${DBSecretArn}:password::'
               - !Ref AWS::NoValue
+            - Name: DJANGO_SECRET_KEY
+              ValueFrom: !Ref DjangoSecretKeyArn
             # No PAYMENT_SECRET_KEYS: this task handles untrusted uploads and none of its tasks touch payment data.
             # The key is only needed by the payment.E001 system check, which Celery workers do not run (AC-6, SC-12).
             - Name: THEME_TRUSTED_KEYS

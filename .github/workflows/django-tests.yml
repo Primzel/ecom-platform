@@ -46,6 +46,12 @@ jobs:
           key="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
           echo "::add-mask::${key}"
           echo "PAYMENT_SECRET_KEYS=${key}" >> "$GITHUB_ENV"
+      - name: Generate throwaway Django secret key
+        # Per-run key; never printed, never committed. DEBUG is off here, so settings refuse to load without one.
+        run: |
+          key="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+          echo "::add-mask::${key}"
+          echo "DJANGO_SECRET_KEY=${key}" >> "$GITHUB_ENV"
       - name: Database system checks
         # The deploy gate (deploy.sh run_release_checks): database-tagged checks such as themes.W003 fail on warnings.
         run: |
