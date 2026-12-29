@@ -2,6 +2,7 @@
 import datetime
 import socket
 
+from django.test import override_settings
 from django_tenants.utils import get_tenant_domain_model, get_tenant_model, schema_context
 
 from apps.dashboard.configurable_menu.tests.utils import TenantTestCase, make_user  # noqa: F401
@@ -10,6 +11,14 @@ HOST = 'smtp.example.test'
 PUBLIC_ADDRESS = '198.51.100.7'
 SECRET = 'ACME-TEST-pass'
 OTHER_SCHEMA = 'acme_test_mail_b'
+
+
+def override(test, **values):
+    """override_settings for one test. Class-level @override_settings is ignored by django-tenants' TenantTestCase
+    (its setUpClass doesn't call super()), so tests apply overrides in setUp instead."""
+    patcher = override_settings(**values)
+    patcher.enable()
+    test.addCleanup(patcher.disable)
 
 
 def infos(*addresses, port=587):

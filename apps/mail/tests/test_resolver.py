@@ -4,14 +4,17 @@ from django.test import override_settings
 from django_tenants.utils import schema_context
 
 from apps.mail.resolver import MailNotConfigured, resolve_config
-from apps.mail.tests.helpers import SECRET, TenantTestCase, platform_row, store_row
+from apps.mail.tests.helpers import SECRET, TenantTestCase, override, platform_row, store_row
 
 NO_ENV = {'EMAIL_HOST': 'localhost', 'EMAIL_PORT': 25, 'EMAIL_HOST_USER': '', 'EMAIL_HOST_PASSWORD': '',
           'EMAIL_USE_TLS': False, 'EMAIL_USE_SSL': False}
 
 
-@override_settings(**NO_ENV)
 class ResolverTests(TenantTestCase):
+    def setUp(self):
+        super().setUp()
+        override(self, **NO_ENV)
+
     def test_enabled_store_row_wins(self):
         platform_row()
         store_row()
