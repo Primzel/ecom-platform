@@ -55,3 +55,10 @@
         margin-top: -7rem;
     }
 }
+
+/* Password fields with the show/hide eye: Bootstrap's invalid icon sits under the eye, so drop it there (the red
+   border and message remain). */
+.password-toggle .form-control.is-invalid {
+    background-image: none;
+    padding-right: 3rem;
+}

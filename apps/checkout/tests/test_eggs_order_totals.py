@@ -354,3 +354,121 @@ class ProfilePageTests(EggsTemplateTestCase):
         self.assertIn('id="profile_form"', html)
         self.assertIn('href="/accounts/profile/">Cancel<', html)
         self.assertNotIn('window.history.go(-1)', html)
+
+
+class AuthPageTests(EggsTemplateTestCase):
+    """Sign in, sign up, change password and the forgot-password pages."""
+
+    def anonymous_render(self, template, context, path):
+        from django.contrib.auth.models import AnonymousUser
+        request = RequestFactory().get(path)
+        request.basket = basket([])
+        request.user = AnonymousUser()
+        return render_to_string(template, context, request=request)
+
+    def login_page(self, login_data=None, registration_data=None, next_url='/basket/'):
+        from oscar.apps.customer.forms import EmailAuthenticationForm, EmailUserCreationForm
+        initial = {'redirect_url': next_url}
+        login = (EmailAuthenticationForm(host='testserver', prefix='login', data=login_data) if login_data
+                 else EmailAuthenticationForm(host='testserver', prefix='login', initial=initial))
+        registration = (EmailUserCreationForm(host='testserver', prefix='registration', data=registration_data)
+                        if registration_data else
+                        EmailUserCreationForm(host='testserver', prefix='registration', initial=initial))
+        for form in (login, registration):
+            if form.is_bound:
+                form.is_valid()
+        return self.anonymous_render('oscar/customer/login_registration.html',
+                                     {'login_form': login, 'registration_form': registration},
+                                     '/accounts/login/?next=' + next_url)
+
+    def form_html(self, html, form_id):
+        start = html.index('id="%s"' % form_id)
+        return html[start:html.index('</form>', start)]
+
+    def test_both_forms_carry_the_return_address(self):
+        html = self.login_page()
+        self.assertIn('name="login-redirect_url" value="/basket/"', self.form_html(html, 'login_form'))
+        self.assertIn('name="registration-redirect_url" value="/basket/"', self.form_html(html, 'register_form'))
+
+    def test_sign_in_has_labels_and_password_manager_hints_and_no_demo_controls(self):
+        html = self.login_page()
+        login = self.form_html(html, 'login_form')
+        self.assertIn('autocomplete="email"', login)
+        self.assertIn('autocomplete="current-password"', login)
+        self.assertIn('for="id_login-username"', login)
+        self.assertIn('href="/password-reset/"', login)
+        page = html[html.index('class="container py-4'):]
+        self.assertNotIn('social-btn', page)
+        self.assertNotIn('Remember me', page)
+
+    def test_failed_sign_in_keeps_the_email_and_shows_the_error(self):
+        from unittest import mock as m
+        with m.patch('django.contrib.auth.forms.authenticate', return_value=None):
+            html = self.login_page(login_data={'login-username': 'acme-test-nobody@example.test',
+                                               'login-password': 'acme-test-wrong', 'login-redirect_url': '/basket/'})
+        login = self.form_html(html, 'login_form')
+        self.assertIn('class="alert alert-danger font-size-sm" role="alert" data-auth="login-error"', login)
+        self.assertNotIn('font-size: 10px', html)
+        self.assertIn('value="acme-test-nobody@example.test"', login)
+        self.assertNotIn('acme-test-wrong', html)
+        self.assertIn('name="login-redirect_url" value="/basket/"', login)
+
+    def test_sign_up_errors_mark_only_the_failing_fields(self):
+        html = self.login_page(registration_data={'registration-email': 'acme-test-new@example.test',
+                                                  'registration-password1': 'AcmeTest-pass-1',
+                                                  'registration-password2': 'AcmeTest-pass-2'})
+        register = self.form_html(html, 'register_form')
+        self.assertNotIn('was-validated', register)
+        self.assertIn("The two password fields didn", register)
+        email_input = re.search(r'<input[^>]*name="registration-email"[^>]*>', register).group(0)
+        self.assertNotIn('is-invalid', email_input)
+        confirm_input = re.search(r'<input[^>]*name="registration-password2"[^>]*>', register).group(0)
+        self.assertIn('is-invalid', confirm_input)
+        self.assertIn('autocomplete="new-password"', confirm_input)
+
+    def test_header_popup_returns_to_the_page_and_has_no_discarded_fields(self):
+        html = self.login_page()
+        popup = html[html.index('id="signin-signup"'):html.index('id="quick-view"')]
+        self.assertIn('name="login-redirect_url" value="/accounts/login/?next=/basket/"', popup)
+        self.assertIn('name="registration-redirect_url"', popup)
+        self.assertNotIn('su-name', popup)  # the "Full name" input that had no name and was never saved
+        self.assertNotIn('Remember me', popup)
+        self.assertNotIn('autocomplete="off"', popup)
+
+    def test_forgot_password_shows_errors_and_says_it_sends_a_link(self):
+        from django.contrib.auth.forms import PasswordResetForm
+        form = PasswordResetForm(data={'email': 'not-an-email'})
+        form.is_valid()
+        html = self.anonymous_render('oscar/registration/password_reset_form.html', {'form': form}, '/password-reset/')
+        self.assertIn('value="not-an-email"', html)
+        self.assertIn('<div class="invalid-feedback d-block">Enter a valid email address.</div>', html)
+        self.assertIn('link to reset your password', html)
+        self.assertNotIn('temporary code', html)
+
+    def test_new_password_page_and_expired_link(self):
+        from django.contrib.auth.forms import SetPasswordForm
+        form = SetPasswordForm(user=mock.MagicMock(), data={'new_password1': 'AcmeTest-1', 'new_password2': 'AcmeTest-2'})
+        form.is_valid()
+        html = self.anonymous_render('oscar/registration/password_reset_confirm.html',
+                                     {'form': form, 'validlink': True}, '/password-reset/confirm/x/set-password/')
+        self.assertIn('password-toggle', html)
+        self.assertIn('autocomplete="new-password"', html)
+        self.assertIn("The two password fields didn", html)
+        expired = self.anonymous_render('oscar/registration/password_reset_confirm.html',
+                                        {'form': None, 'validlink': False}, '/password-reset/confirm/x/y/')
+        self.assertIn('data-auth="invalid-link"', expired)
+        self.assertIn('href="/password-reset/"', expired)
+
+    def test_change_password_page(self):
+        from django.contrib.auth.forms import PasswordChangeForm
+        user = mock.MagicMock()
+        user.check_password.return_value = False
+        form = PasswordChangeForm(user=user, data={'old_password': 'x', 'new_password1': '', 'new_password2': ''})
+        form.is_valid()
+        html = self.render('oscar/customer/profile/change_password_form.html', {'form': form, 'active_tab': 'profile'},
+                           path='/accounts/change-password/')
+        self.assertIn('id="change_password_form"', html)
+        self.assertIn('autocomplete="current-password"', html)
+        self.assertIn('href="/accounts/profile/">Cancel<', html)
+        self.assertNotIn('window.history.go(-1)', html)
+        self.assertGreaterEqual(html.count('invalid-feedback d-block'), 2)

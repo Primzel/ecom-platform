@@ -1,81 +1,95 @@
 {% extends "oscar/layout.html" %}
 {% load i18n %}
+{% load widget_tweaks %}
+
+{% block title %}{% trans "Sign in or create an account" %} | {{ block.super }}{% endblock %}
 
 {% block content_wrapper %}
+{% comment %}
+    Oscar's login and registration forms (prefixes login- and registration-, submit names login_submit and
+    registration_submit, posted back to this URL). Each form renders its hidden redirect_url field, which Oscar's view
+    validates and uses to send the shopper back where they came from (?next=); without it every sign-in went to the
+    account page. No social buttons or "remember me": the demo ones linked nowhere and didn't change the session.
+{% endcomment %}
 <div class="container py-4 py-lg-5 my-4">
     <div class="row">
-        <div class="col-md-6">
+        <div class="col-md-6 mb-4 mb-md-0">
             <div class="card border-0 box-shadow">
                 <div class="card-body">
-                    <h2 class="h4 mb-1">Sign in</h2>
-                    <div class="py-3">
-                        <h3 class="d-inline-block align-middle font-size-base font-weight-semibold mb-2 mr-2">With
-                            social account:</h3>
-                        <div class="d-inline-block align-middle"><a class="social-btn sb-google mr-2 mb-2" href="#"
-                                                                    data-toggle="tooltip" title=""
-                                                                    data-original-title="Sign in with Google"><i
-                                class="czi-google"></i></a><a class="social-btn sb-facebook mr-2 mb-2" href="#"
-                                                              data-toggle="tooltip" title=""
-                                                              data-original-title="Sign in with Facebook"><i
-                                class="czi-facebook"></i></a><a class="social-btn sb-twitter mr-2 mb-2" href="#"
-                                                                data-toggle="tooltip" title=""
-                                                                data-original-title="Sign in with Twitter"><i
-                                class="czi-twitter"></i></a></div>
-                    </div>
-                    <hr>
-                    <h3 class="font-size-base pt-4 pb-2">Or using form below</h3>
-                    <form id="login_form" action="{{ request.get_full_path }}" method="post" class="needs-validation" novalidate="">
+                    <h1 class="h4 mb-1">{% trans "Sign in" %}</h1>
+                    <p class="font-size-sm text-muted mb-4">{% trans "Use the email address and password you registered with." %}</p>
+                    <form id="login_form" action="{{ request.get_full_path }}" method="post" novalidate>
                         {% csrf_token %}
-                        {% if login_form.errors %}
-                        <div class="alert alert-primary" role="alert" style="font-size: 10px">
-                            {{ login_form.non_field_errors.as_text }}
+                        {{ login_form.redirect_url }}
+                        {% if login_form.non_field_errors %}
+                        <div class="alert alert-danger font-size-sm" role="alert" data-auth="login-error">
+                            {% for error in login_form.non_field_errors %}{{ error }} {% endfor %}
                         </div>
                         {% endif %}
-
-                        <div class="input-group-overlay form-group">
-                            <div class="input-group-prepend-overlay"><span class="input-group-text"><i
-                                    class="czi-mail"></i></span></div>
-                            <input class="form-control prepended-form-control" name="login-username" type="email" placeholder="Email"
-                                   required="">
-                        </div>
-                        <div class="input-group-overlay form-group">
-                            <div class="input-group-prepend-overlay"><span class="input-group-text"><i
-                                    class="czi-locked"></i></span></div>
-                            <div class="password-toggle">
-                                <input class="form-control prepended-form-control" type="password" name="login-password"
-                                       placeholder="Password" required="">
-                                <label class="password-toggle-btn">
-                                    <input class="custom-control-input" type="checkbox"><i
-                                        class="czi-eye password-toggle-indicator"></i><span class="sr-only">Show password</span>
-                                </label>
+                        {% with field=login_form.username %}
+                        <div class="form-group">
+                            <label for="{{ field.id_for_label }}">{% trans "Email address" %}</label>
+                            <div class="input-group-overlay">
+                                <div class="input-group-prepend-overlay"><span class="input-group-text"><i class="czi-mail"></i></span></div>
+                                {% if field.errors %}{% render_field field class+="form-control prepended-form-control is-invalid" type="email" autocomplete="email" %}{% else %}{% render_field field class+="form-control prepended-form-control" type="email" autocomplete="email" %}{% endif %}
                             </div>
+                            {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
                         </div>
-                        <div class="d-flex flex-wrap justify-content-between">
-                            <div class="custom-control custom-checkbox">
-                                <input class="custom-control-input" type="checkbox" checked="" id="remember_me">
-                                <label class="custom-control-label" for="remember_me">Remember me</label>
+                        {% endwith %}
+                        {% with field=login_form.password %}
+                        <div class="form-group">
+                            <div class="d-flex justify-content-between align-items-baseline">
+                                <label for="{{ field.id_for_label }}">{% trans "Password" %}</label>
+                                <a class="nav-link-inline font-size-sm" href="{% url 'password-reset' %}">{% trans "Forgot password?" %}</a>
                             </div>
-                            <a class="nav-link-inline font-size-sm" href="{% url 'password-reset' %}">{% trans "Forgot password?" %}</a>
+                            <div class="input-group-overlay">
+                                <div class="input-group-prepend-overlay"><span class="input-group-text"><i class="czi-locked"></i></span></div>
+                                <div class="password-toggle w-100">
+                                    {% if field.errors %}{% render_field field class+="form-control prepended-form-control is-invalid" autocomplete="current-password" %}{% else %}{% render_field field class+="form-control prepended-form-control" autocomplete="current-password" %}{% endif %}
+                                    <label class="password-toggle-btn">
+                                        <input class="custom-control-input" type="checkbox"><i class="czi-eye password-toggle-indicator"></i><span class="sr-only">{% trans "Show password" %}</span>
+                                    </label>
+                                </div>
+                            </div>
+                            {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
                         </div>
+                        {% endwith %}
                         <hr class="mt-4">
                         <div class="text-right pt-4">
-                            <button name="login_submit" type="submit" value="Log In" class="btn btn-primary" data-loading-text="{% trans "Logging in..." %}"><i class="czi-sign-in mr-2 ml-n21"></i>{% trans 'Log In' %}</button>
+                            <button name="login_submit" type="submit" value="Log In" class="btn btn-primary"><i class="czi-sign-in mr-2 ml-n1"></i>{% trans "Sign in" %}</button>
                         </div>
-
                     </form>
-
                 </div>
             </div>
         </div>
-        <div class="col-md-6 pt-4 mt-3 mt-md-0">
-            <h2 class="h4 mb-3">No account? Sign up</h2>
-            <p class="font-size-sm text-muted mb-4">Registration takes less than a minute but gives you full control
-                over your orders.</p>
-            <form id="register_form" action="{{ request.get_full_path }}" method="post" class="needs-validation {% if registration_form.email.errors %} was-validated {% endif %}" novalidate="">
+        <div class="col-md-6 pt-md-4 mt-md-3">
+            <h2 class="h4 mb-3">{% trans "No account? Sign up" %}</h2>
+            <p class="font-size-sm text-muted mb-4">{% trans "Registration takes less than a minute and lets you track your orders, save addresses and keep a wish list." %}</p>
+            <form id="register_form" action="{{ request.get_full_path }}" method="post" novalidate>
                 {% csrf_token %}
-                {% include "oscar/partials/form_fields.html" with form=registration_form %}
+                {{ registration_form.redirect_url }}
+                {% if registration_form.non_field_errors %}
+                <div class="alert alert-danger font-size-sm" role="alert">{% for error in registration_form.non_field_errors %}{{ error }} {% endfor %}</div>
+                {% endif %}
+                {% for field in registration_form.visible_fields %}
+                <div class="form-group">
+                    <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {% if field.field.widget.input_type == "password" %}
+                    <div class="password-toggle">
+                        {% if field.errors %}{% render_field field class+="form-control is-invalid" autocomplete="new-password" %}{% else %}{% render_field field class+="form-control" autocomplete="new-password" %}{% endif %}
+                        <label class="password-toggle-btn">
+                            <input class="custom-control-input" type="checkbox"><i class="czi-eye password-toggle-indicator"></i><span class="sr-only">{% trans "Show password" %}</span>
+                        </label>
+                    </div>
+                    {% else %}
+                    {% if field.errors %}{% render_field field class+="form-control is-invalid" autocomplete="email" %}{% else %}{% render_field field class+="form-control" autocomplete="email" %}{% endif %}
+                    {% endif %}
+                    {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                    {% if field.help_text %}<div class="form-text text-muted font-size-sm">{{ field.help_text|safe }}</div>{% endif %}
+                </div>
+                {% endfor %}
                 <div class="text-right">
-                    <button name="registration_submit" class="btn btn-primary" type="submit" data-loading-text="{% trans 'Registering...' %}"><i class="czi-user mr-2 ml-n1"></i>Sign Up</button>
+                    <button name="registration_submit" class="btn btn-primary" type="submit"><i class="czi-user mr-2 ml-n1"></i>{% trans "Sign up" %}</button>
                 </div>
             </form>
         </div>
