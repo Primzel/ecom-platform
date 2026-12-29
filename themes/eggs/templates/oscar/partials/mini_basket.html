@@ -47,10 +47,12 @@
         </a>
         <a class="navbar-tool-text" href="{% url 'basket:summary' %}">
             <small>My Cart</small>
+            {# An empty basket has no currency of its own; fall back to the store's, not Oscar's default. #}
+            {% firstof request.basket.currency setting.currency as cart_currency %}
             {% if request.basket.is_tax_known %}
-            {{ request.basket.total_incl_tax|currency:request.basket.currency }}
+            {{ request.basket.total_incl_tax|currency:cart_currency }}
             {% else %}
-            {{ request.basket.total_excl_tax|currency:request.basket.currency }}
+            {{ request.basket.total_excl_tax|currency:cart_currency }}
             {% endif %}
         </a>
         {% if request.basket.num_lines %}

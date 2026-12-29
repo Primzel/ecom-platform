@@ -1,0 +1,196 @@
+"""The eggs checkout and confirmation pages show every money figure, and the rows add up to the total charged."""
+from decimal import Decimal as D
+from types import SimpleNamespace
+from unittest import mock
+
+from django.template.loader import render_to_string
+from django.test import RequestFactory, override_settings
+from oscar.core.prices import Price
+
+from apps.catalogue.tests.utils import TenantTestCase
+
+
+def usd(amount, tax=D('0.00')):
+    return Price('USD', D(amount), incl_tax=D(amount) + tax)
+
+
+def line(title, unit, quantity):
+    return SimpleNamespace(
+        product=SimpleNamespace(primary_image=SimpleNamespace(is_missing=True), get_absolute_url='/acme-test/',
+                                get_title=title, title=title),
+        quantity=quantity, price_currency='USD', is_tax_known=True,
+        unit_price_incl_tax=D(unit), unit_price_excl_tax=D(unit),
+        line_price_incl_tax=D(unit) * quantity, line_price_excl_tax=D(unit) * quantity)
+
+
+def basket(lines, discount_rows=(), voucher_rows=(), tax_known=True):
+    before = sum((l.line_price_incl_tax for l in lines), D('0.00'))
+    discounts = sum((d['discount'] for d in list(discount_rows) + list(voucher_rows)), D('0.00'))
+    return SimpleNamespace(
+        all_lines=lambda: lines, currency='USD', is_tax_known=tax_known, is_empty=not lines, num_lines=len(lines),
+        total_incl_tax_excl_discounts=before, total_excl_tax_excl_discounts=before,
+        total_incl_tax=before - discounts, total_excl_tax=before - discounts, total_discount=discounts,
+        offer_discounts=list(discount_rows), voucher_discounts=list(voucher_rows))
+
+
+def shipping_method(name, charge, discount=None):
+    method = SimpleNamespace(name=name, code='acme-test-ship', is_discounted=discount is not None,
+                             discount_name='ACME-TEST free shipping offer')
+    method.calculate_excl_discount = lambda basket: usd(charge)
+    method.discount = lambda basket: D(discount or '0.00')
+    return method
+
+
+class EggsTemplateTestCase(TenantTestCase):
+    def setUp(self):
+        super().setUp()
+        # {% theme_static %} and {% static %}; the S3 manifest storage has no manifest in tests.
+        self.enterContext(override_settings(STORAGES={
+            'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+            'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+        }))
+
+    def render(self, template, context, path='/checkout/payment-details/'):
+        request = RequestFactory().get(path)
+        request.basket = context.get('basket') or basket([])
+        request.user = mock.MagicMock(is_authenticated=True)
+        return render_to_string(template, context, request=request)
+
+    def rows(self, html, attribute='data-summary'):
+        """[(row name, visible text)] for each element carrying the attribute, in page order."""
+        import html as html_lib
+        import re
+        found = re.findall(r'{}="([a-z-]+)"[^>]*>(.*?)</(?:span|div|p)>'.format(attribute), html, re.S)
+        return [(name, html_lib.unescape(re.sub(r'<[^>]+>|\s+', ' ', text)).strip()) for name, text in found]
+
+
+class OrderSummaryTests(EggsTemplateTestCase):
+    template = 'oscar/checkout/partials/order_summery.html'
+
+    def test_rows_add_up_to_the_order_total(self):
+        cart = basket([line('ACME-TEST Widget', '9.99', 2), line('ACME-TEST Gadget', '7.00', 1)],
+                      discount_rows=[{'name': 'ACME-TEST 10% off', 'discount': D('2.69')}],
+                      voucher_rows=[{'voucher': SimpleNamespace(code='ACMETEST5'), 'discount': D('5.00')}])
+        html = self.render(self.template, {
+            'basket': cart, 'shipping_method': shipping_method('ACME-TEST Flat', '5.00'),
+            'shipping_charge': usd('5.00'), 'order_total': usd('21.79'),
+            'surcharges': [SimpleNamespace(surcharge=SimpleNamespace(name='ACME-TEST fee'), price=usd('2.50'))],
+        })
+        self.assertEqual(self.rows(html), [
+            ('line-total', '$19.98'), ('line-total', '$7.00'), ('subtotal', '$26.98'),
+            ('discount', '−$2.69'), ('discount', '−$5.00'), ('shipping', '$5.00'), ('surcharge', '$2.50'),
+            ('total', '$21.79'), ('tax', 'Includes $0.00 tax'),
+        ])
+        self.assertIn('ACME-TEST 10% off', html)
+        self.assertIn('Promo code ACMETEST5', html)
+        self.assertIn('ACME-TEST fee', html)
+        self.assertIn('(ACME-TEST Flat)', html)
+        self.assertIn('$9.99', html)
+
+    def test_shipping_discount_shows_the_charge_and_the_discount(self):
+        cart = basket([line('ACME-TEST Widget', '10.00', 1)])
+        html = self.render(self.template, {
+            'basket': cart, 'shipping_method': shipping_method('ACME-TEST Flat', '5.00', discount='5.00'),
+            'shipping_charge': usd('0.00'), 'order_total': usd('10.00'), 'surcharges': None,
+        })
+        rows = self.rows(html)
+        self.assertIn(('shipping', '$5.00'), rows)
+        self.assertIn(('discount', '−$5.00'), rows)
+        self.assertIn(('total', '$10.00'), rows)
+        self.assertIn('ACME-TEST free shipping offer', html)
+
+    def test_free_shipping_says_free(self):
+        html = self.render(self.template, {
+            'basket': basket([line('ACME-TEST Widget', '10.00', 1)]),
+            'shipping_method': shipping_method('ACME-TEST Free', '0.00'), 'shipping_charge': usd('0.00'),
+            'order_total': usd('10.00'),
+        })
+        self.assertIn(('shipping', 'Free'), self.rows(html))
+
+    def test_tax_is_shown_inside_the_total(self):
+        html = self.render(self.template, {
+            'basket': basket([line('ACME-TEST Widget', '10.00', 1)]),
+            'shipping_method': shipping_method('ACME-TEST Flat', '5.00'), 'shipping_charge': usd('5.00'),
+            'order_total': usd('15.00', tax=D('1.20')),
+        })
+        rows = self.rows(html)
+        self.assertIn(('total', '$16.20'), rows)
+        self.assertIn(('tax', 'Includes $1.20 tax'), rows)
+
+    def test_unknown_tax_shows_amounts_before_tax_and_says_so(self):
+        html = self.render(self.template, {
+            'basket': basket([line('ACME-TEST Widget', '10.00', 1)], tax_known=False),
+            'shipping_method': shipping_method('ACME-TEST Flat', '5.00'),
+            'shipping_charge': Price('USD', D('5.00')), 'order_total': Price('USD', D('15.00')),
+        })
+        self.assertIn(('total', '$15.00'), self.rows(html))
+        self.assertIn('Calculated when you place the order', html)
+        self.assertNotIn('data-summary="tax"', html)
+
+    def test_before_a_shipping_method_the_total_so_far_is_the_cart(self):
+        html = self.render(self.template, {
+            'basket': basket([line('ACME-TEST Widget', '10.00', 2)]),
+            'shipping_method': None, 'shipping_charge': None, 'order_total': None,
+        }, path='/checkout/shipping-address/')
+        rows = self.rows(html)
+        self.assertIn(('shipping', 'Next step'), rows)
+        self.assertIn(('total', '$20.00'), rows)
+        self.assertIn('Total so far', html)
+
+
+class EmptyCartCurrencyTests(EggsTemplateTestCase):
+    def test_an_empty_cart_uses_the_store_currency(self):
+        """An empty basket has no currency; Oscar's default (GBP) used to show as £0.00 in a USD store."""
+        empty = basket([])
+        empty.currency = None
+        html = self.render('oscar/partials/mini_basket.html',
+                           {'basket': empty, 'setting': SimpleNamespace(currency='USD')}, path='/')
+        self.assertIn('$0.00', html)
+        self.assertNotIn('£', html)
+
+
+class PaymentFeeTests(EggsTemplateTestCase):
+    def test_fee_is_formatted_as_money(self):
+        method = SimpleNamespace(id=7, pk=7, title='ACME-TEST COD + fee', charges=D('2.500'), price_currency='USD',
+                                 payment_gateway=SimpleNamespace(slug='cod'))
+        html = self.render('oscar/checkout/partials/cod.html', {'payment_method': method})
+        self.assertIn('<strong>$2.50</strong>', html)
+        self.assertNotIn('USD', html)
+
+
+class CheckoutNavigationTests(EggsTemplateTestCase):
+    def test_review_step_has_a_place_order_button_at_every_width(self):
+        html = self.render('oscar/checkout/partials/checkout_form_navigation.html',
+                           {'previous_step': 'Payment', 'previous_step_url': '/checkout/payment-details/',
+                            'submit_label': 'Place order'})
+        self.assertIn('Place order', html)
+        self.assertNotIn('d-none d-lg-flex', html)
+
+
+class OrderConfirmationTests(EggsTemplateTestCase):
+    def order(self):
+        lines = [SimpleNamespace(title='ACME-TEST Widget', quantity=2, product=None, unit_price_incl_tax=D('9.99'),
+                                 line_price_before_discounts_incl_tax=D('19.98'))]
+        discounts = [SimpleNamespace(voucher_code='ACMETEST5', offer_name='ACME-TEST voucher', amount=D('5.00'))]
+        return SimpleNamespace(
+            number='ACME-TEST-100001', email='acme-test-qa@example.test', currency='USD',
+            lines=SimpleNamespace(all=lambda: lines),
+            basket_total_before_discounts_incl_tax=D('19.98'), basket_discounts=discounts,
+            shipping_method='ACME-TEST Flat', shipping_before_discounts_incl_tax=D('5.00'), shipping_discounts=[],
+            surcharges=SimpleNamespace(all=lambda: [SimpleNamespace(name='ACME-TEST fee', incl_tax=D('2.50'))]),
+            total_incl_tax=D('22.48'), total_tax=D('0.00'),
+            shipping_address=SimpleNamespace(summary='ACME-TEST Buyer, 1 ACME-TEST Street', phone_number=''),
+            sources=SimpleNamespace(all=lambda: [SimpleNamespace(source_type=SimpleNamespace(name='ACME-TEST COD'))]))
+
+    def test_confirmation_lists_the_order_and_its_totals(self):
+        html = self.render('oscar/checkout/thank_you.html', {'order': self.order()}, path='/checkout/thank-you/')
+        self.assertEqual(self.rows(html, 'data-order'), [
+            ('number', 'ACME-TEST-100001'), ('line-total', '$19.98'), ('subtotal', '$19.98'),
+            ('discount', '−$5.00'), ('shipping', '$5.00'), ('surcharge', '$2.50'), ('total', '$22.48'),
+            ('tax', 'Includes $0.00 tax'),
+        ])
+        for text in ('Promo code ACMETEST5', 'ACME-TEST fee', 'ACME-TEST Buyer, 1 ACME-TEST Street', 'ACME-TEST COD',
+                     'ACME-TEST Flat', 'acme-test-qa@example.test'):
+            self.assertIn(text, html)
+        self.assertIn('data-print-page', html)
+        self.assertNotIn('onclick="window.print()"', html)

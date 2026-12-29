@@ -1,15 +1,25 @@
-<div class="d-none d-lg-flex pt-4 mt-3">
+{% load i18n %}
+{% comment %}
+    Back link and submit button for a checkout step's form. Include it inside the <form> it submits. Shown at every
+    screen width: a step without it on phones could not be completed there.
+    submit_label (optional) replaces "Proceed to <next_step>", e.g. "Place order" on the review step.
+{% endcomment %}
+<div class="d-flex pt-4 mt-3">
     <div class="w-50 pr-3">
         <a class="btn btn-secondary btn-block" href="{{ previous_step_url }}">
             <i class="czi-arrow-left mt-sm-0 mr-1"></i>
-            <span class="d-none d-sm-inline">Back to {{ previous_step }}</span>
-            <span class="d-inline d-sm-none">Back</span>
+            <span class="d-none d-sm-inline">{% blocktrans %}Back to {{ previous_step }}{% endblocktrans %}</span>
+            <span class="d-inline d-sm-none">{% trans "Back" %}</span>
         </a>
     </div>
     <div class="w-50 pl-2">
-        <button class="btn btn-primary btn-block" href="{{ next_step_url }}" type="submit">
-            <span class="d-none d-sm-inline">Proceed to {{next_step}}</span>
-            <span class="d-inline d-sm-none">Next</span>
+        <button class="btn btn-primary btn-block" type="submit">
+            {% if submit_label %}
+                {{ submit_label }}
+            {% else %}
+                <span class="d-none d-sm-inline">{% blocktrans %}Proceed to {{ next_step }}{% endblocktrans %}</span>
+                <span class="d-inline d-sm-none">{% trans "Next" %}</span>
+            {% endif %}
             <i class="czi-arrow-right mt-sm-0 ml-1"></i>
         </button>
     </div>

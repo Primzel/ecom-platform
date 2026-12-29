@@ -105,14 +105,26 @@
         <aside class="col-lg-4 pt-4 pt-lg-0">
             <div class="cz-sidebar-static rounded-lg box-shadow-lg ml-lg-auto">
                 <div class="text-center mb-4 pb-3 border-bottom">
-                    <h2 class="h6 mb-3 pb-1">Subtotal</h2>
-                    <h3 class="font-weight-normal">
+                    {% firstof basket.currency setting.currency as cart_currency %}
+                    <h2 class="h6 mb-3 pb-1">{% trans "Subtotal" %}</h2>
+                    <h3 class="font-weight-normal" data-basket="subtotal">
                         {% if not show_tax_separately and basket.is_tax_known %}
-                        {{ basket.total_incl_tax|currency:basket.currency }}
+                        {{ basket.total_incl_tax|currency:cart_currency }}
                         {% else %}
-                        {{ basket.total_excl_tax|currency:basket.currency }}
+                        {{ basket.total_excl_tax|currency:cart_currency }}
                         {% endif %}
                     </h3>
+                    {% if basket.total_discount %}
+                    <ul class="list-unstyled font-size-sm text-success mb-0">
+                        {% for discount in basket.offer_discounts %}
+                        <li>{% blocktrans with name=discount.name amount=discount.discount|currency:cart_currency %}Includes {{ name }}: <span class="text-nowrap">&minus;{{ amount }}</span>{% endblocktrans %}</li>
+                        {% endfor %}
+                        {% for discount in basket.voucher_discounts %}
+                        <li>{% blocktrans with code=discount.voucher.code amount=discount.discount|currency:cart_currency %}Includes promo code {{ code }}: <span class="text-nowrap">&minus;{{ amount }}</span>{% endblocktrans %}</li>
+                        {% endfor %}
+                    </ul>
+                    {% endif %}
+                    <p class="font-size-xs text-muted mt-2 mb-0">{% trans "Shipping is calculated at checkout." %}</p>
                 </div>
                 <form id="to-checkout-form" action="{% url 'checkout:index' %}" method="get"></form>
                 <div class="form-group mb-4">

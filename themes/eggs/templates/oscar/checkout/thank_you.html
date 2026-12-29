@@ -2,22 +2,144 @@
 {% load i18n %}
 {% load image_tags %}
 {% load currency_filters %}
-{% load purchase_info_tags %}
-{% load widget_tweaks %}
+{% load static theme_tags %}
 
+{% block title %}{% blocktrans with number=order.number %}Order {{ number }} confirmed{% endblocktrans %} | {{ block.super }}{% endblock %}
 
 {% block content_wrapper %}
-<div class="container pb-5 mb-sm-4">
-    <div class="pt-5">
-        <div class="card py-3 mt-sm-3">
-            <div class="card-body text-center">
-                <h2 class="h4 pb-3">Thank you for your order!</h2>
-                <p class="font-size-sm mb-2">Your order has been placed and will be processed as soon as possible.</p>
-                <p class="font-size-sm mb-2">Make sure you make note of your order number, which is <span class="font-weight-medium">{{ order.number }}.</span></p>
-                <p class="font-size-sm">You will be receiving an email shortly with confirmation of your order. <u>You can now:</u></p><a class="btn btn-secondary mt-3 mr-3" href="{{ homepage_url }}">{% trans "Go back shopping" %}</a>
-                <a class="btn btn-primary mt-3" href="#" onclick="window.print()"><i class="czi-location"></i>&nbsp;{% trans "Print this page" %}</a>
-            </div>
+{% comment %}
+    Order confirmation. Every figure is read from the placed order, never recalculated from the basket. Amounts
+    include tax, and the rows add up to order.total_incl_tax: lines before discounts, minus basket discounts,
+    plus shipping before discounts, minus shipping discounts, plus fees.
+{% endcomment %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+<div class="page-title-overlap bg-dark pt-4">
+    <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
+        <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2">
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb breadcrumb-light flex-lg-nowrap justify-content-center justify-content-lg-start">
+                    <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+                    <li class="breadcrumb-item text-nowrap active" aria-current="page">{% trans "Order confirmed" %}</li>
+                </ol>
+            </nav>
+        </div>
+        <div class="order-lg-1 pr-lg-4 text-center text-lg-left">
+            <h1 class="h3 text-light mb-0">{% trans "Thank you for your order!" %}</h1>
         </div>
     </div>
 </div>
+<div class="container pb-5 mb-2 mb-md-4">
+    <div class="bg-light box-shadow-lg rounded-lg px-3 px-sm-4 py-4 mb-4 text-center">
+        <i class="czi-check-circle h2 d-block text-success mb-2"></i>
+        <p class="mb-2">{% trans "Your order has been placed and will be processed as soon as possible." %}</p>
+        <p class="mb-2">{% trans "Your order number is" %} <span class="font-weight-medium" data-order="number">{{ order.number }}</span>.</p>
+        <p class="font-size-sm text-muted mb-3">
+            {% if order.email %}{% blocktrans with email=order.email %}A confirmation email is on its way to {{ email }}.{% endblocktrans %}{% else %}{% trans "You will receive a confirmation email shortly." %}{% endif %}
+        </p>
+        <div class="d-print-none">
+            <a class="btn btn-secondary mt-2 mx-1" href="{{ homepage_url }}">{% trans "Continue shopping" %}</a>
+            {% if user.is_authenticated %}
+                <a class="btn btn-outline-primary mt-2 mx-1" href="{% url 'customer:order' order_number=order.number %}">{% trans "View order" %}</a>
+            {% endif %}
+            <button type="button" class="btn btn-primary mt-2 mx-1" data-print-page><i class="czi-printer mr-2"></i>{% trans "Print this page" %}</button>
+        </div>
+    </div>
+
+    <div class="row">
+        <section class="col-lg-8">
+            <h2 class="h6 pb-3 mb-2 border-bottom">{% trans "Items" %}</h2>
+            {% for line in order.lines.all %}
+                <div class="d-sm-flex justify-content-between align-items-center py-3 border-bottom">
+                    <div class="media align-items-center">
+                        {% with image=line.product.primary_image %}
+                        {% if line.product and not image.is_missing %}{% oscar_thumbnail image.original "64x64" upscale=False as thumb %}{% endif %}
+                        <img class="thumbnail rounded mr-3" width="64" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ line.title }}">
+                        {% endwith %}
+                        <div class="media-body">
+                            <h3 class="product-title font-size-base mb-1">
+                                {% if line.product %}<a href="{{ line.product.get_absolute_url }}">{{ line.title }}</a>{% else %}{{ line.title }}{% endif %}
+                            </h3>
+                            <div class="font-size-sm text-muted">
+                                {{ line.unit_price_incl_tax|currency:order.currency }} &times; {{ line.quantity }}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="font-size-lg text-accent text-sm-right pt-2 pt-sm-0 pl-sm-3" data-order="line-total">
+                        {{ line.line_price_before_discounts_incl_tax|currency:order.currency }}
+                    </div>
+                </div>
+            {% endfor %}
+
+            <div class="bg-secondary rounded-lg px-4 pt-4 pb-2 mt-4">
+                <div class="row">
+                    {% if order.shipping_address %}
+                    <div class="col-sm-6">
+                        <h3 class="h6">{% trans "Shipping to" %}</h3>
+                        <ul class="list-unstyled font-size-sm">
+                            <li>{{ order.shipping_address.summary }}</li>
+                            {% if order.shipping_address.phone_number %}<li><span class="text-muted">{% trans "Phone:" %}</span> {{ order.shipping_address.phone_number }}</li>{% endif %}
+                        </ul>
+                    </div>
+                    {% endif %}
+                    <div class="col-sm-6">
+                        <h3 class="h6">{% trans "Shipping method" %}</h3>
+                        <p class="font-size-sm">{{ order.shipping_method|default:"—" }}</p>
+                        <h3 class="h6">{% trans "Payment method" %}</h3>
+                        <ul class="list-unstyled font-size-sm">
+                            {% for source in order.sources.all %}<li>{{ source.source_type.name }}</li>{% empty %}<li>—</li>{% endfor %}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <aside class="col-lg-4 pt-4 pt-lg-0">
+            <div class="cz-sidebar-static rounded-lg box-shadow-lg ml-lg-auto">
+                <h2 class="widget-title text-center">{% trans "Order summary" %}</h2>
+                <ul class="list-unstyled font-size-sm pb-2 border-bottom">
+                    <li class="d-flex justify-content-between">
+                        <span class="mr-2">{% trans "Subtotal" %}</span>
+                        <span class="text-right" data-order="subtotal">{{ order.basket_total_before_discounts_incl_tax|currency:order.currency }}</span>
+                    </li>
+                    {% for discount in order.basket_discounts %}
+                        <li class="d-flex justify-content-between text-success">
+                            <span class="mr-2">{% if discount.voucher_code %}{% blocktrans with code=discount.voucher_code %}Promo code {{ code }}{% endblocktrans %}{% else %}{{ discount.offer_name }}{% endif %}</span>
+                            <span class="text-right text-nowrap" data-order="discount">&minus;{{ discount.amount|currency:order.currency }}</span>
+                        </li>
+                    {% endfor %}
+                    <li class="d-flex justify-content-between">
+                        <span class="mr-2">{% trans "Shipping" %}{% if order.shipping_method %} <span class="text-muted">({{ order.shipping_method }})</span>{% endif %}</span>
+                        <span class="text-right text-nowrap" data-order="shipping">
+                            {% if order.shipping_before_discounts_incl_tax %}{{ order.shipping_before_discounts_incl_tax|currency:order.currency }}{% else %}{% trans "Free" %}{% endif %}
+                        </span>
+                    </li>
+                    {% for discount in order.shipping_discounts %}
+                        <li class="d-flex justify-content-between text-success">
+                            <span class="mr-2">{{ discount.offer_name }}</span>
+                            <span class="text-right text-nowrap" data-order="discount">&minus;{{ discount.amount|currency:order.currency }}</span>
+                        </li>
+                    {% endfor %}
+                    {% for surcharge in order.surcharges.all %}
+                        <li class="d-flex justify-content-between">
+                            <span class="mr-2">{{ surcharge.name }}</span>
+                            <span class="text-right text-nowrap" data-order="surcharge">{{ surcharge.incl_tax|currency:order.currency }}</span>
+                        </li>
+                    {% endfor %}
+                </ul>
+                <div class="d-flex justify-content-between align-items-baseline mt-4">
+                    <span class="h6 mb-0">{% trans "Total" %}</span>
+                    <span class="h3 font-weight-normal mb-0" data-order="total">{{ order.total_incl_tax|currency:order.currency }}</span>
+                </div>
+                <p class="font-size-xs text-muted text-right mt-1 mb-0" data-order="tax">
+                    {% blocktrans with tax=order.total_tax|currency:order.currency %}Includes {{ tax }} tax{% endblocktrans %}
+                </p>
+            </div>
+        </aside>
+    </div>
+</div>
+{% endblock %}
+
+{% block onbodyload %}
+{{ block.super }}
+$('[data-print-page]').on('click', function () { window.print(); });
 {% endblock %}
