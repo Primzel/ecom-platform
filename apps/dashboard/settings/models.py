@@ -11,6 +11,8 @@ from oscar.core.utils import get_default_currency
 
 from apps.dashboard.settings.currency import validate_currency
 
+from apps.mail.models import MailServerFields
+
 LOGO_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
 LOGO_SIZE_MIN, LOGO_SIZE_MAX = 16, 600
 DEFAULT_LOGO_SIZE = '100x100'
@@ -136,3 +138,15 @@ class FooterSettings(models.Model):
     def current(cls):
         """The store's footer settings, or None when none have been saved yet."""
         return cls.objects.filter(pk=cls.SINGLETON_PK).first()
+
+
+class StoreMailSettings(MailServerFields):
+    """The store's own outgoing mail server (one row, pk 1). When enabled it replaces the platform default for this
+    store's email. Checked strictly (public addresses, mail ports, TLS) on save and at every connection. The From
+    address stays in Setting.store_from_email."""
+
+    class Meta:
+        verbose_name = _('Store mail server')
+        verbose_name_plural = _('Store mail server')
+        constraints = [models.CheckConstraint(condition=Q(pk=1), name='settings_mail_singleton')]
+        permissions = [('change_mail_server', _('Can change the store mail server'))]

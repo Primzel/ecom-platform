@@ -12,10 +12,12 @@
 #
 # Re-running is safe and is also how you deploy a new version (git pull, then run it again): every run builds a new
 # release in /opt/primzel/releases/<timestamp>, migrates, and switches /opt/primzel/current to it. Secrets are
-# generated once and never regenerated (regenerating PAYMENT_SECRET_KEYS would make stored gateway secrets unreadable).
+# generated once and never regenerated (regenerating PAYMENT_SECRET_KEYS or MAIL_SECRET_KEYS would make stored gateway
+# secrets or mail server passwords unreadable).
 #
 # Files it owns:
-#   /etc/primzel/app.env         settings for every process (0600 root; systemd reads it before dropping privileges)
+#   /etc/primzel/app.env         settings for every process (0600 root; systemd reads it before dropping privileges),
+#                                including MAIL_SECRET_KEYS: every process that sends email needs it
 #   /etc/primzel/payment.env     PAYMENT_SECRET_KEYS, given to web, celery worker and beat only (never the themes worker)
 #   /etc/primzel/keys/           theme signing keys (0600 root)
 #   /var/lib/primzel/            media, static, theme store / quarantine / cache / assets, beat schedule
@@ -305,6 +307,19 @@ ALLOWED_HOSTS = env_list('ALLOWED_HOSTS')
 if not ALLOWED_HOSTS:
     raise ImproperlyConfigured('ALLOWED_HOSTS is empty.')
 
+# Outgoing mail. With EMAIL_BACKEND=apps.mail.backends.TenantMailBackend (the default for new installs) a store's own
+# server or the platform default from Platform admin -> Mail server comes first; these are the fallback. Without any of
+# them, sending fails with MailNotConfigured instead of trying localhost:25.
+EMAIL_HOST = os.environ.get('EMAIL_HOST', 'localhost')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_SSL = env_bool('EMAIL_USE_SSL', False)
+EMAIL_USE_TLS = env_bool('EMAIL_USE_TLS', not EMAIL_USE_SSL)  # the two are exclusive
+EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', '10'))
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'webmaster@localhost')
+SERVER_EMAIL = os.environ.get('SERVER_EMAIL', DEFAULT_FROM_EMAIL)
+
 # nginx terminates TLS and sets X-Forwarded-Proto.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', True)
@@ -357,13 +372,21 @@ env_default "$APP_ENV" THEME_SERVE_ASSETS false
 env_default "$APP_ENV" THEME_TRUSTED_KEYS '{}'
 env_set     "$APP_ENV" THEME_CLAMD_ADDRESS "unix:///var/run/clamav/clamd.ctl"
 env_default "$APP_ENV" LOGSTASH_HOST "127.0.0.1"
-env_default "$APP_ENV" EMAIL_BACKEND "django.core.mail.backends.smtp.EmailBackend"
+# New installs only: an existing EMAIL_BACKEND in app.env is kept.
+env_default "$APP_ENV" EMAIL_BACKEND "apps.mail.backends.TenantMailBackend"
 env_default "$APP_ENV" GUNICORN_WORKERS "$(( $(nproc) * 2 + 1 > 9 ? 9 : $(nproc) * 2 + 1 ))"
 
 if [[ -z "$(env_get "$PAY_ENV" PAYMENT_SECRET_KEYS)" ]]; then
   env_set "$PAY_ENV" PAYMENT_SECRET_KEYS \
     "$("$RELEASE/.venv/bin/python" -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
   echo "Generated PAYMENT_SECRET_KEYS. Back up $PAY_ENV somewhere safe: without it, stored gateway secrets cannot be read."
+fi
+# In app.env, not payment.env: web and every Celery worker (the themes worker too) send email; payment keys stay out of
+# the themes worker.
+if [[ -z "$(env_get "$APP_ENV" MAIL_SECRET_KEYS)" ]]; then
+  env_set "$APP_ENV" MAIL_SECRET_KEYS \
+    "$("$RELEASE/.venv/bin/python" -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+  echo "Generated MAIL_SECRET_KEYS. Back up $APP_ENV somewhere safe: without it, stored mail server passwords cannot be read."
 fi
 chmod 600 "$APP_ENV" "$PAY_ENV"
 
@@ -723,8 +746,10 @@ Next steps:
   2. Create a store:                sudo primzel-manage create_tenant
      then add its domain to ALLOWED_HOSTS in $APP_ENV (subdomains of $DOMAIN are already allowed)
      and run:                       sudo primzel-manage tenant_command oscar_populate_countries --schema=<schema>
-  3. Set email (EMAIL_HOST etc. or django-ses) and LOGSTASH_HOST in $APP_ENV, then: sudo systemctl restart 'primzel-*'
-  4. Back up $ETC (payment keys, theme keys) somewhere safe and offline.
+  3. Set the mail server in Platform admin -> Mail server (https://${ADMIN_HOST:-<admin host>}/admin/), or set
+     EMAIL_HOST, EMAIL_PORT, EMAIL_HOST_USER, EMAIL_HOST_PASSWORD and DEFAULT_FROM_EMAIL in $APP_ENV; also LOGSTASH_HOST.
+     After editing $APP_ENV: sudo systemctl restart 'primzel-*'
+  4. Back up $ETC (payment keys, mail keys, theme keys) somewhere safe and offline.
 
 Deploy a new version:  git pull && sudo $SRC_DIR/deploy/ubuntu/setup-production.sh --domain $DOMAIN ${ADMIN_HOST:+--admin-host $ADMIN_HOST}
 Roll back:             sudo ln -sfn <older release dir> $BASE/current && sudo systemctl restart 'primzel-*'

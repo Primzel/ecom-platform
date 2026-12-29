@@ -196,6 +196,35 @@ make dev.import.prestashop schema=<schema> host=https://shop.example.com
 
 ---
 
+## Outgoing email (SMTP)
+
+With `EMAIL_BACKEND=apps.mail.backends.TenantMailBackend` the mail server is chosen each time a connection opens, in
+this order:
+
+1. **The store's own server:** store dashboard → Store settings → **Email server** ("Use my own mail server"). Only
+   store superusers and staff with the `settings.change_mail_server` permission see and change it.
+2. **The platform default:** **Platform admin → Mail server** on a `PLATFORM_ADMIN_HOSTS` host (platform superusers
+   only), with a default From address.
+3. **The environment:** `EMAIL_HOST` etc. (Django's `localhost` default counts as not set).
+4. **None:** sending raises `MailNotConfigured` instead of trying `localhost:25`.
+
+Both pages have a **Send test email** button that tests the saved settings and sends to your own address.
+
+Checks on a store's own server, on save and again at every connection: port 25, 465, 587 or 2525; STARTTLS or SSL/TLS
+only, with a certificate verified against the host name; every address the host resolves to must be public (no
+loopback, private, link-local, CGNAT, multicast or reserved ranges, including IPv4 inside IPv6); the socket connects to
+the address that was checked; 10-second timeout. The platform default gets the same port, TLS and timeout rules but
+may use a private address (a relay on your own network).
+
+Passwords are write-only (pages show only "password saved") and encrypted under `MAIL_SECRET_KEYS`, comma-separated
+Fernet keys separate from `PAYMENT_SECRET_KEYS`; the first key encrypts. To rotate: set `MAIL_SECRET_KEYS=<new>,<old>`,
+run `manage.py rotate_mail_secrets`, then set only `<new>` and run `manage.py rotate_mail_secrets --dry-run`; if it
+completes, remove `<old>`. System check `mail.W001` (run with `--database default`) warns when the backend is active, a
+password is stored and the keys are missing. Audit lines (`mail_audit` on `primzel.audit`) name fields and exception
+classes only, never values, hosts or addresses.
+
+The AWS (ECS) deployment is unchanged: its default `EMAIL_BACKEND` stays the console backend.
+
 ## Single-server install (Ubuntu)
 
 `deploy/ubuntu/setup-production.sh` installs the platform on one Ubuntu 22.04/24.04 server, using a PostgreSQL that
@@ -210,7 +239,12 @@ sudo ./deploy/ubuntu/setup-production.sh --domain shop.example.com --admin-host 
 - Run it from a checkout on the server. Re-running it is how you deploy a new version: each run builds a new release
   under `/opt/primzel/releases/`, migrates, and switches `/opt/primzel/current` to it.
 - Secrets are generated once into `/etc/primzel/` (root only) and never regenerated. Back that folder up: without
-  `PAYMENT_SECRET_KEYS`, stored gateway secrets cannot be read.
+  `PAYMENT_SECRET_KEYS`, stored gateway secrets cannot be read, and without `MAIL_SECRET_KEYS` (in `app.env`), stored
+  mail server passwords cannot be read.
+- New installs send email through `apps.mail.backends.TenantMailBackend`: set the mail server in **Platform admin →
+  Mail server**, or set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS` /
+  `EMAIL_USE_SSL` and `DEFAULT_FROM_EMAIL` in `/etc/primzel/app.env`. An existing `EMAIL_BACKEND` there is kept. See
+  [Outgoing email](#outgoing-email-smtp).
 - `sudo primzel-manage <command>` runs `manage.py` with the production settings.
 - `--help` lists every option (storage, database, firewall, theme publishing).
 - ClamAV downloads signatures from public mirrors: government and defence stores need egress sign-off or a private
