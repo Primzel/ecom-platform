@@ -17,6 +17,7 @@ from apps.dashboard.settings.models import StoreMailSettings
 from apps.dashboard.settings.services import StaleSettingsError
 from apps.mail.audit import audit
 from apps.mail.guards import MailHostRefused, check_static, resolve_addresses
+from apps.mail.messages import refusal_error
 
 PERMISSION = 'settings.change_mail_server'
 FIELDS = ('enabled', 'host', 'port', 'security', 'username')
@@ -92,23 +93,14 @@ def _clean(data, row):
     return values, (password or None), clear
 
 
-HOST_MESSAGES = {
-    'port': ('port', lambda: _('Use port 25, 465, 587 or 2525.')),
-    'tls': ('security', lambda: _('Choose STARTTLS or SSL/TLS: unencrypted connections are not allowed.')),
-    'syntax': ('host', lambda: _('Enter a host name such as smtp.example.com, without a port or scheme.')),
-    'unresolvable': ('host', lambda: _("This host name can't be found. Check it and try again.")),
-    'private': ('host', lambda: _('This host points to a private or reserved address. Use a public mail server.')),
-}
-
-
 def _check_server(values):
     """The strict checks, for an enabled server. The messages name the problem, never the host."""
     try:
         check_static(values['host'], values['port'], values['security'])
         resolve_addresses(values['host'], values['port'], public_only=True)
     except MailHostRefused as refusal:
-        field, message = HOST_MESSAGES[refusal.reason]
-        raise InvalidData({field: [message()]}) from None
+        field, message = refusal_error(refusal.reason)
+        raise InvalidData({field: [message]}) from None
 
 
 def _lock(version):
