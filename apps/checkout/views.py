@@ -163,6 +163,15 @@ class PaymentDetailsView(PaymentDetailsView):
         self._placed_order = order
         return super().handle_successful_order(order)
 
+    def send_order_placed_email(self, order):
+        """The order is saved and paid for by now: a mail failure must not reach Oscar's catch-all, which would tell
+        the customer the order failed and restore the basket. Logs the order number and error type only, since SMTP
+        errors can carry recipient addresses."""
+        try:
+            super().send_order_placed_email(order)
+        except Exception as error:
+            logger.error('Order #%s: order confirmation email not sent (%s)', order.number, type(error).__name__)
+
     def handle_place_order_submission(self, request):
         response = super(PaymentDetailsView, self).handle_place_order_submission(request)
         payment_method = getattr(self, '_payment_method', None)
