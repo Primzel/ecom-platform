@@ -6,6 +6,21 @@ Django + django-oscar multi-tenant e-commerce platform deployed on AWS ECS Farga
 
 ---
 
+## Contributing
+
+How changes are made (people and Claude Code alike) is in [CLAUDE.md](CLAUDE.md), with more detail in
+the [wiki](https://github.com/Primzel/ecom-platform/wiki/Contributing). In short:
+
+- Discuss a feature first, then write its spec and plan in a GitHub issue for review before coding.
+  Also commit them under `docs/superpowers/specs/` and `docs/superpowers/plans/`.
+- Cut every branch from `master`, write the tests first, and keep each PR to one concern.
+- Add screenshots from the dashboard and the storefront to the PR and the issue. Update the seed
+  data, this README and the wiki when behaviour or setup changes.
+- Run tests in the web container, one run at a time (they share one test database):
+  `docker exec -w /src/backend com.oscar.store python3 manage.py test <apps> --noinput`.
+- Respect tenant isolation: cache keys include the schema, shared public-schema tables are edited
+  only from the public schema, and test data is obviously fake (`ACME-TEST-...`).
+
 ## Local Development
 
 ### Prerequisites
