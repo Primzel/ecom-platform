@@ -56,10 +56,12 @@ def _require_staff(user):
         raise PermissionDenied
 
 
-def _require_superuser(user):
-    """Changing the currency relabels every price and payment method in the store: store administrators only."""
-    _require_staff(user)
-    if not user.is_superuser:
+def _require_superuser(user, action):
+    """Changing the currency relabels every price and payment method in the store: store administrators only.
+    Refusals are logged."""
+    if user is None or not (user.is_authenticated and user.is_active and user.is_staff and user.is_superuser):
+        audit_logger.warning('settings_audit action=%s outcome=denied user_id=%s schema=%s', action,
+                             getattr(user, 'pk', None), connection.schema_name)
         raise PermissionDenied
 
 
@@ -228,7 +230,7 @@ def _currency_plan(code):
 
 def preview_currency_change(code, user):
     """What changing the store currency to `code` would do, for the confirmation step. Changes nothing."""
-    _require_superuser(user)
+    _require_superuser(user, 'currency_preview')
     _check_currency(code)
     plan = _currency_plan(code)
     return {
@@ -246,7 +248,7 @@ def change_store_currency(code, version, user):
     and saved baskets, and payment methods (currency and minor-unit factor) all change in one transaction. Payment
     methods whose gateway can't charge in `code` are switched off. Orders and frozen baskets are never changed.
     Returns a summary of what changed."""
-    _require_superuser(user)
+    _require_superuser(user, 'currency_change')
     _check_currency(code)
     if version is None:
         raise ActionError(_('Save the store name before changing the currency.'))

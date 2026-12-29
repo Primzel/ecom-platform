@@ -110,8 +110,9 @@ class ChangeCurrencyTests(TenantTestCase):
 
     def test_staff_who_are_not_superusers_are_refused(self):
         staff = make_user('acme-test-staff', staff=True)
-        with self.assertRaises(PermissionDenied):
+        with self.assertLogs('primzel.audit', level='WARNING') as logs, self.assertRaises(PermissionDenied):
             self.change('EUR', user=staff)
+        self.assertIn('action=currency_change outcome=denied user_id={}'.format(staff.pk), logs.output[0])
         with self.assertRaises(PermissionDenied):
             services.preview_currency_change('EUR', staff)
         self.assertEqual(Setting.current().currency, 'USD')
