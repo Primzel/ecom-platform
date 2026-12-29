@@ -1,5 +1,7 @@
 """The eggs checkout and confirmation pages show every money figure, and the rows add up to the total charged."""
+import re
 from decimal import Decimal as D
+from html import unescape
 from types import SimpleNamespace
 from unittest import mock
 
@@ -247,3 +249,67 @@ class AccountPageTests(EggsTemplateTestCase):
         self.assertIn('Your wish list is empty.', html)
         self.assertIn('<h1 class="h3 text-light mb-0">ACME-TEST list</h1>', html)
         self.assertIn('breadcrumb-light eggs-breadcrumbs', html)
+
+
+class OrderHistoryFilterTests(EggsTemplateTestCase):
+    def render_list(self, data=None, orders=()):
+        from oscar.apps.customer.forms import OrderSearchForm
+        form = OrderSearchForm(data) if data is not None else OrderSearchForm()
+        if data is not None:
+            form.is_valid()
+        return self.render('oscar/customer/order/order_list.html',
+                           {'form': form, 'orders': list(orders), 'active_tab': 'orders', 'page_title': 'Order History'},
+                           path='/accounts/orders/')
+
+    def order(self):
+        from datetime import datetime, timezone as tz
+        return SimpleNamespace(number='ACME-TEST-100001', num_items=3, total_incl_tax=D('17.79'), currency='USD',
+                               status='Pending', date_placed=datetime(2026, 12, 29, tzinfo=tz.utc))
+
+    def test_filter_uses_native_date_inputs_and_keeps_the_values(self):
+        html = self.render_list({'date_from': '2026-12-01', 'date_to': '2026-12-31', 'order_number': ''},
+                                [self.order()])
+        self.assertIn('type="date" name="date_from" id="id_date_from" value="2026-12-01"', html)
+        self.assertIn('type="date" name="date_to" id="id_date_to" value="2026-12-31"', html)
+        self.assertNotIn('data-toggle="datetimepicker"', html)  # the plugin Eggs doesn't load
+        self.assertIn('$17.79', html)
+        self.assertIn('ACME-TEST-100001', html)
+        self.assertIn('Reset', html)
+
+    def test_empty_filter_shows_the_form_error(self):
+        html = self.render_list({'date_from': '', 'date_to': '', 'order_number': ''}, [self.order()])
+        self.assertIn('At least one field is required.', html)
+
+    def test_no_match_and_no_orders_have_their_own_messages(self):
+        self.assertIn('No orders match your search.',
+                      self.render_list({'date_from': '2025-01-01', 'date_to': '', 'order_number': ''}))
+        html = self.render_list()
+        self.assertIn("You haven't placed any orders.", html)
+        self.assertNotIn('data-order-filter', html)
+
+
+class AccountMenuNameTests(EggsTemplateTestCase):
+    """The account menu header: full name with the email under it, else the email (or username) alone."""
+
+    def header(self, **user):
+        from types import SimpleNamespace as NS
+        fields = {'is_authenticated': True, 'is_anonymous': False, 'first_name': '', 'last_name': '', 'email': '',
+                  'username': ''}
+        fields.update({k: v for k, v in user.items() if k != 'full_name'})
+        u = NS(**fields)
+        u.get_full_name = lambda: user.get('full_name', '')
+        html = self.render('oscar/customer/order/order_list.html',
+                           {'form': None, 'orders': [], 'active_tab': 'orders', 'user': u},
+                           path='/accounts/orders/')
+        return {k: unescape(v).strip() for k, v in
+                re.findall(r'data-account="(\w+)">([^<]*)<', html)}
+
+    def test_full_name_with_email_below(self):
+        self.assertEqual(self.header(full_name='ACME-TEST Shopper', email='acme-test-qa@example.test'),
+                         {'name': 'ACME-TEST Shopper', 'email': 'acme-test-qa@example.test'})
+
+    def test_no_name_shows_the_email_once(self):
+        self.assertEqual(self.header(email='acme-test-qa@example.test'), {'name': 'acme-test-qa@example.test'})
+
+    def test_no_name_or_email_shows_the_username(self):
+        self.assertEqual(self.header(username='acme-test-qa'), {'name': 'acme-test-qa'})

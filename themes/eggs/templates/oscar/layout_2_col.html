@@ -24,7 +24,11 @@ main content area to split it into a sidebar and a content block
                 <div class="px-4 mb-4">
                     <div class="media align-items-center">
                         <div class="media-body pl-3">
-                            <h3 class="font-size-base mb-0">{{ user.first_name }} {{ user.last_name }}</h3><span class="text-accent font-size-sm">{{ user.email }}</span>
+                            {% comment %}The shopper's full name when they gave one, with their email under it; otherwise the email (or username) alone, so the heading is never blank.{% endcomment %}
+                            {% with full_name=user.get_full_name %}
+                            <h3 class="font-size-base mb-0 text-break" data-account="name">{% firstof full_name user.email user.username %}</h3>
+                            {% if full_name and user.email %}<span class="text-accent font-size-sm text-break" data-account="email">{{ user.email }}</span>{% endif %}
+                            {% endwith %}
                         </div>
                     </div>
                 </div>
