@@ -472,3 +472,56 @@ class AuthPageTests(EggsTemplateTestCase):
         self.assertIn('href="/accounts/profile/">Cancel<', html)
         self.assertNotIn('window.history.go(-1)', html)
         self.assertGreaterEqual(html.count('invalid-feedback d-block'), 2)
+
+
+class NotificationAndAlertPageTests(EggsTemplateTestCase):
+    def notification(self, pk, subject, read=True, location='Inbox'):
+        from datetime import datetime, timezone as tz
+        return SimpleNamespace(pk=pk, id=pk, subject=subject, body='ACME-TEST body', is_read=read, location=location,
+                               sender=None, date_sent=datetime(2026, 12, 29, tzinfo=tz.utc))
+
+    def render_inbox(self, notifications, list_type='inbox'):
+        return self.render('oscar/communication/notifications/list.html',
+                           {'notifications': notifications, 'list_type': list_type, 'active_tab': 'notifications'},
+                           path='/accounts/notifications/inbox/')
+
+    def test_each_row_has_its_own_archive_and_delete_form(self):
+        html = self.render_inbox([self.notification(7, 'ACME-TEST shipped', read=False),
+                                  self.notification(8, 'ACME-TEST welcome')])
+        for pk in (7, 8):
+            for action in ('archive', 'delete'):
+                form = re.search(r'<form id="notification-%s-%s"[^>]*>(.*?)</form>' % (action, pk), html, re.S)
+                self.assertIsNotNone(form, (action, pk))
+                self.assertIn('action="/accounts/notifications/update/"', form.group(0))
+                self.assertIn('name="selected_notification" value="%s"' % pk, form.group(1))
+                self.assertIn('name="action" value="%s"' % action, form.group(1))
+                self.assertIn('form="notification-%s-%s"' % (action, pk), html)
+        self.assertEqual(html.count('data-notification-unread'), 1)
+        self.assertNotIn('fa-envelope', html)
+        self.assertNotIn('data-behaviours', html)
+
+    def test_archive_tab_has_no_archive_actions_and_empty_states_say_so(self):
+        html = self.render_inbox([self.notification(9, 'ACME-TEST old', location='Archive')], list_type='archive')
+        self.assertNotIn('notification-archive-9', html)
+        self.assertIn('notification-delete-9', html)
+        self.assertIn("You're all caught up.", self.render_inbox([]))
+        self.assertIn('No archived notifications.', self.render_inbox([], list_type='archive'))
+
+    def test_alerts_show_status_and_only_cancellable_ones_have_cancel(self):
+        from datetime import datetime, timezone as tz
+        product = SimpleNamespace(is_public=True, get_title=lambda: 'ACME-TEST Widget',
+                                  get_absolute_url=lambda: '/catalogue/acme-test-widget_1/')
+        alerts = [SimpleNamespace(pk=1, product=product, status='Active', can_be_cancelled=True,
+                                  date_created=datetime(2026, 12, 29, tzinfo=tz.utc)),
+                  SimpleNamespace(pk=2, product=product, status='Cancelled', can_be_cancelled=False,
+                                  get_status_display=lambda: 'Cancelled',
+                                  date_created=datetime(2026, 12, 29, tzinfo=tz.utc))]
+        html = self.render('oscar/customer/alerts/alert_list.html', {'alerts': alerts, 'active_tab': 'alerts'},
+                           path='/accounts/alerts/')
+        self.assertIn('badge badge-success', html)
+        self.assertEqual(html.count('Cancel alert'), 1)
+        self.assertIn('href="/accounts/alerts/cancel/1/?next=/accounts/alerts/"', html)
+        self.assertIn('href="/catalogue/acme-test-widget_1/"', html)
+        empty = self.render('oscar/customer/alerts/alert_list.html', {'alerts': [], 'active_tab': 'alerts'},
+                            path='/accounts/alerts/')
+        self.assertIn('data-alerts="empty"', empty)

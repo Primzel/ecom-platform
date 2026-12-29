@@ -1,0 +1,46 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load i18n %}
+
+{% block tabcontent %}
+{% comment %}
+    Oscar's alert list: product (linked when public), status, date, and Oscar's cancel link for alerts that can still
+    be cancelled. Status is a badge with a short explanation; long product names are clamped instead of stretching
+    the row.
+{% endcomment %}
+{% if not alerts %}
+<div class="text-center py-5" data-alerts="empty">
+    <i class="czi-bell h1 d-block text-muted mb-3"></i>
+    <h3 class="h5">{% trans "No product alerts." %}</h3>
+    <p class="font-size-sm text-muted mb-0">{% trans "On an out-of-stock product, choose \"Notify me\" and we'll email you when it's back." %}</p>
+</div>
+{% else %}
+<form method="post" id="alerts_form">
+    {% csrf_token %}
+    <ul class="list-unstyled border-top mb-3" data-alerts="list">
+        {% for alert in alerts %}
+        <li class="d-sm-flex align-items-center border-bottom py-3" data-alert="{{ alert.pk }}">
+            <div class="flex-grow-1 min-width-0 pr-sm-3 mb-2 mb-sm-0">
+                {% with product=alert.product %}
+                <div class="font-weight-medium text-break" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="{{ product.get_title }}">
+                    {% if product.is_public %}<a class="nav-link-style" href="{{ product.get_absolute_url }}">{{ product.get_title }}</a>{% else %}{{ product.get_title }}{% endif %}
+                </div>
+                {% endwith %}
+                <div class="font-size-sm text-muted">
+                    {% if alert.status == 'Active' %}<span class="badge badge-success mr-2">{% trans "Active" %}</span>{% trans "We'll email you when it's back in stock." %}
+                    {% elif alert.status == 'Unconfirmed' %}<span class="badge badge-warning mr-2">{% trans "Not confirmed" %}</span>{% trans "Confirm it with the link we emailed you." %}
+                    {% elif alert.status == 'Closed' %}<span class="badge badge-secondary mr-2">{% trans "Sent" %}</span>{% trans "We've told you it's back in stock." %}
+                    {% else %}<span class="badge badge-secondary mr-2">{{ alert.get_status_display|default:alert.status }}</span>
+                    {% endif %}
+                    <span class="d-block d-md-inline ml-md-2">{% blocktrans with date=alert.date_created|date:"DATE_FORMAT" %}Created {{ date }}{% endblocktrans %}</span>
+                </div>
+            </div>
+            {% if alert.can_be_cancelled %}
+            <a class="btn btn-outline-danger btn-sm flex-shrink-0" href="{% url 'customer:alerts-cancel-by-pk' pk=alert.pk %}?next={% url 'customer:alerts-list' %}">{% trans "Cancel alert" %}</a>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% include "oscar/partials/pagination.html" %}
+</form>
+{% endif %}
+{% endblock tabcontent %}
