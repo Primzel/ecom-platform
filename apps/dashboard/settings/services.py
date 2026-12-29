@@ -13,10 +13,18 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.mail import EmailMessage
 from django.db import IntegrityError, connection, transaction
 from django.utils.translation import gettext as _, gettext_lazy
+from oscar.core.loading import get_model
 
 from apps.dashboard.ajax import ActionError, ConflictError, InvalidData, form_errors
+from apps.dashboard.settings.currency import currency_factor, is_available, store_currency
 from apps.dashboard.settings.forms import EDITABLE_FIELDS, SettingDataForm
 from apps.dashboard.settings.models import DEFAULT_LOGO_SIZE, Setting
+from apps.payment.models import PaymentMethod
+from primzel.payment_gateways.currencies import gateway_supports
+
+Basket = get_model('basket', 'Basket')
+Line = get_model('basket', 'Line')
+StockRecord = get_model('partner', 'StockRecord')
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger('primzel.audit')
@@ -48,11 +56,21 @@ def _require_staff(user):
         raise PermissionDenied
 
 
+def _require_superuser(user, action):
+    """Changing the currency relabels every price and payment method in the store: store administrators only.
+    Refusals are logged."""
+    if user is None or not (user.is_authenticated and user.is_active and user.is_staff and user.is_superuser):
+        audit_logger.warning('settings_audit action=%s outcome=denied user_id=%s schema=%s', action,
+                             getattr(user, 'pk', None), connection.schema_name)
+        raise PermissionDenied
+
+
 def serialize(setting):
     """What the settings page shows. `version` is None until the store's settings are first saved."""
     if setting is None:
         return {'version': None, 'store_name': '', 'tagline': '', 'logo_url': None,
-                'logo_size': DEFAULT_LOGO_SIZE, 'store_from_email': '', 'store_phone_number': ''}
+                'logo_size': DEFAULT_LOGO_SIZE, 'store_from_email': '', 'store_phone_number': '',
+                'currency': store_currency()}
     return {
         'version': setting.version,
         'store_name': setting.store_name,
@@ -61,6 +79,7 @@ def serialize(setting):
         'logo_size': setting.logo_size,
         'store_from_email': setting.store_from_email or '',
         'store_phone_number': setting.store_phone_number or '',
+        'currency': setting.currency,
     }
 
 
@@ -184,3 +203,83 @@ def send_test_email(user):
         raise ActionError(_("Couldn't send the test email."))
     audit('test_email_sent', user)
     return user.email
+
+
+# Baskets a shopper can still change. Frozen baskets are mid-payment: they finish in the currency they started in.
+RELABELLED_BASKET_STATUSES = (Basket.OPEN, Basket.SAVED)
+
+
+def _check_currency(code):
+    if not is_available(code):
+        raise InvalidData({'currency': [_('Choose a currency from the list.')]})
+
+
+def _currency_plan(code):
+    """What a change to `code` touches in this store. Reads only."""
+    methods = list(PaymentMethod.objects.select_related('payment_gateway').defer('secret_key', 'signing_secret_key')
+                   .order_by('pk'))
+    deactivated = [m for m in methods if m.is_active and not gateway_supports(m.payment_gateway.slug, code)]
+    return {
+        'stockrecords': StockRecord.objects.exclude(price_currency=code).count(),
+        'basket_lines': Line.objects.filter(basket__status__in=RELABELLED_BASKET_STATUSES)
+                                    .exclude(price_currency=code).count(),
+        'methods': methods,
+        'deactivated': deactivated,
+    }
+
+
+def preview_currency_change(code, user):
+    """What changing the store currency to `code` would do, for the confirmation step. Changes nothing."""
+    _require_superuser(user, 'currency_preview')
+    _check_currency(code)
+    plan = _currency_plan(code)
+    return {
+        'currency': code,
+        'factor': currency_factor(code),
+        'stockrecords': plan['stockrecords'],
+        'basket_lines': plan['basket_lines'],
+        'payment_methods': len(plan['methods']),
+        'deactivated': [{'id': m.pk, 'title': m.title} for m in plan['deactivated']],
+    }
+
+
+def change_store_currency(code, version, user):
+    """Relabel the store to `code`: amounts keep their numbers, only the currency changes. Prices, the lines of open
+    and saved baskets, and payment methods (currency and minor-unit factor) all change in one transaction. Payment
+    methods whose gateway can't charge in `code` are switched off. Orders and frozen baskets are never changed.
+    Returns a summary of what changed."""
+    _require_superuser(user, 'currency_change')
+    _check_currency(code)
+    if version is None:
+        raise ActionError(_('Save the store name before changing the currency.'))
+    factor = currency_factor(code)
+    with transaction.atomic():
+        setting = _lock_current(version)
+        if setting.currency == code:
+            return setting, None
+        old = setting.currency
+        stockrecords = StockRecord.objects.exclude(price_currency=code).update(price_currency=code)
+        basket_lines = (Line.objects.filter(basket__status__in=RELABELLED_BASKET_STATUSES)
+                        .exclude(price_currency=code).update(price_currency=code))
+        deactivated = []
+        # Lock only this store's rows, not the shared gateway rows they join. Keys are deferred: never decrypted.
+        methods = list(PaymentMethod.objects.select_for_update(of=('self',)).select_related('payment_gateway')
+                       .defer('secret_key', 'signing_secret_key').order_by('pk'))
+        for method in methods:
+            fields = ['price_currency', 'currency_factory']
+            method.price_currency, method.currency_factory = code, factor
+            if method.is_active and not gateway_supports(method.payment_gateway.slug, code):
+                method.is_active = False
+                fields.append('is_active')
+                deactivated.append(method.pk)
+            method.save(update_fields=fields)  # never rewrites the encrypted keys
+        setting.currency = code
+        setting.save(update_fields=['currency', 'updated_at'])
+    summary = {'stockrecords': stockrecords, 'basket_lines': basket_lines, 'payment_methods': len(methods),
+               'deactivated': deactivated}
+    # Codes, counts and ids only: never prices or keys.
+    audit_logger.info('settings_audit action=currency_changed from=%s to=%s stockrecords=%s basket_lines=%s '
+                      'payment_methods=%s deactivated=%s user_id=%s schema=%s', old, code, stockrecords,
+                      basket_lines, len(methods), ','.join(map(str, deactivated)) or '-', getattr(user, 'pk', None),
+                      connection.schema_name)
+    return setting, summary

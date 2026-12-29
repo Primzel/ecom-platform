@@ -26,7 +26,8 @@
     var data = $(element).data();
     this.$root = $(element);
     this.strings = strings;
-    this.urls = {data: data.dataUrl, save: data.saveUrl, logo: data.logoUrl, testEmail: data.testEmailUrl};
+    this.urls = {data: data.dataUrl, save: data.saveUrl, logo: data.logoUrl, testEmail: data.testEmailUrl,
+                 currency: data.currencyUrl, currencyPreview: data.currencyPreviewUrl};
     this.csrf = this.$root.find('input[name=csrfmiddlewaretoken]').val();
     this.$form = this.$root.find('[data-role=form]');
     this.$toast = this.find('toast');
@@ -159,6 +160,14 @@
     this.button('test-email').prop('disabled', dirty || !hasSettings);
     this.find('test-hint').text(dirty ? this.strings.testUnsaved : '');
     this.renderPreview();
+    this.renderCurrency();
+  };
+
+  StoreSettings.prototype.renderCurrency = function () {
+    var saved = this.saved || {};
+    this.find('currency-current').text(saved.currency || '');
+    var $select = this.find('currency-select');
+    if ($select.length && !this.currencyTouched && saved.currency) { $select.val(saved.currency); }
   };
 
   StoreSettings.prototype.renderPreview = function () {
@@ -262,6 +271,67 @@
     });
   };
 
+  /* ---------- currency ---------- */
+
+  /* Asks the server what the change would touch and shows it for confirmation. Nothing is saved yet. */
+  StoreSettings.prototype.previewCurrency = function () {
+    var self = this;
+    var code = this.find('currency-select').val();
+    this.clearErrors();
+    this.hideCurrencyPreview();
+    if (!this.saved || !this.saved.version) { this.toast(this.strings.currencySaveFirst, 'warning'); return; }
+    if (code === this.saved.currency) {
+      this.toast(format(this.strings.currencyUnchanged, {currency: code}), 'info');
+      return;
+    }
+    this.enqueue(function () {
+      return $.getJSON(self.urls.currencyPreview, {code: code})
+        .done(self.safe(function (data) { self.showCurrencyPreview(data); }))
+        .fail(self.safe(function (xhr) { self.handleError(xhr); }));
+    });
+  };
+
+  StoreSettings.prototype.showCurrencyPreview = function (data) {
+    var strings = this.strings;
+    var $list = this.find('currency-preview-list').empty();
+    var $off = this.find('currency-deactivated-list').empty();
+    [format(strings.previewPrices, {count: data.stockrecords}),
+     format(strings.previewBaskets, {count: data.basket_lines}),
+     format(strings.previewMethods, {count: data.payment_methods, currency: data.currency, factor: data.factor}),
+     strings.previewOrders].forEach(function (line) { $list.append($('<li>').text(line)); });
+    data.deactivated.forEach(function (method) { $off.append($('<li>').text(method.title)); });
+    this.find('currency-deactivated-text').text(format(strings.previewDeactivated, {currency: data.currency}));
+    this.find('currency-deactivated').prop('hidden', !data.deactivated.length);
+    this.pendingCurrency = data.currency;
+    this.find('currency-preview').prop('hidden', false);
+  };
+
+  StoreSettings.prototype.hideCurrencyPreview = function () {
+    this.pendingCurrency = null;
+    this.find('currency-preview').prop('hidden', true);
+  };
+
+  /* Saves the previewed currency. Only the version and the currency change, so unsaved typing is kept. */
+  StoreSettings.prototype.changeCurrency = function () {
+    var self = this;
+    var code = this.pendingCurrency;
+    if (!code) { return; }
+    this.button('confirm-currency').prop('disabled', true);
+    this.enqueue(function () {
+      return self.send(self.urls.currency, {code: code, version: self.saved.version})
+        .done(self.safe(function (data) {
+          self.saved.version = data.version;
+          self.saved.currency = data.currency;
+          self.currencyTouched = false;
+          self.hideCurrencyPreview();
+          self.update();
+          self.toast(format(self.strings.currencyChanged, {currency: data.currency}), 'success');
+        }))
+        .fail(self.safe(function (xhr) { self.handleError(xhr); }))
+        .always(self.safe(function () { self.button('confirm-currency').prop('disabled', false); }));
+    });
+  };
+
   /* ---------- feedback ---------- */
 
   StoreSettings.prototype.handleError = function (xhr) {
@@ -319,6 +389,13 @@
     this.$root.on('click', '[data-action=choose-logo]', function () { $file.trigger('click'); });
     this.$root.on('click', '[data-action=remove-logo]', function () { self.removeLogo(); });
     this.$root.on('click', '[data-action=test-email]', function () { self.sendTestEmail(); });
+    this.$root.on('click', '[data-action=preview-currency]', function () { self.previewCurrency(); });
+    this.$root.on('click', '[data-action=confirm-currency]', function () { self.changeCurrency(); });
+    this.$root.on('click', '[data-action=cancel-currency]', function () { self.hideCurrencyPreview(); });
+    this.find('currency-select').on('change', function () {
+      self.currencyTouched = true;
+      self.hideCurrencyPreview();  // a preview is only valid for the currency it was made for
+    });
     $file.on('change', function () {
       self.uploadLogo(this.files[0]);
       this.value = '';

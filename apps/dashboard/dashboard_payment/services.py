@@ -10,6 +10,7 @@ from django.db import connection, transaction
 from oscar.core.loading import get_model
 
 from apps.checkout.gateways import enabled_gateway_slugs
+from primzel.payment_gateways.currencies import gateway_supports
 
 PaymentMethod = get_model('payment', 'PaymentMethod')
 
@@ -21,6 +22,10 @@ CHANGE_PERM = 'payment.change_paymentmethod'
 
 class GatewayNotAllowed(Exception):
     """The store's tier does not allow this method's gateway, or the gateway is switched off."""
+
+
+class CurrencyNotSupported(Exception):
+    """The method's gateway can't charge in the method's (the store's) currency."""
 
 
 def user_can(user, perm):
@@ -74,6 +79,9 @@ def set_active(user, method_id, active):
     if active and not gateway_allowed(method):
         _denied(action, user, 'gateway_not_allowed', method.pk)
         raise GatewayNotAllowed
+    if active and not gateway_supports(method.payment_gateway.slug, method.price_currency):
+        _denied(action, user, 'currency_not_supported', method.pk)
+        raise CurrencyNotSupported
     if method.is_active != active:
         method.is_active = active
         method.save(update_fields=['is_active'])

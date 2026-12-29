@@ -5,6 +5,7 @@ from django.utils.translation import gettext_lazy as _
 from oscar.core.loading import get_model
 
 from apps.checkout.gateways import enabled_gateway_slugs
+from apps.dashboard.settings.currency import currency_factor, store_currency
 
 PaymentMethod = get_model('payment', 'PaymentMethod')
 AvailablePaymentGateway = get_model('payment_gateways', 'AvailablePaymentGateway')
@@ -50,6 +51,15 @@ class PaymentMethodForm(forms.ModelForm):
         # Compare against the stored value instead, so audit field names are accurate.
         self.fields['price_currency'].show_hidden_initial = False
         self.is_new = self.instance.pk is None
+        # A basket has one currency, so every method charges in the store's. It changes from Store settings.
+        currency = self.fields['price_currency']
+        currency.disabled = True
+        currency.help_text = _('Your store currency. Change it in Store settings.')
+        if self.is_new:
+            code = store_currency()
+            self.instance.price_currency = code
+            self.initial['price_currency'] = code
+            self.initial['currency_factory'] = currency_factor(code)
         self.fields['secret_key'].label = _('Secret key')
         self.fields['signing_secret_key'].label = _('Signing secret key')
         gateway = self.fields['payment_gateway']

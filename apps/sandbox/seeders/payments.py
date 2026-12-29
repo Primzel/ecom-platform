@@ -6,8 +6,7 @@ and stays inactive. Live-looking keys are refused. Values are never printed.
 """
 import os
 
-from django.conf import settings
-
+from apps.dashboard.settings.currency import store_currency
 from apps.payment.models import PaymentMethod
 from apps.sandbox import guards, scenarios
 from apps.sandbox.manifest import NEEDS_KEYS, OK
@@ -91,7 +90,7 @@ class PaymentsSeeder(Seeder):
             elif not configured:
                 credentials = placeholders(gateway.slug)
         values = dict(credentials, payment_gateway=gateway,
-                      price_currency=scenario.get('currency', settings.OSCAR_DEFAULT_CURRENCY),
+                      price_currency=scenario.get('currency') or store_currency(),
                       currency_factory=scenario.get('factor', 1), charges=scenario.get('charges', 0),
                       is_active=scenario['active'] and configured and sandbox_endpoint_ok(scenario))
         if method is None:
