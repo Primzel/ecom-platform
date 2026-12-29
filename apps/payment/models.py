@@ -2,8 +2,8 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from oscar.apps.payment.models import *  # noqa isort:skip
-from oscar.core.utils import get_default_currency
 
+from apps.dashboard.settings.currency import store_currency
 from apps.payment.crypto import EncryptedTextField
 
 
@@ -15,7 +15,7 @@ class PaymentMethod(models.Model):
     secret_key = EncryptedTextField(blank=False, null=False, help_text=_('Secret key'))
     signing_secret_key = EncryptedTextField(help_text=_('Signing secret key'), blank=True, null=True)
     price_currency = models.CharField(
-        _("Currency"), max_length=12, default=get_default_currency)
+        _("Currency"), max_length=12, default=store_currency)
     currency_factory = models.IntegerField(
         default=1,
         help_text=_('1 Dollar = 100 cents (1 dollar x Currency Factor(100) = 100)'),

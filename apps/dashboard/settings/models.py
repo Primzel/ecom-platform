@@ -7,6 +7,9 @@ from django.core.validators import RegexValidator
 from django.db import connection, models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
+from oscar.core.utils import get_default_currency
+
+from apps.dashboard.settings.currency import validate_currency
 
 from apps.mail.models import MailServerFields
 
@@ -78,6 +81,9 @@ class Setting(models.Model):
     store_phone_number = models.CharField(max_length=50, verbose_name=_('Store support contact number.'), null=True,
                                           blank=True, validators=[validate_phone],
                                           help_text=_("Shown in the storefront's top bar."))
+    # Changed only through services.change_store_currency, which relabels the store's prices and payment methods.
+    currency = models.CharField(max_length=3, verbose_name=_('Store currency'), default=get_default_currency,
+                                validators=[validate_currency])
     is_active = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)
 

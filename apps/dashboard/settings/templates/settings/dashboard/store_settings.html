@@ -24,7 +24,9 @@
      data-data-url="{% url 'dashboard:store_settings:store-settings-data' %}"
      data-save-url="{% url 'dashboard:store_settings:store-settings' %}"
      data-logo-url="{% url 'dashboard:store_settings:store-settings-logo' %}"
-     data-test-email-url="{% url 'dashboard:store_settings:store-settings-test-email' %}">
+     data-test-email-url="{% url 'dashboard:store_settings:store-settings-test-email' %}"
+     data-currency-url="{% url 'dashboard:store_settings:store-settings-currency' %}"
+     data-currency-preview-url="{% url 'dashboard:store_settings:store-settings-currency-preview' %}">
     {% csrf_token %}
 
     <div class="alert settings-toast" data-role="toast" role="status" aria-live="polite"></div>
@@ -125,6 +127,41 @@
                 </div>
                 <div class="invalid-feedback d-block mb-3" data-error-for="__all__"></div>
             </form>
+
+            {# Outside the form: a currency change saves on its own, after a preview, and never with the Save bar. #}
+            <div class="card mb-3" data-role="currency-card">
+                <div class="card-header">{% trans "Store currency" %}</div>
+                <div class="card-body">
+                    <p class="mb-2">{% trans "Prices, baskets and payment methods use" %} <strong data-role="currency-current"></strong>.</p>
+                    {% if can_change_currency %}
+                        <div class="form-row align-items-end">
+                            <div class="col-sm-7 mb-2">
+                                <label for="store-currency">{% trans "New currency" %}</label>
+                                <select id="store-currency" class="form-control" data-role="currency-select">
+                                    {% for code, name in currencies %}
+                                        <option value="{{ code }}">{{ code }} — {{ name }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-sm-5 mb-2">
+                                <button type="button" class="btn btn-outline-primary" data-action="preview-currency">{% trans "Change currency…" %}</button>
+                            </div>
+                        </div>
+                        <div class="invalid-feedback d-block" data-error-for="currency"></div>
+                        <div class="alert alert-warning mt-2 mb-0" data-role="currency-preview" hidden>
+                            <ul class="mb-2 pl-3" data-role="currency-preview-list"></ul>
+                            <div data-role="currency-deactivated" hidden>
+                                <p class="mb-1" data-role="currency-deactivated-text"></p>
+                                <ul class="mb-2 pl-3" data-role="currency-deactivated-list"></ul>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-warning" data-action="confirm-currency">{% trans "Change currency" %}</button>
+                            <button type="button" class="btn btn-sm btn-link" data-action="cancel-currency">{% trans "Cancel" %}</button>
+                        </div>
+                    {% else %}
+                        <p class="small text-muted mb-0" data-role="currency-readonly">{% trans "Only store administrators can change the currency." %}</p>
+                    {% endif %}
+                </div>
+            </div>
 
             {% if can_manage_mail %}
             <form class="card mb-3" data-role="mail" data-mail-url="{% url 'dashboard:store_settings:store-settings-mail' %}" novalidate>

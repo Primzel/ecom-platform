@@ -1,5 +1,6 @@
 from apps.dashboard.dashboard_payment.forms import PaymentMethodForm, allowed_gateways
 from apps.dashboard.dashboard_payment.tests.utils import make_gateway, make_method
+from apps.dashboard.settings.tests.utils import make_setting
 from apps.subscriptions.tests.utils import SubscriptionTestCase, make_tier, set_value, subscribe
 
 VALID = {'title': 'ACME-TEST Card', 'publishable_key': 'pk_test_FAKE_1111', 'secret_key': 'sk_test_FAKE_1111wxyz',
@@ -42,17 +43,28 @@ class PaymentMethodFormTests(SubscriptionTestCase):
         self.assertIn('secret_key', form.errors)
 
     def test_validation_rules(self):
-        for field, value in (('charges', '-1'), ('currency_factory', '0'), ('price_currency', 'GB'),
-                             ('price_currency', 'gbp1')):
+        for field, value in (('charges', '-1'), ('currency_factory', '0')):
             with self.subTest(field=field, value=value):
                 form = self.form(dict(VALID, payment_gateway=self.stripe.pk, **{field: value}))
                 self.assertFalse(form.is_valid())
                 self.assertIn(field, form.errors)
 
-    def test_currency_is_upper_cased(self):
-        form = self.form(dict(VALID, payment_gateway=self.stripe.pk, price_currency='usd'))
+    def test_new_methods_charge_in_the_store_currency_whatever_is_posted(self):
+        make_setting(currency='JPY')
+        form = self.form(None)
+        self.assertTrue(form.fields['price_currency'].disabled)
+        self.assertEqual(form.initial['price_currency'], 'JPY')
+        self.assertEqual(form.initial['currency_factory'], 1)
+        form = self.form(dict(VALID, payment_gateway=self.stripe.pk, price_currency='EUR'))
         self.assertTrue(form.is_valid(), form.errors)
-        self.assertEqual(form.cleaned_data['price_currency'], 'USD')
+        self.assertEqual(form.save().price_currency, 'JPY')
+
+    def test_edit_cannot_change_the_currency(self):
+        method = make_method('stripe', price_currency='JPY', currency_factory=1)
+        form = self.form(dict(VALID, secret_key='', price_currency='EUR', currency_factory='1'), instance=method)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.save().price_currency, 'JPY')
+        self.assertNotIn('price_currency', form.changed_field_names())
 
     def test_blank_secret_on_edit_keeps_value(self):
         method = make_method('stripe', signing_secret_key='whsec_test_FAKE_9999')

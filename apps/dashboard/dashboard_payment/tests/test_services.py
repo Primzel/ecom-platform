@@ -1,3 +1,5 @@
+from unittest import mock
+
 from django.core.exceptions import PermissionDenied
 
 from apps.dashboard.dashboard_payment import services
@@ -64,6 +66,17 @@ class ServiceTests(SubscriptionTestCase):
         method = make_method('paypal')
         with self.assertLogs('primzel.audit', 'WARNING'), self.assertRaises(services.GatewayNotAllowed):
             services.set_active(self.editor, method.pk, True)
+        method.refresh_from_db()
+        self.assertFalse(method.is_active)
+
+    def test_activate_gateway_that_cannot_take_the_currency_is_refused(self):
+        method = make_method('easypaisa', price_currency='EUR')
+        # The tier allows it: only the currency check is under test.
+        with mock.patch.object(services, 'gateway_allowed', return_value=True), \
+                self.assertLogs('primzel.audit', 'WARNING') as logs, \
+                self.assertRaises(services.CurrencyNotSupported):
+            services.set_active(self.editor, method.pk, True)
+        self.assertIn('reason=currency_not_supported', logs.output[0])
         method.refresh_from_db()
         self.assertFalse(method.is_active)
 

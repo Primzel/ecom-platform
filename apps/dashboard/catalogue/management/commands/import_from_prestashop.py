@@ -1,11 +1,11 @@
 import os
 from urllib.parse import urlparse
 
-from django.conf import settings
 from django.core.management import BaseCommand, CommandError
 from django.db import connection
 from django_tenants.utils import get_public_schema_name
 
+from apps.dashboard.settings.currency import store_currency
 from apps.subscriptions.guards import FeatureDisabled, require_feature
 from utils.prestashop.admin_api import AdminApiClient
 from utils.prestashop.client import PrestaShopClient, PrestaShopError
@@ -32,7 +32,7 @@ class Command(BaseCommand):
         parser.add_argument('--language', type=int, default=1, help='Webservice language id (default: 1)')
         parser.add_argument('--partner', default='PrestaShop', help='Oscar partner for stock records')
         parser.add_argument('--product-class', default='Default', help='Oscar product class for new products')
-        parser.add_argument('--currency', default=None, help='Price currency (default: OSCAR_DEFAULT_CURRENCY)')
+        parser.add_argument('--currency', default=None, help="Price currency (default: the store's currency)")
         parser.add_argument('--skip-images', action='store_true', help='Do not download product images')
         parser.add_argument('--limit', type=int, default=None, help='Import at most this many products')
         parser.add_argument('--dry-run', action='store_true', help='Fetch and map products without writing')
@@ -75,7 +75,7 @@ class Command(BaseCommand):
             source,
             partner_name=options['partner'],
             product_class_name=options['product_class'],
-            currency=options['currency'] or settings.OSCAR_DEFAULT_CURRENCY,
+            currency=options['currency'] or store_currency(),
             import_images=not options['skip_images'],
             limit=options['limit'],
             dry_run=options['dry_run'],

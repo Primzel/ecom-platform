@@ -47,10 +47,11 @@ class AccessTests(ServiceTestCase):
 
 
 class SerializeTests(ServiceTestCase):
+    @override_settings(OSCAR_DEFAULT_CURRENCY='GBP')
     def test_defaults_when_nothing_is_saved(self):
         self.assertEqual(services.serialize(None), {
             'version': None, 'store_name': '', 'tagline': '', 'logo_url': None, 'logo_size': '100x100',
-            'store_from_email': '', 'store_phone_number': ''})
+            'store_from_email': '', 'store_phone_number': '', 'currency': 'GBP'})
 
     def test_saved_values(self):
         setting = make_setting(tagline='ACME-TEST Tagline', logo=True, store_from_email='shop@example.test')

@@ -1,13 +1,15 @@
 """Store settings dashboard page and its JSON endpoints. Staff only."""
+from babel.numbers import get_currency_name
 from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
 from django.shortcuts import render
-from django.utils.translation import gettext as _, gettext_lazy
+from django.utils.translation import get_language, gettext as _, gettext_lazy, to_locale
 from django.views import View
 from oscar.core.loading import get_model
 
 from apps.dashboard.ajax import JsonApiView, StaffRequiredMixin, api_response, error_response
 from apps.dashboard.settings import footer, footer_services, mail_services, services
+from apps.dashboard.settings.currency import available_currencies
 from apps.dashboard.settings.models import FooterSettings, Setting
 
 TEMPLATE = 'settings/dashboard/store_settings.html'
@@ -40,7 +42,36 @@ def page_strings():
         'mailSaved': _('Email server saved'),
         'mailForbidden': _('You are not allowed to change the email server.'),
         'mailUnsaved': _('You have unsaved email server changes.'),
+        'currencyChanged': _('Store currency changed to %(currency)s'),
+        'currencyUnchanged': _('The store already uses %(currency)s.'),
+        'currencySaveFirst': _('Save the store name before changing the currency.'),
+        'previewPrices': _('%(count)s prices will be relabelled. The amounts stay the same; only the currency changes.'),
+        'previewBaskets': _('%(count)s items in shoppers\' open baskets will be relabelled.'),
+        'previewMethods': _('%(count)s payment methods will switch to %(currency)s (factor %(factor)s).'),
+        'previewDeactivated': _('These payment methods can\'t take %(currency)s and will be turned off:'),
+        'previewOrders': _('Existing orders and checkouts already in payment keep their currency.'),
     }
+
+
+def currency_choices():
+    locale = to_locale(get_language() or 'en')
+    choices = []
+    for code in available_currencies():
+        try:
+            name = get_currency_name(code, locale=locale)
+        except ValueError:  # Babel has no data for this locale
+            name = get_currency_name(code, locale='en')
+        choices.append((code, name))
+    return choices
+
+
+class SuperuserRequiredMixin(StaffRequiredMixin):
+    """Store administrators only. The service checks again (deny by default at both layers)."""
+
+    def dispatch(self, request, *args, **kwargs):
+        if not (request.user.is_authenticated and request.user.is_superuser):
+            raise PermissionDenied
+        return super().dispatch(request, *args, **kwargs)
 
 
 class StoreSettingsView(JsonApiView):
@@ -48,9 +79,13 @@ class StoreSettingsView(JsonApiView):
     http_method_names = ['get', 'post']
 
     def get(self, request):
-        return render(request, TEMPLATE, {'presets': LOGO_PRESETS, 'strings': page_strings(),
-                                          'can_manage_mail': mail_services.can_manage_mail(request.user),
-                                          'security_choices': mail_services.StoreMailSettings.SECURITY_CHOICES})
+        context = {'presets': LOGO_PRESETS, 'strings': page_strings(),
+                   'can_change_currency': request.user.is_superuser,
+                   'can_manage_mail': mail_services.can_manage_mail(request.user),
+                   'security_choices': mail_services.StoreMailSettings.SECURITY_CHOICES}
+        if request.user.is_superuser:
+            context['currencies'] = currency_choices()
+        return render(request, TEMPLATE, context)
 
     def handle(self, request, data):
         return services.serialize(services.save_settings(data, request.user))
@@ -60,7 +95,25 @@ class SettingsDataView(StaffRequiredMixin, View):
     http_method_names = ['get']
 
     def get(self, request):
-        return JsonResponse(services.serialize(Setting.current()))
+        data = services.serialize(Setting.current())
+        data['can_change_currency'] = request.user.is_superuser
+        return JsonResponse(data)
+
+
+class CurrencyPreviewView(SuperuserRequiredMixin, View):
+    """GET ?code=EUR: what changing the store currency would touch. Changes nothing."""
+    http_method_names = ['get']
+
+    def get(self, request):
+        return api_response(lambda: services.preview_currency_change(request.GET.get('code'), request.user))
+
+
+class CurrencyChangeView(SuperuserRequiredMixin, JsonApiView):
+    """POST {code, version}: relabel the store to a new currency."""
+
+    def handle(self, request, data):
+        setting, summary = services.change_store_currency(data.get('code'), data.get('version'), request.user)
+        return dict(services.serialize(setting), can_change_currency=True, summary=summary)
 
 
 class LogoView(StaffRequiredMixin, View):

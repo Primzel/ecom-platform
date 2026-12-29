@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('settings', '0010_footer_settings'),
+        ('settings', '0011_setting_currency'),
     ]
 
     operations = [

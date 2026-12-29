@@ -21,6 +21,8 @@ class SettingsConfig(OscarDashboardConfig):
             path('logo/', views.LogoView.as_view(), name='store-settings-logo'),
             path('mail/', views.MailSettingsView.as_view(), name='store-settings-mail'),
             path('test-email/', views.TestEmailView.as_view(), name='store-settings-test-email'),
+            path('currency/', views.CurrencyChangeView.as_view(), name='store-settings-currency'),
+            path('currency/preview/', views.CurrencyPreviewView.as_view(), name='store-settings-currency-preview'),
             path('footer/', views.FooterSettingsView.as_view(), name='store-settings-footer'),
             path('footer/data/', views.FooterDataView.as_view(), name='store-settings-footer-data'),
         ]
