@@ -13,6 +13,13 @@
     return template.replace(/%\((\w+)\)s/g, function (_, key) { return values[key]; });
   }
 
+  /* Sets a <select>'s value and redraws the select2 widget the dashboard puts on every select, so it shows that
+     value. The namespaced event only reaches select2: the page's own change handlers (which treat a change as the
+     user's choice) do not run. */
+  function setSelect($select, value) {
+    return $select.val(value).trigger('change.select2');
+  }
+
   /* "100x60" -> {width: 100, height: 60}, or null outside 16-600 (the server's rule). */
   function parseSize(value) {
     var match = SIZE.exec(value || '');
@@ -167,7 +174,7 @@
     var saved = this.saved || {};
     this.find('currency-current').text(saved.currency || '');
     var $select = this.find('currency-select');
-    if ($select.length && !this.currencyTouched && saved.currency) { $select.val(saved.currency); }
+    if ($select.length && !this.currencyTouched && saved.currency) { setSelect($select, saved.currency); }
   };
 
   StoreSettings.prototype.renderPreview = function () {
@@ -456,7 +463,7 @@
     this.field('enabled').prop('checked', !!data.enabled);
     this.field('host').val(data.host);
     this.field('port').val(data.port);
-    this.field('security').val(data.security);
+    setSelect(this.field('security'), data.security);
     this.field('username').val(data.username);
     this.field('password').val('');
     this.field('clear_password').prop('checked', false);
@@ -543,7 +550,12 @@
   MailServer.prototype.bind = function () {
     var self = this;
     this.$root.on('input change', 'input, select', function () {
+      var name = this.name;
       $(this).removeClass('is-invalid');
+      // the field's message belongs to the value that was refused, not to what is being typed now
+      self.$root.find('[data-mail-error-for]').filter(function () {
+        return $(this).attr('data-mail-error-for') === name;
+      }).text('');
       self.update();
     });
     this.$root.on('submit', function (event) { event.preventDefault(); self.save(); });
