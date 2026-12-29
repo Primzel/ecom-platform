@@ -13,16 +13,18 @@
 </div>
 {% endfor %}
 {% endif %}
+{% comment %}
+One wrapping row: fields are full width, or two per row when the caller passes
+columns=2 (the checkout address form). Hidden fields stay outside the grid.
+{% endcomment %}
 <div class="row">
 {% for field in form %}
-    {% if forloop.counter|divisibleby:4 == True %}
-        </div>
+    {% if field.is_hidden %}
+    {{ field }}
+    {% else %}
+    <div class="{% if columns == 2 %}col-sm-6{% else %}col-12{% endif %}">
+        {% include 'oscar/partials/form_field.html' with field=field style=style %}
+    </div>
     {% endif %}
-    {% if forloop.counter|divisibleby:4 == True %}
-        <div class="row">
-    {% endif %}
-            <div class="col-sm-4">
-                {% include 'oscar/partials/form_field.html' with field=field style=style %}
-            </div>
 {% endfor %}
 </div>

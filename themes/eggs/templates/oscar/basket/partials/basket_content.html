@@ -3,6 +3,8 @@
 {% load currency_filters %}
 {% load purchase_info_tags %}
 {% load widget_tweaks %}
+{% load static theme_tags %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
 
 
 <div class="container pb-5 mb-2 mb-md-4" id="content_inner">
@@ -13,7 +15,7 @@
             {% include 'oscar/checkout/partials/steps.html' with step=1 %}
             {% include "oscar/partials/alert_messages.html" %}
             <div class="d-flex justify-content-between align-items-center pt-3 pb-2 pb-sm-5 mt-1">
-                <h2 class="h6 text-light mb-0">Products</h2><a class="btn btn-outline-primary btn-sm pl-2"
+                <h2 class="h6 mb-0">{% trans "Products" %}</h2><a class="btn btn-outline-primary btn-sm pl-2"
                                                                href="{{ homepage_url }}"><i
                     class="czi-arrow-left mr-2"></i>Continue shopping</a>
             </div>
@@ -30,9 +32,9 @@
                 <div class="d-sm-flex justify-content-between align-items-center my-4 pb-3 border-bottom">
                     <div class="media media-ie-fix d-block d-sm-flex align-items-center text-center text-sm-left col-sm-10">
                         {% with image=product.primary_image %}
-                        {% oscar_thumbnail image.original "240x240" upscale=False as thumb %}
+                        {% if not image.is_missing %}{% oscar_thumbnail image.original "240x240" upscale=False as thumb %}{% endif %}
                         <a href="{{ product.get_absolute_url }}" class="d-inline-block mx-auto mr-sm-4" style="width: 10rem;">
-                            <img src="{{ thumb.url }}" alt="{{ product.get_title }}"/>
+                            <img src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ product.get_title }}"/>
                         </a>
                         {% endwith %}
                         <div class="media-body pt-2">
@@ -89,6 +91,13 @@
                 {% endwith %}
                 {% endfor %}
             </form>
+            {% else %}
+            <div class="text-center py-5 my-3 border-bottom">
+                <i class="czi-cart h1 d-block text-muted mb-3"></i>
+                <h3 class="h5">{% trans "Your cart is empty" %}</h3>
+                <p class="text-muted mb-4">{% trans "Browse the shop and add something you like." %}</p>
+                <a class="btn btn-primary btn-shadow" href="{{ homepage_url }}">{% trans "Start shopping" %}</a>
+            </div>
             {% endif %}
 
         </section>
@@ -188,9 +197,9 @@
             <div class="col-sm-2">
                 {{ form.id }}
                 {% with image=product.primary_image %}
-                {% oscar_thumbnail image.original "100x100" upscale=False as thumb %}
+                {% if not image.is_missing %}{% oscar_thumbnail image.original "100x100" upscale=False as thumb %}{% endif %}
                 <a href="{{ product.get_absolute_url }}">
-                    <img class="thumbnail" src="{{ thumb.url }}" alt="{{ product.get_title }}"/>
+                    <img class="thumbnail" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ product.get_title }}"/>
                 </a>
                 {% endwith %}
             </div>
@@ -311,9 +320,9 @@
                 <div class="col-sm-2">
                     {{ form.id }}
                     {% with image=form.instance.product.primary_image %}
-                    {% oscar_thumbnail image.original "100x100" upscale=False as thumb %}
+                    {% if not image.is_missing %}{% oscar_thumbnail image.original "100x100" upscale=False as thumb %}{% endif %}
                     <a href="{{ form.instance.product.get_absolute_url }}">
-                        <img class="thumbnail" src="{{ thumb.url }}" alt="{{ form.instance.product.get_title }}">
+                        <img class="thumbnail" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ form.instance.product.get_title }}">
                     </a>
                     {% endwith %}
                 </div>

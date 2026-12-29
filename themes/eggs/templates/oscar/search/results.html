@@ -13,7 +13,7 @@ count and sort order, then the same product cards as the catalogue. Facets, when
 the search backend returns them, go in a sidebar; there is no account sidebar here.
 {% endcomment %}
 {% block content_wrapper %}
-<div class="page-title-overlap bg-dark pt-4">
+<div class="page-title-overlap bg-dark pt-4 eggs-search-band">
     <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
         <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2">
             <nav aria-label="breadcrumb">
@@ -31,34 +31,34 @@ the search backend returns them, go in a sidebar; there is no account sidebar he
 </div>
 
 <div class="container pb-5 mb-2 mb-md-4">
-    {# Toolbar: result count and sort order. The form also carries the query and selected facets. #}
-    <form method="get" class="bg-light box-shadow-lg rounded-lg px-3 px-sm-4 py-3 mb-4 d-flex flex-wrap justify-content-between align-items-center">
+    {# Toolbar in the title band, as in the shop grid: sort order and result count in light text. #}
+    <form method="get" class="d-flex flex-column flex-sm-row justify-content-center justify-content-sm-between align-items-center pt-2 pb-4 pb-sm-5">
         {% for value in selected_facets %}
         <input type="hidden" name="selected_facets" value="{{ value }}" />
         {% endfor %}
         <input type="hidden" name="q" value="{{ search_form.q.value|default:'' }}" />
-        <p class="mb-0 py-1 mr-3 font-size-md">
-            {% if paginator.count %}
-                {% if paginator.num_pages > 1 %}
-                    {% blocktrans with start=page.start_index end=page.end_index num_results=paginator.count %}Found <strong>{{ num_results }}</strong> results, showing <strong>{{ start }}</strong> to <strong>{{ end }}</strong>.{% endblocktrans %}
-                {% else %}
-                    {% blocktrans count num_results=paginator.count %}Found <strong>{{ num_results }}</strong> result.{% plural %}Found <strong>{{ num_results }}</strong> results.{% endblocktrans %}
-                {% endif %}
-            {% else %}
-                {% trans "Found <strong>0</strong> results." %}
-            {% endif %}
-        </p>
         {% if paginator.count %}
-        <div class="form-inline flex-nowrap py-1">
-            <label class="text-muted text-nowrap mr-2 mb-0" for="id_sort_by">{% trans "Sort by" %}:</label>
+        <div class="d-flex flex-nowrap align-items-center mr-sm-3 pb-3 pb-sm-0">
+            <label class="text-light opacity-75 text-nowrap mr-2 mb-0 d-none d-sm-block" for="id_sort_by">{% trans "Sort by" %}:</label>
             <select class="custom-select custom-select-sm" name="sort_by" id="id_sort_by">
                 {% for value, label in search_form.fields.sort_by.choices %}
                 <option value="{{ value }}" {% if search_form.sort_by.value == value %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
-            <noscript><button type="submit" class="btn btn-outline-primary btn-sm ml-2">{% trans "Go" %}</button></noscript>
+            <noscript><button type="submit" class="btn btn-light btn-sm ml-2">{% trans "Go" %}</button></noscript>
         </div>
         {% endif %}
+        <p class="font-size-sm text-light opacity-75 text-center text-sm-right mb-0">
+            {% if paginator.count %}
+                {% if paginator.num_pages > 1 %}
+                    {% blocktrans with start=page.start_index end=page.end_index num_results=paginator.count %}Showing <strong>{{ start }}</strong>–<strong>{{ end }}</strong> of <strong>{{ num_results }}</strong> results{% endblocktrans %}
+                {% else %}
+                    {% blocktrans count num_results=paginator.count %}<strong>{{ num_results }}</strong> result{% plural %}<strong>{{ num_results }}</strong> results{% endblocktrans %}
+                {% endif %}
+            {% else %}
+                {% trans "No results" %}
+            {% endif %}
+        </p>
     </form>
 
     {% include "oscar/partials/alert_messages.html" %}
@@ -66,7 +66,7 @@ the search backend returns them, go in a sidebar; there is no account sidebar he
     <div class="row">
         {% if has_facets %}
         <aside class="col-lg-3 mb-4">
-            <div class="bg-light box-shadow-sm rounded-lg p-4">
+            <div class="cz-sidebar-static rounded-lg box-shadow-lg p-4">
                 <h2 class="h6 mb-3">{% trans "Refine your search" %}</h2>
                 {% for field, data in facet_data.items %}
                 {% if data.results %}

@@ -45,3 +45,13 @@
         justify-content: center;
     }
 }
+
+/* Search: the toolbar stacks on phones, so the title band needs more room for it. */
+@media (max-width: 575.98px) {
+    .eggs-search-band {
+        padding-bottom: 7.5rem;
+    }
+    .eggs-search-band + .container {
+        margin-top: -7rem;
+    }
+}

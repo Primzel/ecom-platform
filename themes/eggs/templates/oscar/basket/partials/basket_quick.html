@@ -4,14 +4,16 @@
 {% load image_tags %}
 {% load i18n %}
 {% load static %}
+{% load static theme_tags %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
 {% if request.basket.num_lines %}
 {% for line in request.basket.all_lines %}
 <div class="widget-cart-item pb-2 border-bottom">
     <div class="media align-items-center">
         {% with image=line.product.primary_image %}
-        {% oscar_thumbnail image.original "64x64" upscale=False as thumb %}
+        {% if not image.is_missing %}{% oscar_thumbnail image.original "64x64" upscale=False as thumb %}{% endif %}
         <a href="{{ line.product.get_absolute_url }}" class="d-block mr-2">
-            <img class="thumbnail" src="{{ thumb.url }}" alt="{{ line.product.get_title }}">
+            <img class="thumbnail rounded" width="64" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ line.product.get_title }}">
         </a>
         {% endwith %}
         <div class="media-body">

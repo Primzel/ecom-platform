@@ -32,7 +32,7 @@
             <i class="czi-card"></i>Payment
         </div>
     </a>
-    <a class="step-item {% if step >= 5 %} active current {% endif %}" href="checkout-review.html">
+    <a class="step-item {% if step >= 5 %} active current {% endif %}" href="{% url 'checkout:preview' %}">
         <div class="step-progress">
             <span class="step-count">5</span>
         </div>
