@@ -10,6 +10,7 @@ from oscar.core.loading import get_model
 from apps.dashboard.settings import currency
 from apps.dashboard.settings.models import Setting
 from apps.dashboard.settings.tests.utils import TenantTestCase, make_setting
+from primzel.payment_gateways.currencies import gateway_supports
 
 backfill = importlib.import_module('apps.dashboard.settings.migrations.0011_setting_currency').backfill_currency
 Partner = get_model('partner', 'Partner')
@@ -80,3 +81,29 @@ class BackfillTests(TenantTestCase):
         make_setting(currency='JPY')
         make_stockrecord('XYZ')
         self.assertEqual(self.run_backfill(), 'GBP')
+
+
+class GatewaySupportTests(SimpleTestCase):
+    def test_easypaisa_is_pkr_only(self):
+        self.assertTrue(gateway_supports('easypaisa', 'PKR'))
+        self.assertFalse(gateway_supports('easypaisa', 'USD'))
+
+    def test_paypal_list(self):
+        self.assertTrue(gateway_supports('paypal', 'EUR'))
+        self.assertFalse(gateway_supports('paypal', 'PKR'))
+
+    def test_any_currency_gateways(self):
+        for slug in ('stripe', 'cod'):
+            with self.subTest(slug=slug):
+                self.assertTrue(gateway_supports(slug, 'KWD'))
+
+    def test_unknown_gateway_supports_nothing(self):
+        self.assertFalse(gateway_supports('acme-test-gateway', 'USD'))
+
+
+class NewRowDefaultTests(TenantTestCase):
+    def test_new_stockrecords_and_payment_methods_use_the_store_currency(self):
+        from apps.dashboard.dashboard_payment.tests.utils import make_method
+        make_setting(currency='PKR')
+        self.assertEqual(StockRecord().price_currency, 'PKR')
+        self.assertEqual(make_method('cod').price_currency, 'PKR')

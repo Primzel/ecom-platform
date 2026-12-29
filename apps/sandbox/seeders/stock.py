@@ -1,7 +1,7 @@
 """Stock records in every availability and price state, from the scenario tables."""
-from django.conf import settings
 from oscar.core.loading import get_model
 
+from apps.dashboard.settings.currency import store_currency
 from apps.sandbox import scenarios
 from apps.sandbox.seeders.base import Seeder
 from apps.sandbox.seeders.catalogue import child_upc
@@ -28,7 +28,7 @@ class StockSeeder(Seeder):
     depends_on = ('catalogue',)
 
     def seed(self, ctx):
-        currency = settings.OSCAR_DEFAULT_CURRENCY
+        currency = store_currency()
         partners = {name: Partner.objects.get_or_create(name=name)[0] for name in scenarios.PARTNERS}
         products = {p.upc: p for p in Product.objects.filter(upc__startswith='ACME-TEST')}
         count = 0

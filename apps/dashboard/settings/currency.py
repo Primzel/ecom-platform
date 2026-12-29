@@ -8,6 +8,8 @@ from functools import lru_cache
 from babel.core import get_global
 from babel.numbers import get_currency_precision, get_territory_currencies
 from django.core.exceptions import ValidationError
+from django.db import connection
+from django_tenants.utils import get_public_schema_name
 from django.utils.translation import gettext_lazy as _
 from oscar.core.utils import get_default_currency
 
@@ -37,9 +39,12 @@ def currency_factor(code):
 
 def store_currency():
     """The current store's currency: its saved setting, or the platform default before it has saved settings.
-    Reads the current tenant schema only."""
+    Reads the current tenant schema only. Model field defaults call this, so outside a store (the public schema has
+    no settings table) it returns the platform default instead of querying."""
     from apps.dashboard.settings.models import Setting  # the model imports validate_currency from here
 
+    if getattr(connection, 'schema_name', None) in (None, get_public_schema_name()):
+        return get_default_currency()
     setting = Setting.current()
     if setting is not None and setting.currency:
         return setting.currency
