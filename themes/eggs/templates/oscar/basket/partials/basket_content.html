@@ -82,7 +82,7 @@
                         </div>
                         {% for field_errors in form.errors.values %}
                         {% for error in field_errors %}
-                        <span class="error-block"><i class="icon-exclamation-sign"></i> {{ error }}</span>
+                        <div class="invalid-feedback d-block font-size-sm">{{ error }}</div>
                         {% endfor %}
 
                         {% endfor %}
@@ -239,7 +239,7 @@
                     </div>
                     {% for field_errors in form.errors.values %}
                     {% for error in field_errors %}
-                    <span class="error-block"><i class="icon-exclamation-sign"></i> {{ error }}</span>
+                    <div class="invalid-feedback d-block font-size-sm">{{ error }}</div>
                     {% endfor %}
 
                     {% endfor %}

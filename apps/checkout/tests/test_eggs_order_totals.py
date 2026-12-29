@@ -313,3 +313,44 @@ class AccountMenuNameTests(EggsTemplateTestCase):
 
     def test_no_name_or_email_shows_the_username(self):
         self.assertEqual(self.header(username='acme-test-qa'), {'name': 'acme-test-qa'})
+
+
+class ProfilePageTests(EggsTemplateTestCase):
+    def user(self, full_name=''):
+        from datetime import datetime, timezone as tz
+        u = SimpleNamespace(is_authenticated=True, is_anonymous=False, email='acme-test-qa@example.test', username='',
+                            first_name='', last_name='', date_joined=datetime(2026, 12, 29, tzinfo=tz.utc))
+        u.get_full_name = lambda: full_name
+        return u
+
+    def render_profile(self, **user):
+        return self.render('oscar/customer/profile/profile.html',
+                           {'user': self.user(**user), 'profile_fields': [], 'active_tab': 'profile'},
+                           path='/accounts/profile/')
+
+    def test_profile_shows_details_and_separates_delete(self):
+        html = self.render_profile(full_name='ACME-TEST Shopper')
+        self.assertIn('data-profile="name">ACME-TEST Shopper<', html)
+        self.assertIn('href="/accounts/profile/edit/"', html)
+        self.assertIn('href="/accounts/change-password/"', html)
+        delete = html[html.index('data-profile="delete"'):]
+        self.assertIn('id="delete_profile" class="btn btn-outline-danger', delete)
+        self.assertIn('href="/accounts/profile/delete/"', delete)
+
+    def test_profile_without_a_name_links_to_add_one(self):
+        html = self.render_profile()
+        self.assertIn('Add your name', html)
+
+    def test_edit_form_marks_invalid_fields(self):
+        from oscar.apps.customer.forms import ProfileForm
+        form = ProfileForm(user=mock.MagicMock(pk=None), data={'first_name': 'ACME-TEST', 'last_name': 'Shopper',
+                                                              'email': 'not-an-email'})
+        self.assertFalse(form.is_valid())
+        html = self.render('oscar/customer/profile/profile_form.html', {'form': form, 'active_tab': 'profile'},
+                           path='/accounts/profile/edit/')
+        self.assertRegex(html, r'class="[^"]*form-control is-invalid[^"]*"[^>]*name="email"|name="email"[^>]*class="[^"]*is-invalid')
+        self.assertIn('<div class="invalid-feedback d-block">Enter a valid email address.</div>', html)
+        self.assertNotIn('error-block', html)
+        self.assertIn('id="profile_form"', html)
+        self.assertIn('href="/accounts/profile/">Cancel<', html)
+        self.assertNotIn('window.history.go(-1)', html)
