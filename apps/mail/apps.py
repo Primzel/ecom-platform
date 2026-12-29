@@ -9,3 +9,8 @@ class MailConfig(AppConfig):
     label = 'mail'
     verbose_name = _('Mail')
     default_auto_field = 'django.db.models.AutoField'
+
+    def ready(self):
+        from django.core import checks
+        from apps.mail.checks import check_mail_secret_keys
+        checks.register(check_mail_secret_keys, checks.Tags.security, checks.Tags.database)
