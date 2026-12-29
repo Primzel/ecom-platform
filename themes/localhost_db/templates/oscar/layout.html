@@ -5,7 +5,7 @@
 {% block favicon %}
     {% if setting.logo %}
     {% with image=setting.logo %}
-    {% oscar_thumbnail image.url '40x40' crop='center' quality=99 as thumb %}
+    {% oscar_thumbnail image '40x40' crop='center' quality=99 as thumb %}
         <link rel="shortcut icon" href="{{ thumb.url }}" />
     {% endwith %}
     {% endif %}
