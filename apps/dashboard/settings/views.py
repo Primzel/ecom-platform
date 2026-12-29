@@ -100,7 +100,7 @@ class MailSettingsView(JsonApiView):
         return super().dispatch(request, *args, **kwargs)
 
     def get(self, request):
-        return JsonResponse(mail_services.load_mail_settings(request.user))
+        return api_response(lambda: mail_services.load_mail_settings(request.user))
 
     def handle(self, request, data):
         return mail_services.serialize_mail(mail_services.save_mail_settings(data, request.user))

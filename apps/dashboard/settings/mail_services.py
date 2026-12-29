@@ -8,14 +8,17 @@ the stored one; `clear_password: true` removes it. When the server is enabled th
 save (mail ports, TLS, host syntax, public addresses only); apps.mail.backends runs them again at every connection.
 Audit lines name changed fields only.
 """
+import contextlib
+
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 from django.utils.translation import gettext as _
 
-from apps.dashboard.ajax import InvalidData
+from apps.dashboard.ajax import ActionError, InvalidData
 from apps.dashboard.settings.models import StoreMailSettings
 from apps.dashboard.settings.services import StaleSettingsError
 from apps.mail.audit import audit
+from apps.mail.crypto import MailKeysNotConfigured, MailSecretDecryptionError
 from apps.mail.guards import MailHostRefused, check_static, resolve_addresses
 from apps.mail.messages import refusal_error
 
@@ -47,9 +50,22 @@ def serialize_mail(row):
             'security': row.security, 'username': row.username, 'password_set': row.password_set}
 
 
+@contextlib.contextmanager
+def _readable_passwords():
+    """MAIL_SECRET_KEYS missing or wrong (system check mail.W001) is the operator's problem: tell the store so, as a
+    plain error, instead of failing the request."""
+    try:
+        yield
+    except (MailKeysNotConfigured, MailSecretDecryptionError) as error:
+        audit('refused', 'store', None, result=type(error).__name__)
+        raise ActionError(_("The mail server settings can't be read or saved right now. Ask the platform operator "
+                            'to check the mail encryption keys.')) from None
+
+
 def load_mail_settings(user):
     _require_manager(user)
-    return serialize_mail(StoreMailSettings.current())
+    with _readable_passwords():
+        return serialize_mail(StoreMailSettings.current())
 
 
 def _clean(data, row):
@@ -113,6 +129,11 @@ def _lock(version):
 def save_mail_settings(data, user):
     """Create the store's mail settings (data['version'] is None) or update them. Returns the saved row."""
     _require_manager(user)
+    with _readable_passwords():
+        return _save(data, user)
+
+
+def _save(data, user):
     version = data.get('version')
     current = StoreMailSettings.current()
     if (current is None) != (version is None):

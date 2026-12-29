@@ -168,3 +168,16 @@ class SaveTests(MailServiceTestCase):
         self.save()
         with schema_context('public'):
             self.assertFalse(PlatformMailSettings.objects.exists())
+
+
+class MissingKeyTests(MailServiceTestCase):
+    def test_missing_keys_are_a_plain_error(self):
+        from django.test import override_settings
+        from apps.dashboard.ajax import ActionError
+        self.save()
+        with override_settings(MAIL_SECRET_KEYS=[]):
+            with self.assertRaises(ActionError) as caught:
+                mail_services.load_mail_settings(self.manager)
+            self.assertNotIn(SECRET, str(caught.exception))
+            with self.assertRaises(ActionError):
+                self.save(version=1, password='ACME-TEST-new')
