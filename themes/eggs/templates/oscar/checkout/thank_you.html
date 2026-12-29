@@ -96,43 +96,7 @@
         <aside class="col-lg-4 pt-4 pt-lg-0">
             <div class="cz-sidebar-static rounded-lg box-shadow-lg ml-lg-auto">
                 <h2 class="widget-title text-center">{% trans "Order summary" %}</h2>
-                <ul class="list-unstyled font-size-sm pb-2 border-bottom">
-                    <li class="d-flex justify-content-between">
-                        <span class="mr-2">{% trans "Subtotal" %}</span>
-                        <span class="text-right" data-order="subtotal">{{ order.basket_total_before_discounts_incl_tax|currency:order.currency }}</span>
-                    </li>
-                    {% for discount in order.basket_discounts %}
-                        <li class="d-flex justify-content-between text-success">
-                            <span class="mr-2">{% if discount.voucher_code %}{% blocktrans with code=discount.voucher_code %}Promo code {{ code }}{% endblocktrans %}{% else %}{{ discount.offer_name }}{% endif %}</span>
-                            <span class="text-right text-nowrap" data-order="discount">&minus;{{ discount.amount|currency:order.currency }}</span>
-                        </li>
-                    {% endfor %}
-                    <li class="d-flex justify-content-between">
-                        <span class="mr-2">{% trans "Shipping" %}{% if order.shipping_method %} <span class="text-muted">({{ order.shipping_method }})</span>{% endif %}</span>
-                        <span class="text-right text-nowrap" data-order="shipping">
-                            {% if order.shipping_before_discounts_incl_tax %}{{ order.shipping_before_discounts_incl_tax|currency:order.currency }}{% else %}{% trans "Free" %}{% endif %}
-                        </span>
-                    </li>
-                    {% for discount in order.shipping_discounts %}
-                        <li class="d-flex justify-content-between text-success">
-                            <span class="mr-2">{{ discount.offer_name }}</span>
-                            <span class="text-right text-nowrap" data-order="discount">&minus;{{ discount.amount|currency:order.currency }}</span>
-                        </li>
-                    {% endfor %}
-                    {% for surcharge in order.surcharges.all %}
-                        <li class="d-flex justify-content-between">
-                            <span class="mr-2">{{ surcharge.name }}</span>
-                            <span class="text-right text-nowrap" data-order="surcharge">{{ surcharge.incl_tax|currency:order.currency }}</span>
-                        </li>
-                    {% endfor %}
-                </ul>
-                <div class="d-flex justify-content-between align-items-baseline mt-4">
-                    <span class="h6 mb-0">{% trans "Total" %}</span>
-                    <span class="h3 font-weight-normal mb-0" data-order="total">{{ order.total_incl_tax|currency:order.currency }}</span>
-                </div>
-                <p class="font-size-xs text-muted text-right mt-1 mb-0" data-order="tax">
-                    {% blocktrans with tax=order.total_tax|currency:order.currency %}Includes {{ tax }} tax{% endblocktrans %}
-                </p>
+                {% include "oscar/partials/order_totals.html" %}
             </div>
         </aside>
     </div>

@@ -1,0 +1,99 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load image_tags %}
+{% load i18n %}
+{% load widget_tweaks %}
+{% load static theme_tags %}
+
+{% block headertext %}{{ wishlist.name }}{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+            <li class="breadcrumb-item text-nowrap"><a href="{% url 'customer:summary' %}">{% trans "Account" %}</a></li>
+            <li class="breadcrumb-item text-nowrap"><a href="{% url 'customer:wishlists-list' %}">{% trans "Wish Lists" %}</a></li>
+            <li class="breadcrumb-item text-nowrap active" aria-current="page">{{ wishlist.name }}</li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block tabcontent %}
+{% comment %}
+    A wish list's products with their current price and stock (the same price partial as the product cards). The
+    quantity formset and the remove / move links are Oscar's own, unchanged.
+{% endcomment %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+{% if form.total_form_count %}
+    <form method="post">
+        {{ form.management_form }}
+        {% csrf_token %}
+        {% for subform in form %}
+            {% with line=subform.instance product=subform.instance.product %}
+            <div class="d-sm-flex justify-content-between align-items-center py-3 border-bottom">
+                <div class="media align-items-center">
+                    {% with image=product.primary_image %}
+                    {% if product and not image.is_missing %}{% oscar_thumbnail image.original "100x100" upscale=False as thumb %}{% endif %}
+                    {% if product and product.is_public %}<a class="d-block flex-shrink-0 mr-3" href="{{ product.get_absolute_url }}">{% else %}<span class="d-block flex-shrink-0 mr-3">{% endif %}
+                        <img class="thumbnail rounded" width="80" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ line.get_title }}">
+                    {% if product and product.is_public %}</a>{% else %}</span>{% endif %}
+                    {% endwith %}
+                    <div class="media-body">
+                        <h3 class="product-title font-size-base mb-1">
+                            {% if product and product.is_public %}
+                                <a href="{{ product.get_absolute_url }}">{{ line.get_title }}</a>
+                            {% else %}
+                                {{ line.get_title }}
+                            {% endif %}
+                        </h3>
+                        <div class="font-size-lg text-accent" data-wishlist="price">
+                            {% if product and product.is_public %}
+                                {% include "oscar/catalogue/partials/stock_record.html" %}
+                            {% else %}
+                                <span class="font-size-sm text-muted">{% trans "No longer available" %}</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center pt-3 pt-sm-0 pl-sm-3">
+                    {% for field in subform %}
+                        {% if field.is_hidden %}
+                            {{ field }}
+                        {% else %}
+                            <label class="sr-only" for="{{ field.id_for_label }}">{% trans "Quantity" %}</label>
+                            {% render_field field class+="form-control mr-2" style="width: 5rem;" %}
+                            {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                        {% endif %}
+                    {% endfor %}
+                    <div class="btn-group">
+                        {% if product and product.is_public %}
+                            <a class="btn btn-outline-primary btn-sm" href="{{ product.get_absolute_url }}">{% trans "View product" %}</a>
+                        {% endif %}
+                        <button class="btn btn-outline-secondary btn-sm dropdown-toggle{% if not product or not product.is_public %} rounded{% endif %}" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+                            <span class="sr-only">{% trans "More actions" %}</span>
+                        </button>
+                        <div class="dropdown-menu dropdown-menu-right">
+                            <a href="{% url 'customer:wishlists-remove-product' key=wishlist.key line_pk=line.pk %}" class="dropdown-item">{% trans "Remove" %}</a>
+                            {% for other_wishlist in other_wishlists %}
+                                <a href="{% url 'customer:wishlists-move-product-to-another' key=wishlist.key line_pk=line.pk to_key=other_wishlist.key %}" class="dropdown-item">
+                                    {% blocktrans with name=other_wishlist.name %}Move to '{{ name }}' wish list{% endblocktrans %}
+                                </a>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endwith %}
+        {% endfor %}
+        <div class="d-flex flex-wrap justify-content-between pt-4">
+            <a class="btn btn-secondary mb-2" href="{% url 'customer:wishlists-list' %}"><i class="czi-arrow-left mr-1"></i>{% trans "All wish lists" %}</a>
+            <button class="btn btn-primary mb-2" type="submit">{% trans "Update quantities" %}</button>
+        </div>
+    </form>
+{% else %}
+    <div class="text-center py-5">
+        <i class="czi-heart h1 d-block text-muted mb-3"></i>
+        <h3 class="h5">{% trans "Your wish list is empty." %}</h3>
+        <a class="btn btn-primary mt-2" href="{{ homepage_url }}">{% trans "Browse products" %}</a>
+    </div>
+{% endif %}
+{% endblock tabcontent %}

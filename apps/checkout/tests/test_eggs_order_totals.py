@@ -169,10 +169,12 @@ class CheckoutNavigationTests(EggsTemplateTestCase):
 
 class OrderConfirmationTests(EggsTemplateTestCase):
     def order(self):
-        lines = [SimpleNamespace(title='ACME-TEST Widget', quantity=2, product=None, unit_price_incl_tax=D('9.99'),
+        lines = [SimpleNamespace(id=1, title='ACME-TEST Widget', description='ACME-TEST Widget', quantity=2,
+                                 product=None, unit_price_incl_tax=D('9.99'),
                                  line_price_before_discounts_incl_tax=D('19.98'))]
         discounts = [SimpleNamespace(voucher_code='ACMETEST5', offer_name='ACME-TEST voucher', amount=D('5.00'))]
         return SimpleNamespace(
+            id=1, status='Pending', date_placed=None,
             number='ACME-TEST-100001', email='acme-test-qa@example.test', currency='USD',
             lines=SimpleNamespace(all=lambda: lines),
             basket_total_before_discounts_incl_tax=D('19.98'), basket_discounts=discounts,
@@ -194,3 +196,54 @@ class OrderConfirmationTests(EggsTemplateTestCase):
             self.assertIn(text, html)
         self.assertIn('data-print-page', html)
         self.assertNotIn('onclick="window.print()"', html)
+
+    def test_account_order_detail_lists_the_same_breakdown_with_fees(self):
+        """Oscar's stock page left the payment fee out, so its rows did not add up to the order total."""
+        html = self.render('oscar/customer/order/order_detail.html',
+                           {'order': self.order(), 'active_tab': 'orders', 'page_title': 'Order #ACME-TEST-100001'},
+                           path='/accounts/orders/ACME-TEST-100001/')
+        rows = self.rows(html, 'data-order')
+        self.assertEqual(rows[-6:], [
+            ('subtotal', '$19.98'), ('discount', '−$5.00'), ('shipping', '$5.00'), ('surcharge', '$2.50'),
+            ('total', '$22.48'), ('tax', 'Includes $0.00 tax'),
+        ])
+        self.assertIn(('payment', 'ACME-TEST COD'), rows)
+        self.assertIn(('status', 'Pending'), rows)
+        self.assertIn('Order #ACME-TEST-100001', html)
+        self.assertIn('No longer available', html)  # the line's product was deleted
+        # Only the Order History tab is highlighted.
+        self.assertEqual(html.count('px-4 py-3 active'), 1)
+        self.assertIn('/accounts/orders/" class="nav-link-style d-flex align-items-center px-4 py-3 active"', html)
+
+    def test_phone_toolbar_uses_the_store_currency_for_an_empty_cart(self):
+        empty = basket([])
+        empty.currency = None
+        html = self.render('oscar/checkout/thank_you.html',
+                           {'order': self.order(), 'basket': empty, 'setting': SimpleNamespace(currency='USD')},
+                           path='/checkout/thank-you/')
+        self.assertNotIn('£', html)
+
+
+class AccountPageTests(EggsTemplateTestCase):
+    def test_address_book_shows_each_address_on_one_line_with_its_actions(self):
+        address = SimpleNamespace(id=5, summary='ACME-TEST Buyer, 1 ACME-TEST Street', phone_number='+1-555-0100',
+                                  is_default_for_shipping=True, is_default_for_billing=False,
+                                  country=SimpleNamespace(is_shipping_country=True))
+        html = self.render('oscar/customer/address/address_list.html',
+                           {'addresses': [address], 'active_tab': 'addresses', 'page_title': 'Address Book'},
+                           path='/accounts/addresses/')
+        self.assertIn('ACME-TEST Buyer, 1 ACME-TEST Street', html)
+        self.assertIn('Default shipping address', html)
+        self.assertIn('/accounts/addresses/5/delete/', html)
+        self.assertIn('Set as default billing address', html)
+        self.assertIn('<h1 class="h3 text-light mb-0">Address Book</h1>', html)
+
+    def test_empty_wish_list_says_so_and_has_light_breadcrumbs(self):
+        wishlist = SimpleNamespace(name='ACME-TEST list', key='acmet1')
+        form = SimpleNamespace(total_form_count=0)
+        html = self.render('oscar/customer/wishlists/wishlists_detail.html',
+                           {'wishlist': wishlist, 'form': form, 'active_tab': 'wishlists', 'page_title': 'x'},
+                           path='/accounts/wishlists/acmet1/')
+        self.assertIn('Your wish list is empty.', html)
+        self.assertIn('<h1 class="h3 text-light mb-0">ACME-TEST list</h1>', html)
+        self.assertIn('breadcrumb-light eggs-breadcrumbs', html)
