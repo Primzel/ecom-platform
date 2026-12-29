@@ -349,10 +349,141 @@
     });
   };
 
+  /* ---------- email server (shown only to superusers and staff allowed to change it) ---------- */
+
+  /* Its own form, endpoint and version. The password is write-only: the server only says whether one is saved,
+     and the field is never filled in. An empty password keeps the saved one. */
+  function MailServer(element, settings) {
+    this.$root = $(element);
+    this.settings = settings;  // the page's controller: toast, csrf and the request queue
+    this.strings = settings.strings;
+    this.url = this.$root.data('mailUrl');
+    this.saved = null;
+    this.bind();
+    this.load();
+  }
+
+  MailServer.prototype.field = function (name) { return this.$root.find('[name=' + name + ']'); };
+
+  MailServer.prototype.load = function () {
+    var self = this, settings = this.settings;
+    settings.enqueue(function () {
+      return $.getJSON(self.url)
+        .done(settings.safe(function (data) { self.fill(data); }))
+        .fail(settings.safe(function () { settings.toast(self.strings.loadFailed, 'danger'); }));
+    });
+  };
+
+  MailServer.prototype.fill = function (data) {
+    this.saved = data;
+    this.field('enabled').prop('checked', !!data.enabled);
+    this.field('host').val(data.host);
+    this.field('port').val(data.port);
+    this.field('security').val(data.security);
+    this.field('username').val(data.username);
+    this.field('password').val('');
+    this.field('clear_password').prop('checked', false);
+    this.clearErrors();
+    this.update();
+  };
+
+  MailServer.prototype.values = function () {
+    var port = this.field('port').val();
+    return {
+      enabled: this.field('enabled').prop('checked'),
+      host: this.field('host').val().trim(),
+      port: /^[0-9]{1,5}$/.test(port) ? parseInt(port, 10) : port,
+      security: this.field('security').val(),
+      username: this.field('username').val(),
+      password: this.field('password').val(),
+      clear_password: this.field('clear_password').prop('checked')
+    };
+  };
+
+  MailServer.prototype.isDirty = function () {
+    var saved = this.saved, values = this.values();
+    if (!saved) { return false; }
+    return values.password !== '' || values.clear_password ||
+      ['enabled', 'host', 'port', 'security', 'username'].some(function (name) { return values[name] !== saved[name]; });
+  };
+
+  MailServer.prototype.update = function () {
+    var saved = this.saved || {};
+    var enabled = this.field('enabled').prop('checked');
+    this.$root.find('[data-role=mail-fields]').prop('disabled', !enabled);
+    this.$root.find('[data-role=mail-off-hint]').prop('hidden', enabled);
+    this.$root.find('[data-role=mail-password-saved]').prop('hidden', !saved.password_set);
+    this.$root.find('[data-role=mail-clear-row]').prop('hidden', !saved.password_set);
+    this.$root.find('[data-action=save-mail]').prop('disabled', !this.isDirty());
+  };
+
+  MailServer.prototype.save = function () {
+    var self = this, settings = this.settings;
+    if (!this.isDirty()) { return; }
+    var payload = $.extend({version: this.saved.version}, this.values());
+    if (payload.password === '') { delete payload.password; }
+    this.clearErrors();
+    this.$root.find('[data-action=save-mail]').prop('disabled', true);
+    settings.enqueue(function () {
+      return settings.send(self.url, payload)
+        .done(settings.safe(function (data) {
+          self.fill(data);
+          settings.toast(self.strings.mailSaved, 'success');
+        }))
+        .fail(settings.safe(function (xhr) { self.handleError(xhr); }))
+        .always(settings.safe(function () { self.update(); }));
+    });
+  };
+
+  MailServer.prototype.handleError = function (xhr) {
+    var errors = (xhr.responseJSON && xhr.responseJSON.errors) || {};
+    if (xhr.status === 409) { this.settings.find('stale').prop('hidden', false); return; }
+    if (xhr.status === 403) { this.settings.toast(this.strings.mailForbidden, 'danger'); return; }
+    if (xhr.status === 400 && this.showErrors(errors)) { this.settings.toast(this.strings.fixErrors, 'danger'); return; }
+    this.settings.toast((errors.__all__ || [])[0] || this.strings.failed, 'danger');
+  };
+
+  MailServer.prototype.showErrors = function (errors) {
+    var self = this, shown = false;
+    Object.keys(errors).forEach(function (field) {
+      var $target = self.$root.find('[data-mail-error-for]').filter(function () {
+        return $(this).attr('data-mail-error-for') === field;
+      });
+      if (field !== '__all__' && $target.length) {
+        $target.text([].concat(errors[field]).map(String).join(' '));
+        if (/^[a-z_]+$/.test(field)) { self.field(field).addClass('is-invalid'); }
+        shown = true;
+      }
+    });
+    return shown;
+  };
+
+  MailServer.prototype.clearErrors = function () {
+    this.$root.find('[data-mail-error-for]').text('');
+    this.$root.find('.is-invalid').removeClass('is-invalid');
+  };
+
+  MailServer.prototype.bind = function () {
+    var self = this;
+    this.$root.on('input change', 'input, select', function () {
+      $(this).removeClass('is-invalid');
+      self.update();
+    });
+    this.$root.on('submit', function (event) { event.preventDefault(); self.save(); });
+    $(window).on('beforeunload', function (event) {
+      if (self.settings.leaving || !self.isDirty()) { return undefined; }
+      event.preventDefault();
+      event.originalEvent.returnValue = self.strings.mailUnsaved;
+      return self.strings.mailUnsaved;
+    });
+  };
+
   $(function () {
     var element = document.getElementById('store-settings');
     if (!element) { return; }
     var strings = JSON.parse(document.getElementById('store-settings-strings').textContent);
-    new StoreSettings(element, strings);  // eslint-disable-line no-new
+    var settings = new StoreSettings(element, strings);
+    var mail = $(element).find('[data-role=mail]')[0];
+    if (mail) { new MailServer(mail, settings); }  // eslint-disable-line no-new
   });
 }(jQuery));

@@ -125,6 +125,61 @@
                 </div>
                 <div class="invalid-feedback d-block mb-3" data-error-for="__all__"></div>
             </form>
+
+            {% if can_manage_mail %}
+            <form class="card mb-3" data-role="mail" data-mail-url="{% url 'dashboard:store_settings:store-settings-mail' %}" novalidate>
+                <div class="card-header">{% trans "Email server" %}</div>
+                <div class="card-body">
+                    <div class="custom-control custom-switch mb-2">
+                        <input type="checkbox" class="custom-control-input" id="mail-enabled" name="enabled">
+                        <label class="custom-control-label" for="mail-enabled">{% trans "Use my own mail server" %}</label>
+                    </div>
+                    <p class="small text-muted" data-role="mail-off-hint">{% trans "Off: your store's emails are sent through the platform's mail server." %}</p>
+                    <fieldset data-role="mail-fields">
+                        <div class="form-row">
+                            <div class="form-group col-sm-8">
+                                <label for="mail-host">{% trans "SMTP host" %}</label>
+                                <input type="text" id="mail-host" name="host" class="form-control" maxlength="253" autocomplete="off" spellcheck="false">
+                                <div class="invalid-feedback d-block" data-mail-error-for="host"></div>
+                            </div>
+                            <div class="form-group col-sm-4">
+                                <label for="mail-port">{% trans "Port" %}</label>
+                                <input type="number" id="mail-port" name="port" class="form-control" min="1" max="65535" step="1">
+                                <div class="invalid-feedback d-block" data-mail-error-for="port"></div>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="mail-security">{% trans "Security" %}</label>
+                            <select id="mail-security" name="security" class="custom-select">
+                                {% for value, label in security_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                            </select>
+                            <small class="form-text text-muted">{% trans "Ports 25, 465, 587 or 2525, always encrypted. The server must be reachable on the public internet and have a valid certificate for this host name." %}</small>
+                            <div class="invalid-feedback d-block" data-mail-error-for="security"></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="mail-username">{% trans "Username" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                            <input type="text" id="mail-username" name="username" class="form-control" maxlength="254" autocomplete="off" spellcheck="false">
+                            <div class="invalid-feedback d-block" data-mail-error-for="username"></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="mail-password">{% trans "Password" %} <small class="text-muted">{% trans "(optional)" %}</small></label>
+                            <input type="password" id="mail-password" name="password" class="form-control" maxlength="1024" autocomplete="new-password">
+                            <small class="form-text text-muted" data-role="mail-password-saved" hidden>{% trans "Password saved. Leave this empty to keep it." %}</small>
+                            <div class="custom-control custom-checkbox mt-1" data-role="mail-clear-row" hidden>
+                                <input type="checkbox" class="custom-control-input" id="mail-clear-password" name="clear_password">
+                                <label class="custom-control-label" for="mail-clear-password">{% trans "Remove saved password" %}</label>
+                            </div>
+                            <div class="invalid-feedback d-block" data-mail-error-for="password"></div>
+                        </div>
+                    </fieldset>
+                    <div class="invalid-feedback d-block mb-2" data-mail-error-for="__all__"></div>
+                    <div class="d-flex align-items-center">
+                        <small class="text-muted mr-auto">{% trans "Use Send me a test email above to check the saved server." %}</small>
+                        <button type="submit" class="btn btn-primary btn-sm" data-action="save-mail" disabled>{% trans "Save email server" %}</button>
+                    </div>
+                </div>
+            </form>
+            {% endif %}
         </div>
 
         <div class="col-lg-5 mb-3">

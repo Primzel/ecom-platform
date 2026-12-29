@@ -17,6 +17,7 @@ from django.utils.translation import gettext as _, gettext_lazy
 from apps.dashboard.ajax import ActionError, ConflictError, InvalidData, form_errors
 from apps.dashboard.settings.forms import EDITABLE_FIELDS, SettingDataForm
 from apps.dashboard.settings.models import DEFAULT_LOGO_SIZE, Setting
+from apps.mail.audit import audit as mail_audit
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger('primzel.audit')
@@ -181,6 +182,8 @@ def send_test_email(user):
     except Exception as error:  # any mail backend (SMTP, API, ...) can fail in its own way
         # The error type only: mail server messages can contain addresses.
         logger.warning('store settings test email failed: %s', type(error).__name__)
+        mail_audit('test_failed', 'store', user, result=type(error).__name__)
         raise ActionError(_("Couldn't send the test email."))
     audit('test_email_sent', user)
+    mail_audit('test_sent', 'store', user)
     return user.email
