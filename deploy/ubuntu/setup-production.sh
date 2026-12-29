@@ -685,10 +685,13 @@ server {
         add_header Content-Security-Policy "sandbox; default-src 'none'" always;
         add_header X-Frame-Options "DENY" always;
     }
+    # Static file names carry no content hash (TenantStaticFilesStorage), so a deploy changes a file under the same
+    # URL. no-cache: browsers and a CDN in front (Cloudflare) check with nginx before reusing a copy, and get a cheap
+    # 304 when it did not change. A long expires here kept old dashboard JS running against new templates for days.
     location /static/ {
         alias $VAR/static/;
         autoindex off;
-        expires 7d;
+        add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options "nosniff" always;
     }
     location /media/ {
