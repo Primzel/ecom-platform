@@ -214,7 +214,8 @@ def _check_currency(code):
 
 def _currency_plan(code):
     """What a change to `code` touches in this store. Reads only."""
-    methods = list(PaymentMethod.objects.select_related('payment_gateway').order_by('pk'))
+    methods = list(PaymentMethod.objects.select_related('payment_gateway').defer('secret_key', 'signing_secret_key')
+                   .order_by('pk'))
     deactivated = [m for m in methods if m.is_active and not gateway_supports(m.payment_gateway.slug, code)]
     return {
         'stockrecords': StockRecord.objects.exclude(price_currency=code).count(),
@@ -259,7 +260,9 @@ def change_store_currency(code, version, user):
         basket_lines = (Line.objects.filter(basket__status__in=RELABELLED_BASKET_STATUSES)
                         .exclude(price_currency=code).update(price_currency=code))
         deactivated = []
-        methods = list(PaymentMethod.objects.select_for_update().select_related('payment_gateway').order_by('pk'))
+        # Lock only this store's rows, not the shared gateway rows they join. Keys are deferred: never decrypted.
+        methods = list(PaymentMethod.objects.select_for_update(of=('self',)).select_related('payment_gateway')
+                       .defer('secret_key', 'signing_secret_key').order_by('pk'))
         for method in methods:
             fields = ['price_currency', 'currency_factory']
             method.price_currency, method.currency_factory = code, factor

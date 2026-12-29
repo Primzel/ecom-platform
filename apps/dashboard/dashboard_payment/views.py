@@ -115,6 +115,8 @@ class PaymentMethodToggleView(PaymentsPermissionMixin, View):
             raise Http404
         except services.GatewayNotAllowed:
             messages.error(request, _("This payment method's gateway is not included in your plan."))
+        except services.CurrencyNotSupported:
+            messages.error(request, _("This payment method's gateway can't take your store's currency."))
         except (PaymentKeysNotConfigured, SecretDecryptionError) as exc:
             return _config_unavailable(request, pk, exc)
         else:
