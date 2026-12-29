@@ -125,15 +125,27 @@ settings file. This will enable the on-the-fly less compiler.
 </div>
 
 {# Main content of page - other layout templates may override this block #}
+{% comment %}
+Default page frame for any page without its own content_wrapper (reviews, offers,
+password reset, error pages and other Oscar fallbacks). Same frame as the product
+and account pages: a dark title band with light breadcrumbs, then the content in a
+raised card that overlaps the band.
+{% endcomment %}
 {% block content_wrapper %}
-<div class="container-fluid page">
-    <div class="page_inner">
-        {% block breadcrumbs %}{% endblock %}
-        {% block header %}
-        <div class="page-header action">
-            <h1>{% block headertext %}{% endblock %}</h1>
+<div class="page-title-overlap bg-dark pt-4">
+    <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
+        <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2 breadcrumb-light eggs-breadcrumbs">
+            {% block breadcrumbs %}{% endblock %}
         </div>
-        {% endblock %}
+        <div class="order-lg-1 pr-lg-4 text-center text-lg-left">
+            {% block header %}
+            <h1 class="h3 text-light mb-0">{% block headertext %}{% endblock %}</h1>
+            {% endblock %}
+        </div>
+    </div>
+</div>
+<div class="container pb-5 mb-2 mb-md-3">
+    <div class="bg-light box-shadow-lg rounded-lg px-3 px-sm-4 py-4 mb-5 page">
         {% include "oscar/partials/alert_messages.html" %}
         {% block subnavigation %}{% endblock %}
         <div class="content">
@@ -144,7 +156,6 @@ settings file. This will enable the on-the-fly less compiler.
         </div>
     </div>
 </div>
-
 {% endblock %}
 
 {% endblock %}

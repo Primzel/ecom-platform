@@ -1,0 +1,27 @@
+{% extends "oscar/layout.html" %}
+{% load i18n %}
+
+{% block title %}
+    {{ review.title }} | {% trans "Reviews" %} | {{ product.title }} | {{ block.super }}
+{% endblock %}
+
+{% block breadcrumbs %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb breadcrumb-light flex-lg-nowrap justify-content-center justify-content-lg-start">
+        <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+        <li class="breadcrumb-item text-nowrap"><a href="{{ product.get_absolute_url }}">{{ product.get_title }}</a></li>
+        <li class="breadcrumb-item text-nowrap"><a href="{% url 'catalogue:reviews-list' product_slug=product.slug product_pk=product.pk %}">{% trans "Reviews" %}</a></li>
+        <li class="breadcrumb-item text-nowrap active" aria-current="page">{{ review.title|truncatechars:40 }}</li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Customer review" %}{% endblock %}
+
+{% block content %}
+<section>
+    {% include 'oscar/catalogue/reviews/review_product.html' %}
+    {% include 'oscar/catalogue/partials/review.html' %}
+    <a class="btn btn-outline-primary btn-sm" href="{% url 'catalogue:reviews-list' product_slug=product.slug product_pk=product.pk %}">{% trans "See all reviews" %}</a>
+</section>
+{% endblock %}

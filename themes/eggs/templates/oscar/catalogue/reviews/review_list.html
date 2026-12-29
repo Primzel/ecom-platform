@@ -1,0 +1,60 @@
+{% extends "oscar/layout.html" %}
+{% load i18n %}
+
+{% block title %}
+    {% trans "All reviews" %} | {{ product.title }} | {{ block.super }}
+{% endblock %}
+
+{% block breadcrumbs %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb breadcrumb-light flex-lg-nowrap justify-content-center justify-content-lg-start">
+        <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+        <li class="breadcrumb-item text-nowrap"><a href="{{ product.get_absolute_url }}">{{ product.get_title }}</a></li>
+        <li class="breadcrumb-item text-nowrap active" aria-current="page">{% trans "Reviews" %}</li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block headertext %}{% trans "Customer reviews" %}{% endblock %}
+
+{% block content %}
+<section>
+    {% include 'oscar/catalogue/reviews/review_product.html' %}
+
+    {% if reviews %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center pb-4">
+        <h3 class="h5 mb-2 mb-sm-0">
+            {% blocktrans count num=paginator.count %}{{ num }} review{% plural %}{{ num }} reviews{% endblocktrans %}
+        </h3>
+        <form method="get" class="form-inline flex-nowrap">
+            <label class="text-muted text-nowrap mr-2 mb-0" for="id_sort_by">{{ form.sort_by.label }}:</label>
+            <select class="custom-select custom-select-sm" name="sort_by" id="id_sort_by">
+                {% for value, label in form.fields.sort_by.choices %}
+                <option value="{{ value }}" {% if form.sort_by.value == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <noscript><button type="submit" class="btn btn-outline-primary btn-sm ml-2">{% trans "Go" %}</button></noscript>
+        </form>
+    </div>
+
+    {% for review in reviews %}
+        {% include 'oscar/catalogue/partials/review.html' %}
+    {% endfor %}
+
+    <div class="d-flex justify-content-center">
+        {% include 'oscar/partials/pagination.html' %}
+    </div>
+    {% else %}
+    <div class="text-center py-5">
+        <i class="czi-chat h2 d-block text-muted mb-3"></i>
+        <p class="text-muted mb-4">{% trans "This product does not have any reviews yet." %}</p>
+        <a class="btn btn-primary btn-shadow" href="{{ product.get_absolute_url }}#reviews">{% trans "Write the first review" %}</a>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block onbodyload %}
+{{ block.super }}
+oscar.search.initSortWidget();
+{% endblock %}

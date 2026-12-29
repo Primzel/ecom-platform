@@ -1,0 +1,47 @@
+/* Eggs: shared page frame and review styles. Loaded after theme.min.css. */
+
+/* Breadcrumbs from pages that use the default frame (layout.html) render a plain
+   Bootstrap breadcrumb; make it sit in the dark title band like the product page. */
+.eggs-breadcrumbs .breadcrumb {
+    margin-bottom: 0;
+    padding: 0;
+    background-color: transparent;
+    justify-content: center;
+}
+@media (min-width: 992px) {
+    .eggs-breadcrumbs .breadcrumb {
+        flex-wrap: nowrap;
+        justify-content: flex-start;
+    }
+}
+
+/* Reviewer initial, in place of a profile picture. */
+.eggs-review-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 3.125rem;
+    height: 3.125rem;
+    font-size: 1.125rem;
+}
+
+/* Product summary above the review list and a single review. */
+.eggs-review-product-image {
+    width: 6.5rem;
+    height: 6.5rem;
+    background-color: #fff;
+}
+.eggs-review-product-image img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+@media (max-width: 575.98px) {
+    .eggs-review-product {
+        align-items: center;
+    }
+    .eggs-review-product .d-flex {
+        justify-content: center;
+    }
+}

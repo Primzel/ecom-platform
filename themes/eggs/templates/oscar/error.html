@@ -1,0 +1,21 @@
+{% extends "oscar/layout.html" %}
+{% load i18n %}
+
+{% comment %}
+403 and 404 pages (and login_forbidden) extend this. Oscar's own error.html replaces
+the whole layout, which drops the store header and navigation; this keeps them and
+shows the message in the Eggs page frame. No inline script handlers (CSP).
+{% endcomment %}
+{% block content_wrapper %}
+<div class="container py-5 mb-lg-3">
+    <div class="row justify-content-center pt-lg-4 text-center">
+        <div class="col-lg-6 col-md-8">
+            <i class="czi-security-close display-4 d-block text-muted mb-4" aria-hidden="true"></i>
+            <h1 class="h2 mb-3">{% block error_heading %}{% trans 'Sorry!' %}{% endblock %}</h1>
+            <div class="font-size-md text-muted mb-4">{% block error_message %}{% endblock %}</div>
+            <a class="btn btn-primary btn-shadow mx-1 mb-2" href="{{ homepage_url }}"><i class="czi-home mr-2"></i>{% trans "Go to homepage" %}</a>
+            <a class="btn btn-outline-primary mx-1 mb-2" href="{% url 'catalogue:index' %}">{% trans "Browse products" %}</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

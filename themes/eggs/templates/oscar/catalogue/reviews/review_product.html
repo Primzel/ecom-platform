@@ -1,0 +1,24 @@
+{% load image_tags %}
+{% load static theme_tags %}
+{% load i18n %}
+{% comment %}
+Product summary shown above the review list and a single review: same image
+handling as the product card (placeholder when there is no image or thumbnail).
+{% endcomment %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+<div class="media eggs-review-product flex-column flex-sm-row align-items-sm-center pb-4 mb-4 border-bottom">
+    {% with image=product.primary_image %}
+    {% if not image.is_missing %}{% oscar_thumbnail image.original "160x160" upscale=False as thumb %}{% endif %}
+    <a class="d-block flex-shrink-0 rounded-lg overflow-hidden border mx-auto mx-sm-0 mb-3 mb-sm-0 eggs-review-product-image" href="{{ product.get_absolute_url }}">
+        <img src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ product.get_title }}">
+    </a>
+    {% endwith %}
+    <div class="media-body pl-sm-4 text-center text-sm-left">
+        <h2 class="h4 mb-2"><a class="text-body" href="{{ product.get_absolute_url }}">{{ product.get_title }}</a></h2>
+        <div class="h5 font-weight-normal text-accent mb-2">{% include "oscar/catalogue/partials/stock_record.html" %}</div>
+        {% include "oscar/catalogue/reviews/partials/review_stars.html" %}
+    </div>
+    <div class="pt-3 pt-sm-0 pl-sm-3 text-center">
+        <a class="btn btn-outline-primary btn-sm" href="{{ product.get_absolute_url }}"><i class="czi-arrow-left mr-1"></i>{% trans "Back to product" %}</a>
+    </div>
+</div>

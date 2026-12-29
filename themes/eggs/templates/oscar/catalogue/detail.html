@@ -95,9 +95,13 @@
         </div>
     </div>
 
-    <div class="row align-items-center py-md-3">
-        {{ product.description | safe }}
+    {% if product.description %}
+    <div class="row pb-4 py-md-3">
+        <div class="col-12 font-size-md">
+            {{ product.description | safe }}
+        </div>
     </div>
+    {% endif %}
 </div>
 
 {% block product_review %}
@@ -163,22 +167,16 @@
         <div class="row">
             <!-- Reviews list-->
             <div class="col-md-7">
-                <div class="d-flex justify-content-end pb-4">
-                    <div class="form-inline flex-nowrap">
-                        <label class="text-muted text-nowrap mr-2 d-none d-sm-block" for="sort-reviews">Sort by:</label>
-                        <select class="custom-select custom-select-sm" id="sort-reviews">
-                            <option>Newest</option>
-                            <option>Oldest</option>
-                            <option>Popular</option>
-                            <option>High rating</option>
-                            <option>Low rating</option>
-                        </select>
-                    </div>
-                </div>
                 {% for review in product.reviews.approved.all|slice:":3" %}
                 {% include 'oscar/catalogue/partials/review.html' %}
+                {% empty %}
+                <p class="text-muted">{% trans "This product does not have any reviews yet." %}</p>
                 {% endfor %}
-                <!-- Review-->
+                {% if product.reviews.approved.exists %}
+                <div class="text-center text-md-left">
+                    <a class="btn btn-outline-primary btn-sm" href="{% url 'catalogue:reviews-list' product_slug=product.slug product_pk=product.pk %}">{% trans "See all reviews" %}<i class="czi-arrow-right ml-1"></i></a>
+                </div>
+                {% endif %}
             </div>
             <!-- Leave review form-->
             <div class="col-md-5 mt-2 pt-4 mt-md-0 pt-md-0">
