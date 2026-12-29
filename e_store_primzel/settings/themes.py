@@ -57,7 +57,7 @@ THEME_STORE_ALLOWED_TAG_LIBRARIES = frozenset({
 # instances, classes, querysets or managers. A test asserts this covers every app in SHARED_APPS that is not also in
 # TENANT_APPS (apps without models are listed too, so a model added to one later is covered).
 THEME_SHARED_ONLY_APP_LABELS = frozenset({
-    'multitenancy', 'themes', 'subscriptions', 'sites', 'django_tenants', 'payment_gateways',
+    'multitenancy', 'themes', 'subscriptions', 'mail', 'sites', 'django_tenants', 'payment_gateways',
     'widget_tweaks', 'haystack', 'treebeard', 'django_tables2', 'storages',
 })
 

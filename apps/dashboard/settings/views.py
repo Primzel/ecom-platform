@@ -8,7 +8,7 @@ from django.views import View
 from oscar.core.loading import get_model
 
 from apps.dashboard.ajax import JsonApiView, StaffRequiredMixin, api_response, error_response
-from apps.dashboard.settings import footer, footer_services, services
+from apps.dashboard.settings import footer, footer_services, mail_services, services
 from apps.dashboard.settings.currency import available_currencies
 from apps.dashboard.settings.models import FooterSettings, Setting
 
@@ -39,6 +39,9 @@ def page_strings():
         'storeNameEmpty': _('Your store name'),
         'fromLine': _('%(name)s <%(email)s>'),
         'fromDefault': _('The platform default address'),
+        'mailSaved': _('Email server saved'),
+        'mailForbidden': _('You are not allowed to change the email server.'),
+        'mailUnsaved': _('You have unsaved email server changes.'),
         'currencyChanged': _('Store currency changed to %(currency)s'),
         'currencyUnchanged': _('The store already uses %(currency)s.'),
         'currencySaveFirst': _('Save the store name before changing the currency.'),
@@ -77,7 +80,9 @@ class StoreSettingsView(JsonApiView):
 
     def get(self, request):
         context = {'presets': LOGO_PRESETS, 'strings': page_strings(),
-                   'can_change_currency': request.user.is_superuser}
+                   'can_change_currency': request.user.is_superuser,
+                   'can_manage_mail': mail_services.can_manage_mail(request.user),
+                   'security_choices': mail_services.StoreMailSettings.SECURITY_CHOICES}
         if request.user.is_superuser:
             context['currencies'] = currency_choices()
         return render(request, TEMPLATE, context)
@@ -134,6 +139,24 @@ class TestEmailView(JsonApiView):
 
     def handle(self, request, data):
         return {'sent_to': services.send_test_email(request.user)}
+
+
+class MailSettingsView(JsonApiView):
+    """GET: the store's mail server, without the password. POST (JSON): save it. Superusers or staff with
+    settings.change_mail_server only, checked here and again in mail_services."""
+    http_method_names = ['get', 'post']
+
+    def dispatch(self, request, *args, **kwargs):
+        # StaffRequiredMixin (via JsonApiView) runs first and sends anonymous users to 403/login.
+        if request.user.is_authenticated and not mail_services.can_manage_mail(request.user):
+            raise PermissionDenied
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request):
+        return api_response(lambda: mail_services.load_mail_settings(request.user))
+
+    def handle(self, request, data):
+        return mail_services.serialize_mail(mail_services.save_mail_settings(data, request.user))
 
 
 FOOTER_TEMPLATE = 'settings/dashboard/footer_settings.html'

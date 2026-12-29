@@ -1,0 +1,18 @@
+{% extends "admin/change_form.html" %}
+{% load i18n %}
+
+{% block object-tools-items %}
+    {% if original.pk %}
+    <li>
+        <form method="post" action="{% url 'admin:mail_platformmailsettings_test_email' original.pk %}" style="display:inline">
+            {% csrf_token %}
+            <button type="submit" class="button" style="background:var(--object-tools-bg);color:var(--object-tools-fg);border:0;border-radius:15px;padding:3px 12px;font-size:0.6875rem;text-transform:uppercase;cursor:pointer">{% trans "Send test email" %}</button>
+        </form>
+    </li>
+    {% endif %}
+    {{ block.super }}
+{% endblock %}
+
+{% block form_top %}
+    <p class="help">{% blocktrans %}The default mail server for every store without its own. Ports 25, 465, 587 or 2525, always encrypted with a verified certificate. Saved settings are used at once; the test email goes to your own account address.{% endblocktrans %}</p>
+{% endblock %}
