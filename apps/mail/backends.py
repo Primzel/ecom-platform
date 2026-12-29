@@ -5,7 +5,13 @@ The store's own server (strict checks), the platform default, the server environ
 resolved (store servers: every address must be public), and the socket connects to the first checked address, so a
 DNS change between check and connect can't redirect it. TLS still verifies the certificate against the configured
 host name (SNI and hostname checking use it), with the default trust store.
+
+Every outcome is audited once on primzel.audit, with the resolved scope and a result code only (see apps.mail.audit):
+refused (checks failed, before any socket), connect_failed (connect, TLS or login raised), sent or send_failed (one
+line per message). fail_silently keeps Django's behaviour: OSError while connecting and SMTPException while sending are
+swallowed after the line is written, anything else is raised.
 """
+import contextlib
 import copy
 import functools
 import smtplib
@@ -53,6 +59,20 @@ class TenantMailBackend(EmailBackend):
     _config = None
     _address = None
 
+    @property
+    def _scope(self):
+        return self._config.scope if self._config else '-'
+
+    @contextlib.contextmanager
+    def _raising(self):
+        """Let Django's code raise even when fail_silently is set, so the failure can be audited by class name; the
+        callers then apply fail_silently exactly as Django would."""
+        silent, self.fail_silently = self.fail_silently, False
+        try:
+            yield silent
+        finally:
+            self.fail_silently = silent
+
     def open(self):
         if self.connection:
             return False
@@ -65,7 +85,14 @@ class TenantMailBackend(EmailBackend):
             if self.fail_silently:
                 return None
             raise
-        return super().open()
+        with self._raising() as silent:
+            try:
+                return super().open()
+            except Exception as error:
+                audit('connect_failed', self._scope, None, result=type(error).__name__)
+                if silent and isinstance(error, OSError):  # Django's open() swallows OSError only
+                    return None
+                raise
 
     def _apply(self, config):
         self._config, self._address = config, None
@@ -100,4 +127,15 @@ class TenantMailBackend(EmailBackend):
         if from_email and email_message.from_email in defaults:
             email_message = copy.copy(email_message)
             email_message.from_email = from_email
-        return super()._send(email_message)
+        if not email_message.recipients():
+            return super()._send(email_message)  # nothing is attempted: Django returns False, nothing to audit
+        with self._raising() as silent:
+            try:
+                sent = super()._send(email_message)
+            except Exception as error:
+                audit('send_failed', self._scope, None, result=type(error).__name__)
+                if silent and isinstance(error, smtplib.SMTPException):  # Django's _send() swallows these only
+                    return False
+                raise
+        audit('sent', self._scope, None)
+        return sent
