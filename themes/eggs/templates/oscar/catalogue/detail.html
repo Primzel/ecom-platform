@@ -95,9 +95,13 @@
         </div>
     </div>
 
-    <div class="row align-items-center py-md-3">
-        {{ product.description | safe }}
+    {% if product.description %}
+    <div class="row pb-4 py-md-3">
+        <div class="col-12 font-size-md">
+            {{ product.description | safe }}
+        </div>
     </div>
+    {% endif %}
 </div>
 
 {% block product_review %}
@@ -105,7 +109,7 @@
     <div class="container pt-md-2" id="reviews" tabindex="-1" style="outline: none;">
         <div class="row pb-3">
             {% with total_reviews=product.reviews.approved.count %}
-            <div class="col-lg-4 col-md-5">
+            <div class="col-lg-4 col-md-5 mb-4 mb-md-0">
                 {% blocktrans with plural_text='Reviews' count num_of_reviews=total_reviews %}
                 <h2 class="h3 mb-4">{{ num_of_reviews }} Review</h2>
                 {% plural %}
@@ -117,68 +121,23 @@
             </div>
             {% endwith %}
             <div class="col-lg-8 col-md-7">
-                <div class="d-flex align-items-center mb-2">
-                    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">5</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
-                    <div class="w-100">
-                        <div class="progress" style="height: 4px;">
-                            <div class="progress-bar bg-success" role="progressbar" style="width: {{ product.reviews.approved.all|review_percentage_five_star }}%;" aria-valuenow="{{ product.reviews.approved.all|review_percentage_five_star }}" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div><span class="text-muted ml-3">{{ product.reviews.approved.all|review_count_five_star }}</span>
-                </div>
-                <div class="d-flex align-items-center mb-2">
-                    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">4</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
-                    <div class="w-100">
-                        <div class="progress" style="height: 4px;">
-                            <div class="progress-bar" role="progressbar" style="width: {{ product.reviews.approved.all|review_percentage_four_star }}%; background-color: #a7e453;" aria-valuenow="{{ product.reviews.approved.all|review_percentage_four_star }}" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div><span class="text-muted ml-3">{{ product.reviews.approved.all|review_count_four_star }}</span>
-                </div>
-                <div class="d-flex align-items-center mb-2">
-                    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">3</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
-                    <div class="w-100">
-                        <div class="progress" style="height: 4px;">
-                            <div class="progress-bar" role="progressbar" style="width: {{ product.reviews.approved.all|review_percentage_three_star }}%; background-color: #ffda75;" aria-valuenow="{{ product.reviews.approved.all|review_percentage_three_star }}" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div><span class="text-muted ml-3">{{ product.reviews.approved.all|review_count_three_star }}</span>
-                </div>
-                <div class="d-flex align-items-center mb-2">
-                    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">2</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
-                    <div class="w-100">
-                        <div class="progress" style="height: 4px;">
-                            <div class="progress-bar" role="progressbar" style="width: {{ product.reviews.approved.all|review_percentage_two_star }}%; background-color: #fea569;" aria-valuenow="{{ product.reviews.approved.all|review_percentage_two_star }}" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div><span class="text-muted ml-3">{{ product.reviews.approved.all|review_count_two_star }}</span>
-                </div>
-                <div class="d-flex align-items-center">
-                    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">1</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
-                    <div class="w-100">
-                        <div class="progress" style="height: 4px;">
-                            <div class="progress-bar bg-danger" role="progressbar" style="width: {{ product.reviews.approved.all|review_percentage_one_star }}%;" aria-valuenow="{{ product.reviews.approved.all|review_percentage_one_star }}" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div><span class="text-muted ml-3">{{ product.reviews.approved.all|review_count_one_star }}</span>
-                </div>
+                {% include "oscar/catalogue/reviews/partials/rating_breakdown.html" %}
             </div>
         </div>
         <hr class="mt-4 pb-4 mb-3">
         <div class="row">
             <!-- Reviews list-->
             <div class="col-md-7">
-                <div class="d-flex justify-content-end pb-4">
-                    <div class="form-inline flex-nowrap">
-                        <label class="text-muted text-nowrap mr-2 d-none d-sm-block" for="sort-reviews">Sort by:</label>
-                        <select class="custom-select custom-select-sm" id="sort-reviews">
-                            <option>Newest</option>
-                            <option>Oldest</option>
-                            <option>Popular</option>
-                            <option>High rating</option>
-                            <option>Low rating</option>
-                        </select>
-                    </div>
-                </div>
                 {% for review in product.reviews.approved.all|slice:":3" %}
                 {% include 'oscar/catalogue/partials/review.html' %}
+                {% empty %}
+                <p class="text-muted">{% trans "This product does not have any reviews yet." %}</p>
                 {% endfor %}
-                <!-- Review-->
+                {% if product.reviews.approved.exists %}
+                <div class="text-center text-md-left">
+                    <a class="btn btn-outline-primary btn-sm" href="{% url 'catalogue:reviews-list' product_slug=product.slug product_pk=product.pk %}">{% trans "See all reviews" %}<i class="czi-arrow-right ml-1"></i></a>
+                </div>
+                {% endif %}
             </div>
             <!-- Leave review form-->
             <div class="col-md-5 mt-2 pt-4 mt-md-0 pt-md-0">

@@ -1,0 +1,129 @@
+{% extends "oscar/layout.html" %}
+
+{% load product_tags %}
+{% load i18n %}
+
+{% block title %}
+    "{{ query }}" | {{ block.super }}
+{% endblock %}
+
+{% comment %}
+Search results in the shop grid: dark title band, a toolbar card with the result
+count and sort order, then the same product cards as the catalogue. Facets, when
+the search backend returns them, go in a sidebar; there is no account sidebar here.
+{% endcomment %}
+{% block content_wrapper %}
+<div class="page-title-overlap bg-dark pt-4 eggs-search-band">
+    <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
+        <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2">
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb breadcrumb-light flex-lg-nowrap justify-content-center justify-content-lg-start">
+                    <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+                    <li class="breadcrumb-item text-nowrap text-white-50">{% trans "Search" %}</li>
+                    <li class="breadcrumb-item text-nowrap active" aria-current="page">"{{ query|truncatechars:40 }}"</li>
+                </ol>
+            </nav>
+        </div>
+        <div class="order-lg-1 pr-lg-4 text-center text-lg-left">
+            <h1 class="h3 text-light mb-0">{% blocktrans with q=query %}Results for "{{ q }}"{% endblocktrans %}</h1>
+        </div>
+    </div>
+</div>
+
+<div class="container pb-5 mb-2 mb-md-4">
+    {# Toolbar in the title band, as in the shop grid: sort order and result count in light text. #}
+    <form method="get" class="d-flex flex-column flex-sm-row justify-content-center justify-content-sm-between align-items-center pt-2 pb-4 pb-sm-5">
+        {% for value in selected_facets %}
+        <input type="hidden" name="selected_facets" value="{{ value }}" />
+        {% endfor %}
+        <input type="hidden" name="q" value="{{ search_form.q.value|default:'' }}" />
+        {% if paginator.count %}
+        <div class="d-flex flex-nowrap align-items-center mr-sm-3 pb-3 pb-sm-0">
+            <label class="text-light opacity-75 text-nowrap mr-2 mb-0 d-none d-sm-block" for="id_sort_by">{% trans "Sort by" %}:</label>
+            <select class="custom-select custom-select-sm" name="sort_by" id="id_sort_by">
+                {% for value, label in search_form.fields.sort_by.choices %}
+                <option value="{{ value }}" {% if search_form.sort_by.value == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <noscript><button type="submit" class="btn btn-light btn-sm ml-2">{% trans "Go" %}</button></noscript>
+        </div>
+        {% endif %}
+        <p class="font-size-sm text-light opacity-75 text-center text-sm-right mb-0">
+            {% if paginator.count %}
+                {% if paginator.num_pages > 1 %}
+                    {% blocktrans with start=page.start_index end=page.end_index num_results=paginator.count %}Showing <strong>{{ start }}</strong>–<strong>{{ end }}</strong> of <strong>{{ num_results }}</strong> results{% endblocktrans %}
+                {% else %}
+                    {% blocktrans count num_results=paginator.count %}<strong>{{ num_results }}</strong> result{% plural %}<strong>{{ num_results }}</strong> results{% endblocktrans %}
+                {% endif %}
+            {% else %}
+                {% trans "No results" %}
+            {% endif %}
+        </p>
+    </form>
+
+    {% include "oscar/partials/alert_messages.html" %}
+
+    <div class="row">
+        {% if has_facets %}
+        <aside class="col-lg-3 mb-4">
+            <div class="cz-sidebar-static rounded-lg box-shadow-lg p-4">
+                <h2 class="h6 mb-3">{% trans "Refine your search" %}</h2>
+                {% for field, data in facet_data.items %}
+                {% if data.results %}
+                <div class="widget mb-3">
+                    <h3 class="widget-title font-size-sm">{{ data.name }}</h3>
+                    <ul class="widget-list list-unstyled mb-0">
+                        {% for item in data.results %}
+                        <li class="widget-list-item font-size-sm py-1">
+                            {% if item.disabled %}
+                            <span class="text-muted">{{ item.name }}</span>
+                            {% else %}
+                            <input class="facet_checkbox" type="checkbox" name="{{ item.name }}" id="facet_{{ forloop.parentloop.counter }}_{{ forloop.counter }}" {% if item.selected %}checked{% endif %} />
+                            <input class="facet_url" type="hidden" name="url_for_{{ item.name }}" value="{% if item.selected %}{{ item.deselect_url }}{% else %}{{ item.select_url }}{% endif %}" />
+                            <a class="widget-list-link{% if item.selected %} font-weight-medium{% endif %}" href="{% if item.selected %}{{ item.deselect_url }}{% else %}{{ item.select_url }}{% endif %}">{{ item.name }}</a>
+                            {% endif %}
+                            {% if item.show_count %}<span class="font-size-xs text-muted ml-1">({{ item.count }})</span>{% endif %}
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+                {% endif %}
+                {% endfor %}
+            </div>
+        </aside>
+        {% endif %}
+
+        <section class="{% if has_facets %}col-lg-9{% else %}col-12{% endif %}">
+            {% if page.object_list %}
+            <div class="row mx-n2">
+                {% for result in page.object_list %}
+                <div class="{% if has_facets %}col-md-4{% else %}col-lg-3 col-md-4{% endif %} col-sm-6 px-2 mb-4">
+                    {% render_product result.object %}
+                </div>
+                {% endfor %}
+            </div>
+            <div class="d-flex justify-content-center pt-2">
+                {% include "oscar/partials/pagination.html" with page_obj=page %}
+            </div>
+            {% else %}
+            <div class="text-center py-5">
+                <i class="czi-search h1 d-block text-muted mb-3"></i>
+                <h2 class="h5">{% trans "No products match your search" %}</h2>
+                {% if suggestion %}
+                {% url 'search:search' as search_url %}
+                <p class="text-muted">{% trans "Did you mean" %} <a href="{{ search_url }}?q={{ suggestion|urlencode }}">"{{ suggestion }}"</a>?</p>
+                {% else %}
+                <p class="text-muted">{% trans "Check the spelling or try a more general term." %}</p>
+                {% endif %}
+                <a class="btn btn-primary btn-shadow mt-2" href="{% url 'catalogue:index' %}">{% trans "Browse all products" %}</a>
+            </div>
+            {% endif %}
+        </section>
+    </div>
+</div>
+{% endblock %}
+
+{% block onbodyload %}
+{{ block.super }}
+oscar.search.init();
+{% endblock %}

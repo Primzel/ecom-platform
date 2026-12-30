@@ -1,0 +1,102 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load currency_filters %}
+{% load display_tags %}
+{% load i18n %}
+{% load image_tags %}
+{% load reviews_tags %}
+{% load static theme_tags %}
+
+{% block headertext %}{% blocktrans with number=order.number %}Order #{{ number }}{% endblocktrans %}{% endblock %}
+
+{% block tabcontent %}
+{% comment %}
+    The shopper's order, read from the placed order. The money breakdown is the same partial the order confirmation
+    uses (oscar/partials/order_totals.html), so both pages always show the same figures, fees included.
+    The re-order forms post the same fields as Oscar's own template.
+{% endcomment %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+<div class="d-flex flex-wrap justify-content-between align-items-center pb-3 mb-3 border-bottom">
+    <div class="font-size-sm">
+        <span class="text-muted">{% trans "Placed on" %}</span> {{ order.date_placed|date:"DATE_FORMAT" }}
+    </div>
+    {% if order.status %}
+        <span class="badge badge-info" data-order="status">{{ order.status }}</span>
+    {% endif %}
+</div>
+
+<h2 class="h6 mb-2">{% trans "Items" %}</h2>
+{% for line in order.lines.all %}
+    {% with product=line.product %}
+    <div class="d-sm-flex justify-content-between align-items-center py-3 border-bottom">
+        <div class="media align-items-center">
+            {% with image=product.primary_image %}
+            {% if product and not image.is_missing %}{% oscar_thumbnail image.original "64x64" upscale=False as thumb %}{% endif %}
+            <img class="thumbnail rounded mr-3" width="64" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ line.title }}">
+            {% endwith %}
+            <div class="media-body">
+                <h3 class="product-title font-size-base mb-1">
+                    {% if product and product.is_public %}<a href="{{ product.get_absolute_url }}">{{ line.description }}</a>{% else %}{{ line.description }}{% endif %}
+                </h3>
+                <div class="font-size-sm text-muted">{{ line.unit_price_incl_tax|currency:order.currency }} &times; {{ line.quantity }}</div>
+                <div class="pt-2">
+                    {% if product and product.is_public %}
+                        <form class="d-inline-block mb-0" id="line_form_{{ line.id }}" action="{% url 'customer:order-line' order_number=order.number line_id=line.id %}" method="post">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="reorder">
+                            <button id="reorder_line_{{ line.id }}" class="btn btn-outline-primary btn-sm mr-2" type="submit">{% trans "Buy again" context "Buy again" %}</button>
+                        </form>
+                        {% iffeature "reviews" %}
+                            {% if product|is_review_permitted:user %}
+                                <a class="btn btn-outline-secondary btn-sm" href="{% url 'catalogue:reviews-add' product_slug=product.slug product_pk=product.id %}#addreview">{% trans "Write a review" %}</a>
+                            {% endif %}
+                        {% endiffeature %}
+                    {% else %}
+                        <span class="font-size-sm text-muted">{% trans "No longer available" %}</span>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        <div class="font-size-lg text-accent text-sm-right pt-2 pt-sm-0 pl-sm-3" data-order="line-total">
+            {{ line.line_price_before_discounts_incl_tax|currency:order.currency }}
+        </div>
+    </div>
+    {% endwith %}
+{% endfor %}
+
+<div class="row pt-4">
+    <div class="col-md-6 mb-4">
+        <div class="bg-secondary rounded-lg px-4 pt-4 pb-2 h-100">
+            {% if order.shipping_address %}
+            <h3 class="h6">{% trans "Shipping to" %}</h3>
+            <ul class="list-unstyled font-size-sm">
+                <li>{{ order.shipping_address.summary }}</li>
+                {% if order.shipping_address.phone_number %}<li><span class="text-muted">{% trans "Phone:" %}</span> {{ order.shipping_address.phone_number }}</li>{% endif %}
+                {% if order.shipping_address.notes %}<li><span class="text-muted">{% trans "Notes:" %}</span> {{ order.shipping_address.notes }}</li>{% endif %}
+            </ul>
+            {% endif %}
+            <h3 class="h6">{% trans "Shipping method" %}</h3>
+            <p class="font-size-sm">{{ order.shipping_method|default:"—" }}</p>
+            <h3 class="h6">{% trans "Payment method" %}</h3>
+            <ul class="list-unstyled font-size-sm">
+                {% for source in order.sources.all %}<li data-order="payment">{{ source.source_type.name }}</li>{% empty %}<li>—</li>{% endfor %}
+            </ul>
+        </div>
+    </div>
+    <div class="col-md-6 mb-4">
+        <div class="cz-sidebar-static rounded-lg box-shadow-lg h-100">
+            <h3 class="widget-title text-center">{% trans "Order summary" %}</h3>
+            {% include "oscar/partials/order_totals.html" %}
+        </div>
+    </div>
+</div>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center">
+    <a class="btn btn-secondary mb-2" href="{% url 'customer:order-list' %}"><i class="czi-arrow-left mr-1"></i>{% trans "Back to orders" %}</a>
+    <form class="mb-2" id="order_form_{{ order.id }}" action="{% url 'customer:order' order_number=order.number %}" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="order_id" value="{{ order.id }}">
+        <input type="hidden" name="action" value="reorder">
+        <button type="submit" class="btn btn-primary">{% trans "Buy all again" context "Buy again" %}</button>
+    </form>
+</div>
+{% endblock tabcontent %}

@@ -1,0 +1,84 @@
+{% extends "oscar/layout.html" %}
+{% load i18n %}
+{% load reviews_tags %}
+
+{% block title %}
+    {% trans "All reviews" %} | {{ product.title }} | {{ block.super }}
+{% endblock %}
+
+{% comment %}
+Same layout as the reviews section of the product page: rating summary and star
+breakdown on top, then the reviews. The product sits in a card overlapping the band.
+{% endcomment %}
+{% block content_wrapper %}
+<div class="page-title-overlap bg-dark pt-4">
+    <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
+        <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2">
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb breadcrumb-light flex-lg-nowrap justify-content-center justify-content-lg-start">
+                    <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+                    <li class="breadcrumb-item text-nowrap"><a href="{{ product.get_absolute_url }}">{{ product.get_title|truncatechars:40 }}</a></li>
+                    <li class="breadcrumb-item text-nowrap active" aria-current="page">{% trans "Reviews" %}</li>
+                </ol>
+            </nav>
+        </div>
+        <div class="order-lg-1 pr-lg-4 text-center text-lg-left">
+            <h1 class="h3 text-light mb-0">{% trans "Customer reviews" %}</h1>
+        </div>
+    </div>
+</div>
+
+<div class="container">
+    {% include 'oscar/catalogue/reviews/review_product.html' %}
+    {% include "oscar/partials/alert_messages.html" %}
+</div>
+
+<div class="pt-2 pb-5 mb-3">
+    <div class="container pt-md-2">
+        {% with total_reviews=product.reviews.approved.count %}
+        <div class="row pb-3">
+            <div class="col-lg-4 col-md-5 mb-4 mb-md-0">
+                <h2 class="h3 mb-4">{% blocktrans count num=total_reviews %}{{ num }} Review{% plural %}{{ num }} Reviews{% endblocktrans %}</h2>
+                {% include "oscar/catalogue/reviews/partials/review_stars.html" %}
+            </div>
+            <div class="col-lg-8 col-md-7">
+                {% include "oscar/catalogue/reviews/partials/rating_breakdown.html" %}
+            </div>
+        </div>
+        <hr class="mt-4 pb-4 mb-3">
+        {% endwith %}
+
+        {% if reviews %}
+        <div class="d-flex justify-content-end pb-4">
+            <form method="get" class="form-inline flex-nowrap">
+                <label class="text-muted text-nowrap mr-2 mb-0 d-none d-sm-block" for="id_sort_by">{{ form.sort_by.label }}:</label>
+                <select class="custom-select custom-select-sm" name="sort_by" id="id_sort_by">
+                    {% for value, label in form.fields.sort_by.choices %}
+                    <option value="{{ value }}" {% if form.sort_by.value == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <noscript><button type="submit" class="btn btn-outline-primary btn-sm ml-2">{% trans "Go" %}</button></noscript>
+            </form>
+        </div>
+
+        {% for review in reviews %}
+            {% include 'oscar/catalogue/partials/review.html' %}
+        {% endfor %}
+
+        <div class="d-flex justify-content-center">
+            {% include 'oscar/partials/pagination.html' %}
+        </div>
+        {% else %}
+        <div class="text-center py-4">
+            <p class="text-muted mb-4">{% trans "This product does not have any reviews yet." %}</p>
+            <a class="btn btn-primary btn-shadow" href="{{ product.get_absolute_url }}#reviews">{% trans "Write the first review" %}</a>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
+
+{% block onbodyload %}
+{{ block.super }}
+oscar.search.initSortWidget();
+{% endblock %}

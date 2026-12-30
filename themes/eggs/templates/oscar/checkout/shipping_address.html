@@ -64,28 +64,14 @@
             <h2 class="h6 pt-1 pb-3 mb-3 border-bottom">Shipping address</h2>
             <form action="{% url 'checkout:shipping-address' %}" method="post" id="new_shipping_address" class="form form-horizontal">
                 {% csrf_token %}
-                {% include "oscar/partials/form_fields.html" with form=form style='horizontal' %}
-                <!-- Navigation (desktop)-->
+                {% include "oscar/partials/form_fields.html" with form=form columns=2 %}
+                <!-- Navigation-->
                 {% url "basket:summary" as basket_url %}
                 {% include "oscar/checkout/partials/checkout_form_navigation.html" with previous_step='Cart' next_step='Shipping Method' previous_step_url=basket_url %}
             </form>
         </section>
         <!-- Sidebar-->
         {% include "oscar/checkout/partials/order_summery.html"%}
-    </div>
-    <!-- Navigation (mobile)-->
-    <div class="row d-lg-none">
-        <div class="col-lg-8">
-            <div class="d-flex pt-4 mt-3">
-                <div class="w-50 pr-3"><a class="btn btn-secondary btn-block" href="shop-cart.html"><i
-                        class="czi-arrow-left mt-sm-0 mr-1"></i><span
-                        class="d-none d-sm-inline">Back to Cart</span><span class="d-inline d-sm-none">Back</span></a>
-                </div>
-                <div class="w-50 pl-2"><a class="btn btn-primary btn-block" href="checkout-shipping.html"><span
-                        class="d-none d-sm-inline">Proceed to Shipping</span><span
-                        class="d-inline d-sm-none">Next</span><i class="czi-arrow-right mt-sm-0 ml-1"></i></a></div>
-            </div>
-        </div>
     </div>
 </div>
 
