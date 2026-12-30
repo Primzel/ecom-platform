@@ -1,0 +1,56 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load i18n %}
+
+{% block tabcontent %}
+{% comment %}
+    Profile overview. Same data and links as Oscar's page (name, email, extra profile_fields, date registered;
+    change password, edit, delete), grouped into sections so deleting the account isn't styled like the everyday actions.
+{% endcomment %}
+<section class="mb-4" data-profile="details">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+        <h2 class="h6 mb-0">{% trans "Personal details" %}</h2>
+        <a class="btn btn-outline-primary btn-sm" href="{% url 'customer:profile-update' %}"><i class="czi-edit mr-1"></i>{% trans "Edit profile" %}</a>
+    </div>
+    <div class="bg-secondary rounded-lg p-4">
+        <div class="row">
+            <div class="col-sm-6 mb-3">
+                <div class="font-size-sm text-muted">{% trans "Name" %}</div>
+                <div class="font-weight-medium text-break" data-profile="name">{% if user.get_full_name %}{{ user.get_full_name }}{% else %}<a class="font-size-sm" href="{% url 'customer:profile-update' %}">{% trans "Add your name" %}</a>{% endif %}</div>
+            </div>
+            <div class="col-sm-6 mb-3">
+                <div class="font-size-sm text-muted">{% trans "Email address" %}</div>
+                <div class="font-weight-medium text-break" data-profile="email">{{ user.email }}</div>
+            </div>
+            {% block profile_fields %}
+            {% for field in profile_fields %}
+            <div class="col-sm-6 mb-3">
+                <div class="font-size-sm text-muted">{{ field.name }}</div>
+                <div class="font-weight-medium text-break">{{ field.value|default:"-" }}</div>
+            </div>
+            {% endfor %}
+            {% endblock %}
+            <div class="col-sm-6 mb-3 mb-sm-0">
+                <div class="font-size-sm text-muted">{% trans "Member since" %}</div>
+                <div class="font-weight-medium" data-profile="joined">{{ user.date_joined|date:"DATE_FORMAT" }}</div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="mb-4" data-profile="security">
+    <h2 class="h6 mb-3">{% trans "Password" %}</h2>
+    <div class="bg-secondary rounded-lg p-4 d-sm-flex align-items-center justify-content-between">
+        <p class="font-size-sm text-muted mb-3 mb-sm-0 mr-sm-3">{% trans "Change the password you use to sign in." %}</p>
+        <a class="btn btn-outline-primary btn-sm text-nowrap" href="{% url 'customer:change-password' %}"><i class="czi-locked mr-1"></i>{% trans "Change password" %}</a>
+    </div>
+</section>
+
+<hr class="my-4">
+<section class="d-sm-flex align-items-center justify-content-between" data-profile="delete">
+    <div class="mb-3 mb-sm-0 mr-sm-3">
+        <h2 class="h6 mb-1">{% trans "Delete account" %}</h2>
+        <p class="font-size-sm text-muted mb-0">{% trans "Permanently removes your profile. You'll be asked to confirm with your password." %}</p>
+    </div>
+    <a id="delete_profile" class="btn btn-outline-danger btn-sm text-nowrap" href="{% url 'customer:profile-delete' %}"><i class="czi-trash mr-1"></i>{% trans "Delete profile" %}</a>
+</section>
+{% endblock %}

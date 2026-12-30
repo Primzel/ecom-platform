@@ -1,0 +1,17 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load i18n %}
+
+{% block tabcontent %}
+{% comment %}Same fields as Oscar's page (sender if any, date, subject, body), as a message instead of a table.{% endcomment %}
+<article data-notification="detail">
+    <h2 class="h5 text-break mb-1">{{ notification.subject|safe }}</h2>
+    <p class="font-size-sm text-muted mb-4">
+        {{ notification.date_sent|date:"DATETIME_FORMAT" }}{% if notification.sender %} &middot; {% blocktrans with sender=notification.sender %}From {{ sender }}{% endblocktrans %}{% endif %}
+    </p>
+    {% if notification.body %}
+    <div class="bg-secondary rounded-lg p-4 text-break">{{ notification.body|safe }}</div>
+    {% endif %}
+</article>
+<hr class="my-4">
+<a class="btn btn-outline-primary btn-sm" href="{% if notification.location == 'Archive' %}{% url 'customer:notifications-archive' %}{% else %}{% url 'customer:notifications-inbox' %}{% endif %}"><i class="czi-arrow-left mr-1"></i>{% if notification.location == 'Archive' %}{% trans "Back to archive" %}{% else %}{% trans "Back to inbox" %}{% endif %}</a>
+{% endblock tabcontent %}

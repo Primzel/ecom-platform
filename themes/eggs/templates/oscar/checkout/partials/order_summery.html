@@ -1,94 +1,127 @@
-{% load history_tags %}
-{% load basket_tags %}
 {% load currency_filters %}
 {% load image_tags %}
 {% load i18n %}
-{% load static %}
 {% load shipping_tags %}
+{% load static theme_tags %}
+{% comment %}
+    Checkout order summary, shown on every checkout step.
+
+    Every figure comes from Oscar's checkout submission (CheckoutSessionMixin.build_submission): `order_total` is
+    the amount the order is placed for, and `surcharges` are the fees inside it, so the rows always add up to the
+    total. Amounts include tax when the tax is known and exclude it otherwise, the same rule order_total follows.
+    Before a shipping method is chosen there is no order_total yet; the summary then shows the cart total and says
+    that shipping comes next.
+{% endcomment %}
+{% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+{% firstof basket.currency setting.currency as summary_currency %}
+{% if order_total %}{% firstof order_total.is_tax_known "" as tax_known %}{% else %}{% firstof basket.is_tax_known "" as tax_known %}{% endif %}
 <!-- Sidebar-->
 <aside class="col-lg-4 pt-4 pt-lg-0">
     <div class="cz-sidebar-static rounded-lg box-shadow-lg ml-lg-auto">
         <div class="widget mb-3">
-            <h2 class="widget-title text-center">Order summary</h2>
-            {% for line in request.basket.all_lines %}
-                <div class="media align-items-center pb-2 border-bottom">
+            <h2 class="widget-title text-center">{% trans "Order summary" %}</h2>
+            {% for line in basket.all_lines %}
+                <div class="media align-items-center py-2 border-bottom">
                     {% with image=line.product.primary_image %}
-                    {% oscar_thumbnail image.original "64x64" upscale=False as thumb %}
-                    <a href="{{ line.product.get_absolute_url }}" class="d-block mr-2">
-                        <img class="thumbnail" src="{{ thumb.url }}" alt="{{ line.product.get_title }}">
+                    {% if not image.is_missing %}{% oscar_thumbnail image.original "64x64" upscale=False as thumb %}{% endif %}
+                    <a href="{{ line.product.get_absolute_url }}" class="d-block flex-shrink-0 mr-2">
+                        <img class="thumbnail rounded" width="64" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ line.product.get_title }}">
                     </a>
                     {% endwith %}
-                <div class="media-body">
-                    <h6 class="widget-product-title">
-                        <a href="shop-single-v1.html">{{ line.product.title }}</a>
-                    </h6>
-                    <div class="widget-product-meta">
-                        <span class="text-accent mr-2">
-                            {{ line.unit_price_excl_tax|currency:request.basket.currency }}
-                        </span>
-                        <span class="text-muted">x {{ line.quantity }}</span>
+                    <div class="media-body">
+                        <h6 class="widget-product-title">
+                            <a href="{{ line.product.get_absolute_url }}">{{ line.product.get_title }}</a>
+                        </h6>
+                        <div class="widget-product-meta d-flex justify-content-between">
+                            <span class="text-muted font-size-xs">
+                                {% if tax_known %}{{ line.unit_price_incl_tax|currency:line.price_currency }}{% else %}{{ line.unit_price_excl_tax|currency:line.price_currency }}{% endif %}
+                                &times; {{ line.quantity }}
+                            </span>
+                            <span class="text-accent font-size-sm ml-2" data-summary="line-total">
+                                {% if tax_known %}{{ line.line_price_incl_tax|currency:line.price_currency }}{% else %}{{ line.line_price_excl_tax|currency:line.price_currency }}{% endif %}
+                            </span>
+                        </div>
                     </div>
                 </div>
-            </div>
             {% endfor %}
-
-
         </div>
         <ul class="list-unstyled font-size-sm pb-2 border-bottom">
             <li class="d-flex justify-content-between align-items-center">
-                <span class="mr-2">Subtotal:</span>
-                <span class="text-right">
-                    {% if not show_tax_separately and basket.is_tax_known %}
-                        {{ basket.total_incl_tax|currency:basket.currency }}
-                    {% else %}
-                        {{ basket.total_excl_tax|currency:basket.currency }}
-                    {% endif %}
-            </span>
-            </li>
-            <li class="d-flex justify-content-between align-items-center">
-                <span class="mr-2">Shipping:</span>
-                <span class="text-right">
-                    {% if not shipping_method.is_discounted %}
-                            {% if not show_tax_separately and shipping_charge.is_tax_known %}
-                                {{ shipping_charge.incl_tax|currency:basket.currency }}
-                            {% else %}
-                                {{ shipping_charge.excl_tax|currency:basket.currency }}
-                            {% endif %}
-                    {% else %}
-                        {% shipping_charge_discount shipping_method basket as shipping_discount %}
-                        {% shipping_charge_excl_discount shipping_method basket as shipping_charge_excl_discount %}
-                        {# As shipping is discounted, we break it down into its original charge and a discount #}
-
-                            {% if not show_tax_separately and shipping_charge.is_tax_known %}
-                                {{ shipping_charge.incl_tax|currency:basket.currency }}
-                            {% else %}
-                                {{ shipping_charge.excl_tax|currency:basket.currency }}
-                            {% endif %}
-                    {% endif %}
+                <span class="mr-2">{% trans "Subtotal" %}</span>
+                <span class="text-right" data-summary="subtotal">
+                    {% if tax_known %}{{ basket.total_incl_tax_excl_discounts|currency:summary_currency }}{% else %}{{ basket.total_excl_tax_excl_discounts|currency:summary_currency }}{% endif %}
                 </span>
             </li>
-            {% for surcharge in basket_surcharges %}
-                <li class="d-flex justify-content-between align-items-center">
-                    <span class="mr-2">{{ surcharge.name }}:</span>
-                    <span class="text-right">{{ surcharge.excl_tax|currency:basket.currency }}</span>
+            {% for discount in basket.offer_discounts %}
+                <li class="d-flex justify-content-between align-items-center text-success">
+                    <span class="mr-2">{{ discount.name }}</span>
+                    <span class="text-right text-nowrap" data-summary="discount">&minus;{{ discount.discount|currency:summary_currency }}</span>
+                </li>
+            {% endfor %}
+            {% for discount in basket.voucher_discounts %}
+                <li class="d-flex justify-content-between align-items-center text-success">
+                    <span class="mr-2">{% blocktrans with code=discount.voucher.code %}Promo code {{ code }}{% endblocktrans %}</span>
+                    <span class="text-right text-nowrap" data-summary="discount">&minus;{{ discount.discount|currency:summary_currency }}</span>
                 </li>
             {% endfor %}
             <li class="d-flex justify-content-between align-items-center">
-                <span class="mr-2">Taxes:</span>
-                <span class="text-right">{{ basket.total_tax|currency:basket.currency }}</span>
+                <span class="mr-2">{% trans "Shipping" %}{% if shipping_method %} <span class="text-muted">({{ shipping_method.name }})</span>{% endif %}</span>
+                <span class="text-right text-nowrap" data-summary="shipping">
+                    {% if not shipping_method %}
+                        <span class="text-muted">{% trans "Next step" %}</span>
+                    {% elif shipping_method.is_discounted %}
+                        {% shipping_charge_excl_discount shipping_method basket as shipping_before_discount %}
+                        {% if tax_known %}{{ shipping_before_discount.incl_tax|currency:summary_currency }}{% else %}{{ shipping_before_discount.excl_tax|currency:summary_currency }}{% endif %}
+                    {% elif tax_known %}
+                        {% if shipping_charge.incl_tax %}{{ shipping_charge.incl_tax|currency:summary_currency }}{% else %}{% trans "Free" %}{% endif %}
+                    {% else %}
+                        {% if shipping_charge.excl_tax %}{{ shipping_charge.excl_tax|currency:summary_currency }}{% else %}{% trans "Free" %}{% endif %}
+                    {% endif %}
+                </span>
             </li>
-            <li class="d-flex justify-content-between align-items-center">
-                <span class="mr-2">Discount:</span>
-                <span class="text-right">{{ basket.total_discount|currency:basket.currency  }}</span>
-            </li>
-        </ul>
-        <h3 class="font-weight-normal text-center my-4">
-            {% if order_total.is_tax_known %}
-            {{ order_total.incl_tax|currency:basket.currency }}
-            {% else %}
-            {{ order_total.excl_tax|currency:basket.currency }}
+            {% if shipping_method.is_discounted %}
+                {% shipping_charge_discount shipping_method basket as shipping_discount %}
+                <li class="d-flex justify-content-between align-items-center text-success">
+                    <span class="mr-2">{{ shipping_method.discount_name }}</span>
+                    <span class="text-right text-nowrap" data-summary="discount">&minus;{{ shipping_discount|currency:summary_currency }}</span>
+                </li>
             {% endif %}
-        </h3>
+            {% for item in surcharges %}
+                <li class="d-flex justify-content-between align-items-center">
+                    <span class="mr-2">{{ item.surcharge.name }}</span>
+                    <span class="text-right text-nowrap" data-summary="surcharge">
+                        {% if tax_known %}{{ item.price.incl_tax|currency:summary_currency }}{% else %}{{ item.price.excl_tax|currency:summary_currency }}{% endif %}
+                    </span>
+                </li>
+            {% endfor %}
+            {% if not tax_known %}
+                <li class="d-flex justify-content-between align-items-center">
+                    <span class="mr-2">{% trans "Tax" %}</span>
+                    <span class="text-right text-muted">{% trans "Calculated when you place the order" %}</span>
+                </li>
+            {% endif %}
+        </ul>
+        {% if order_total %}
+            <div class="d-flex justify-content-between align-items-baseline my-4">
+                <span class="h6 mb-0">{% trans "Total" %}</span>
+                <span class="h3 font-weight-normal mb-0" data-summary="total">
+                    {% if order_total.is_tax_known %}{{ order_total.incl_tax|currency:summary_currency }}{% else %}{{ order_total.excl_tax|currency:summary_currency }}{% endif %}
+                </span>
+            </div>
+            {% if order_total.is_tax_known %}
+                <p class="font-size-xs text-muted text-right mt-n3 mb-4" data-summary="tax">
+                    {% blocktrans with tax=order_total.tax|currency:summary_currency %}Includes {{ tax }} tax{% endblocktrans %}
+                </p>
+            {% endif %}
+        {% else %}
+            <div class="d-flex justify-content-between align-items-baseline mt-4 mb-1">
+                <span class="h6 mb-0">{% trans "Total so far" %}</span>
+                <span class="h3 font-weight-normal mb-0" data-summary="total">
+                    {% if tax_known %}{{ basket.total_incl_tax|currency:summary_currency }}{% else %}{{ basket.total_excl_tax|currency:summary_currency }}{% endif %}
+                </span>
+            </div>
+            <p class="font-size-xs text-muted text-right mb-4">{% trans "Shipping is added when you choose a method." %}</p>
+        {% endif %}
         {% if voucher_form %}
         <form class="needs-validation" id="voucher_form" action="{% url 'basket:vouchers-add' %}" method="post" novalidate="">
             {% csrf_token %}

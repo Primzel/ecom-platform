@@ -1,0 +1,87 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load currency_filters %}
+{% load i18n %}
+
+{% block tabcontent %}
+{% comment %}
+    Order history with Oscar's filter (OrderSearchForm: date_from, date_to, order_number, sent as GET).
+    The dates use the browser's own date input, which submits YYYY-MM-DD, a format the form accepts: Oscar's
+    DatePickerInput needs a jQuery date-picker plugin and Font Awesome that Eggs doesn't load, so it showed an empty
+    box beside a plain text field.
+{% endcomment %}
+{% if orders or form.is_bound %}
+<form method="get" class="bg-secondary rounded-lg px-4 pt-3 pb-2 mb-4" data-order-filter>
+    {% if form.non_field_errors %}
+        <div class="alert alert-danger font-size-sm py-2" role="alert">{% for error in form.non_field_errors %}{{ error }} {% endfor %}</div>
+    {% endif %}
+    <div class="form-row align-items-end">
+        {% with field=form.date_from %}
+        <div class="form-group col-sm-6 col-lg-3">
+            <label class="font-size-sm" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            <input class="form-control form-control-sm{% if field.errors %} is-invalid{% endif %}" type="date" name="{{ field.html_name }}" id="{{ field.id_for_label }}" value="{{ field.value|default_if_none:'' }}">
+            {% for error in field.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+        </div>
+        {% endwith %}
+        {% with field=form.date_to %}
+        <div class="form-group col-sm-6 col-lg-3">
+            <label class="font-size-sm" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            <input class="form-control form-control-sm{% if field.errors %} is-invalid{% endif %}" type="date" name="{{ field.html_name }}" id="{{ field.id_for_label }}" value="{{ field.value|default_if_none:'' }}">
+            {% for error in field.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+        </div>
+        {% endwith %}
+        {% with field=form.order_number %}
+        <div class="form-group col-sm-6 col-lg-3">
+            <label class="font-size-sm" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            <input class="form-control form-control-sm{% if field.errors %} is-invalid{% endif %}" type="text" name="{{ field.html_name }}" id="{{ field.id_for_label }}" value="{{ field.value|default_if_none:'' }}" placeholder="{% trans 'e.g. 100001' %}">
+            {% for error in field.errors %}<div class="invalid-feedback">{{ error }}</div>{% endfor %}
+        </div>
+        {% endwith %}
+        <div class="form-group col-sm-6 col-lg-3 d-flex">
+            <button type="submit" class="btn btn-primary btn-sm flex-grow-1 mr-2">{% trans "Filter" %}</button>
+            {% if form.is_bound %}<a href="{% url 'customer:order-list' %}" class="btn btn-outline-secondary btn-sm">{% trans "Reset" %}</a>{% endif %}
+        </div>
+    </div>
+</form>
+{% endif %}
+
+{% if orders %}
+    <h2 class="h6 mb-3" data-order-list="description">{{ form.description }}</h2>
+    <div class="table-responsive font-size-sm">
+        <table class="table table-hover mb-0">
+            <thead>
+                <tr>
+                    <th class="text-nowrap">{% trans "Order #" %}</th>
+                    <th class="text-nowrap">{% trans "Date placed" %}</th>
+                    <th class="d-none d-sm-table-cell">{% trans "Status" %}</th>
+                    <th class="text-center d-none d-sm-table-cell">{% trans "Items" %}</th>
+                    <th class="text-right">{% trans "Total" %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for order in orders %}
+                <tr>
+                    <td class="py-3"><a class="nav-link-style font-weight-medium font-size-sm" href="{% url 'customer:order' order_number=order.number %}">{{ order.number }}</a>{% if order.status %}<span class="badge badge-info d-sm-none ml-1">{{ order.status }}</span>{% endif %}</td>
+                    <td class="py-3 text-nowrap">{{ order.date_placed|date:"DATE_FORMAT" }}</td>
+                    <td class="py-3 d-none d-sm-table-cell">{% if order.status %}<span class="badge badge-info m-0">{{ order.status }}</span>{% endif %}</td>
+                    <td class="py-3 text-center d-none d-sm-table-cell">{{ order.num_items }}</td>
+                    <td class="py-3 text-right text-nowrap" data-order-list="total">{{ order.total_incl_tax|currency:order.currency }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <hr class="pb-4">
+    {% include "oscar/partials/pagination.html" %}
+{% else %}
+    <div class="text-center py-5">
+        <i class="czi-bag h1 d-block text-muted mb-3"></i>
+        {% if form.is_bound %}
+            <h3 class="h5">{% trans "No orders match your search." %}</h3>
+            <a class="btn btn-outline-primary mt-2" href="{% url 'customer:order-list' %}">{% trans "Show all orders" %}</a>
+        {% else %}
+            <h3 class="h5">{% trans "You haven't placed any orders." %}</h3>
+            <a class="btn btn-primary mt-2" href="{{ homepage_url }}">{% trans "Start shopping" %}</a>
+        {% endif %}
+    </div>
+{% endif %}
+{% endblock tabcontent %}

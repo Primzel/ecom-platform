@@ -4,6 +4,7 @@
 {% load currency_filters %}
 {% load purchase_info_tags %}
 {% load widget_tweaks %}
+{% load static theme_tags %}
 
 {% block content_wrapper %}
 
@@ -28,23 +29,29 @@
             <div class="d-sm-flex justify-content-between my-4 pb-3 border-bottom">
                 <div class="media media-ie-fix d-block d-sm-flex text-center text-sm-left">
                     {% with image=line.product.primary_image %}
-                    {% oscar_thumbnail image.original "240x240" upscale=False as thumb %}
-                    <a href="{{ line.product.get_absolute_url }}" class="d-block mr-2">
-                        <img class="thumbnail" src="{{ thumb.url }}" alt="{{ line.product.get_title }}">
+                    {% theme_static "oscar/img/product-placeholder.svg" as placeholder_url %}
+                    {% if not image.is_missing %}{% oscar_thumbnail image.original "240x240" upscale=False as thumb %}{% endif %}
+                    <a href="{{ line.product.get_absolute_url }}" class="d-inline-block mx-auto mr-sm-4" style="width: 10rem;">
+                        <img class="thumbnail rounded" src="{% if thumb.url %}{{ thumb.url }}{% else %}{{ placeholder_url }}{% endif %}" data-fallback-src="{{ placeholder_url }}" alt="{{ line.product.get_title }}">
                     </a>
                     {% endwith %}
                     <div class="media-body pt-2">
-                        <h3 class="product-title font-size-base mb-2"><a href="shop-single-v1.html">{{ line.product.title }}</a></h3>
+                        <h3 class="product-title font-size-base mb-2"><a href="{{ line.product.get_absolute_url }}">{{ line.product.title }}</a></h3>
                         {% for av in line.product.attribute_values.all %}
                         <div class="font-size-sm"><span class="text-muted mr-2">{{ av.attribute.name }}:</span>{{ av.value_as_html }}</div>
                         {% endfor %}
 
-                        <div class="font-size-lg text-accent pt-2">{{ line.unit_price_excl_tax|currency:request.basket.currency }}</div>
+                        <div class="font-size-sm text-muted pt-2">
+                            {% if line.is_tax_known %}{{ line.unit_price_incl_tax|currency:line.price_currency }}{% else %}{{ line.unit_price_excl_tax|currency:line.price_currency }}{% endif %}
+                            {% trans "each" %}
+                        </div>
                     </div>
                 </div>
                 <div class="pt-2 pt-sm-0 pl-sm-3 mx-auto mx-sm-0 text-center text-sm-right" style="max-width: 9rem;">
-                    <p class="mb-0"><span class="text-muted font-size-sm">Quantity:</span><span>&nbsp;{{ line.quantity }}</span></p>
-
+                    <p class="mb-1"><span class="text-muted font-size-sm">{% trans "Quantity:" %}</span><span>&nbsp;{{ line.quantity }}</span></p>
+                    <div class="font-size-lg text-accent" data-preview="line-total">
+                        {% if line.is_tax_known %}{{ line.line_price_incl_tax|currency:line.price_currency }}{% else %}{{ line.line_price_excl_tax|currency:line.price_currency }}{% endif %}
+                    </div>
                 </div>
             </div>
             {% endfor %}
@@ -56,18 +63,23 @@
                         <h4 class="h6">Shipping to:</h4>
                         <ul class="list-unstyled font-size-sm">
                             <li>
-                                <span class="text-muted">Address:&nbsp;</span>
+                                <span class="text-muted">{% trans "Address:" %}&nbsp;</span>
                                 {{shipping_address.summary}}
                             </li>
+                            {% if shipping_address.phone_number %}
                             <li>
-                                <span class="text-muted">Phone:&nbsp;</span>{{shipping_address.phone_number}}
+                                <span class="text-muted">{% trans "Phone:" %}&nbsp;</span>{{ shipping_address.phone_number }}
+                            </li>
+                            {% endif %}
+                            <li>
+                                <span class="text-muted">{% trans "Shipping method:" %}&nbsp;</span>{{ shipping_method.name }}
                             </li>
                         </ul>
                     </div>
                     <div class="col-sm-6">
                         <h4 class="h6">Payment method:</h4>
                         <ul class="list-unstyled font-size-sm">
-                            <li><span class="text-muted">Payment Method:&nbsp;</span>{{payment_method.title}}</li>
+                            <li>{{ payment_method.title }}</li>
                         </ul>
                     </div>
                 </div>
@@ -84,9 +96,10 @@
                     document.getElementById('place_order_form').submit();
                 </script>
                 {% endif %}
-                <!-- Navigation (desktop)-->
+                <!-- Navigation-->
                 {% url 'checkout:payment-details' as payment_details_url %}
-                {% include "oscar/checkout/partials/checkout_form_navigation.html" with previous_step='Payment' next_step='Submission' previous_step_url=payment_details_url %}
+                {% trans "Place order" as place_order_label %}
+                {% include "oscar/checkout/partials/checkout_form_navigation.html" with previous_step='Payment' submit_label=place_order_label previous_step_url=payment_details_url %}
             </form>
 
         </section>

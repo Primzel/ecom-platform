@@ -1,0 +1,44 @@
+{% extends "oscar/layout.html" %}
+{% load i18n %}
+
+{% block title %}
+    {{ review.title }} | {% trans "Reviews" %} | {{ product.title }} | {{ block.super }}
+{% endblock %}
+
+{% block content_wrapper %}
+<div class="page-title-overlap bg-dark pt-4">
+    <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
+        <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2">
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb breadcrumb-light flex-lg-nowrap justify-content-center justify-content-lg-start">
+                    <li class="breadcrumb-item"><a class="text-nowrap" href="{{ homepage_url }}"><i class="czi-home"></i>{% trans "Home" %}</a></li>
+                    <li class="breadcrumb-item text-nowrap"><a href="{{ product.get_absolute_url }}">{{ product.get_title|truncatechars:40 }}</a></li>
+                    <li class="breadcrumb-item text-nowrap"><a href="{% url 'catalogue:reviews-list' product_slug=product.slug product_pk=product.pk %}">{% trans "Reviews" %}</a></li>
+                    <li class="breadcrumb-item text-nowrap active" aria-current="page">{{ review.title|truncatechars:30 }}</li>
+                </ol>
+            </nav>
+        </div>
+        <div class="order-lg-1 pr-lg-4 text-center text-lg-left">
+            <h1 class="h3 text-light mb-0">{% trans "Customer review" %}</h1>
+        </div>
+    </div>
+</div>
+
+<div class="container">
+    {% include 'oscar/catalogue/reviews/review_product.html' %}
+    {% include "oscar/partials/alert_messages.html" %}
+</div>
+
+<div class="pt-2 pb-5 mb-3">
+    <div class="container pt-md-2">
+        <div class="row justify-content-center">
+            <div class="col-lg-8">
+                {% include 'oscar/catalogue/partials/review.html' %}
+                <div class="text-center">
+                    <a class="btn btn-outline-primary btn-sm" href="{% url 'catalogue:reviews-list' product_slug=product.slug product_pk=product.pk %}">{% trans "See all reviews" %}<i class="czi-arrow-right ml-1"></i></a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

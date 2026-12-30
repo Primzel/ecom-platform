@@ -1,0 +1,44 @@
+{% load currency_filters i18n %}
+{% comment %}
+    A placed order's money breakdown, read from the order and never recalculated: the order confirmation and the
+    account's order detail page both include it, so they always show the same figures. Amounts include tax, and the
+    rows add up to order.total_incl_tax: lines before discounts, minus basket discounts, plus shipping before
+    discounts, minus shipping discounts, plus fees.
+{% endcomment %}
+<ul class="list-unstyled font-size-sm pb-2 border-bottom">
+    <li class="d-flex justify-content-between">
+        <span class="mr-2">{% trans "Subtotal" %}</span>
+        <span class="text-right" data-order="subtotal">{{ order.basket_total_before_discounts_incl_tax|currency:order.currency }}</span>
+    </li>
+    {% for discount in order.basket_discounts %}
+        <li class="d-flex justify-content-between text-success">
+            <span class="mr-2">{% if discount.voucher_code %}{% blocktrans with code=discount.voucher_code %}Promo code {{ code }}{% endblocktrans %}{% else %}{{ discount.offer_name }}{% endif %}</span>
+            <span class="text-right text-nowrap" data-order="discount">&minus;{{ discount.amount|currency:order.currency }}</span>
+        </li>
+    {% endfor %}
+    <li class="d-flex justify-content-between">
+        <span class="mr-2">{% trans "Shipping" %}{% if order.shipping_method %} <span class="text-muted">({{ order.shipping_method }})</span>{% endif %}</span>
+        <span class="text-right text-nowrap" data-order="shipping">
+            {% if order.shipping_before_discounts_incl_tax %}{{ order.shipping_before_discounts_incl_tax|currency:order.currency }}{% else %}{% trans "Free" %}{% endif %}
+        </span>
+    </li>
+    {% for discount in order.shipping_discounts %}
+        <li class="d-flex justify-content-between text-success">
+            <span class="mr-2">{{ discount.offer_name }}</span>
+            <span class="text-right text-nowrap" data-order="discount">&minus;{{ discount.amount|currency:order.currency }}</span>
+        </li>
+    {% endfor %}
+    {% for surcharge in order.surcharges.all %}
+        <li class="d-flex justify-content-between">
+            <span class="mr-2">{{ surcharge.name }}</span>
+            <span class="text-right text-nowrap" data-order="surcharge">{{ surcharge.incl_tax|currency:order.currency }}</span>
+        </li>
+    {% endfor %}
+</ul>
+<div class="d-flex justify-content-between align-items-baseline mt-4">
+    <span class="h6 mb-0">{% trans "Total" %}</span>
+    <span class="h3 font-weight-normal mb-0" data-order="total">{{ order.total_incl_tax|currency:order.currency }}</span>
+</div>
+<p class="font-size-xs text-muted text-right mt-1 mb-0" data-order="tax">
+    {% blocktrans with tax=order.total_tax|currency:order.currency %}Includes {{ tax }} tax{% endblocktrans %}
+</p>
