@@ -148,3 +148,30 @@ cert_covers() {  # cert_covers CERT HOST: is HOST one of the certificate's DNS n
   done
   return 1
 }
+
+tls_resolve() {  # tls_resolve CERT KEY -> TLS_PAIR_CERT and TLS_PAIR_KEY as absolute paths, or die
+  [[ -f "$1" && -f "$2" ]] || die "--tls-cert / --tls-key: file not found."
+  TLS_PAIR_CERT=$(readlink -f "$1"); TLS_PAIR_KEY=$(readlink -f "$2")
+  # The paths go into nginx config: allow only characters that cannot end or open a directive.
+  local p
+  for p in "$TLS_PAIR_CERT" "$TLS_PAIR_KEY"; do
+    [[ "$p" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "$p: use a path with only letters, digits and . _ / @ + -"
+  done
+}
+
+check_tls_pair() {  # check_tls_pair CERT KEY (absolute paths): key private to root, PEM files that belong together, valid
+  local cert="$1" key="$2" cert_pub key_pub
+  (( ( 8#$(stat -c %a "$key") & 8#077 ) == 0 )) && [[ "$(stat -c %u "$key")" == 0 ]] \
+    || die "$key must be owned by root and not readable by others: sudo chown root:root $key && sudo chmod 600 $key"
+  cert_pub=$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null) && [[ -n "$cert_pub" ]] \
+    || die "$cert is not a PEM certificate (it should start with -----BEGIN CERTIFICATE-----)."
+  key_pub=$(openssl pkey -in "$key" -pubout 2>/dev/null) && [[ -n "$key_pub" ]] \
+    || die "$key is not a PEM private key (it should start with -----BEGIN PRIVATE KEY-----)."
+  [[ "$cert_pub" == "$key_pub" ]] || die "$cert and $key do not belong together."
+  openssl x509 -in "$cert" -noout -checkend 0 >/dev/null || die "$cert has expired."
+}
+
+tls_directives() {  # tls_directives CERT KEY: listen 443 ssl with this certificate, one directive per line
+  printf '%s\n' 'listen 443 ssl;' 'listen [::]:443 ssl;' "ssl_certificate $1;" "ssl_certificate_key $2;" \
+    'ssl_protocols TLSv1.2 TLSv1.3;' 'ssl_session_cache shared:primzel_ssl:10m;' 'ssl_session_timeout 1d;'
+}
