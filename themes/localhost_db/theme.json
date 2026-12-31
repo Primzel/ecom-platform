@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "localhost_db",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "display_name": "Classic",
   "author": "Platform Team",
   "tier": "platform",
