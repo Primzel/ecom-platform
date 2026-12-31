@@ -1,8 +1,10 @@
 import logging
+import time
 
 from django.contrib.staticfiles.storage import ManifestFilesMixin
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
+from django_tenants.staticfiles.storage import TenantStaticFilesStorage
 from storages.backends.s3boto3 import S3Boto3Storage
 from storages.utils import setting
 
@@ -73,3 +75,61 @@ class StaticFileStorage(ManifestFilesMixin, MediaStorage):
     def get_default_settings(self):
         settings = super(StaticFileStorage, self).get_default_settings()
         return settings
+
+
+class TenantManifestStaticFilesStorage(ManifestFilesMixin, TenantStaticFilesStorage):
+    """Collected static files on the local filesystem, one folder per schema, with content-hashed names
+    (`store-settings.3f9a1c0b2d4e.js`). A changed file gets a new URL, so nginx and a CDN in front of it can cache
+    `/static/` for a year without ever serving an old copy after a deploy.
+
+    Django's manifest storage reads one `staticfiles.json` when it is built. This storage is shared by every store, so
+    the manifest is read and cached per schema, from that schema's own folder: one store's manifest never names
+    another store's files.
+    """
+    manifest_strict = False
+    # A store whose files were not collected yet (a new store before the next deploy) has no manifest. Read it again
+    # after this many seconds rather than on every {% static %}.
+    missing_manifest_retry = 60
+
+    def __init__(self, *args, **kwargs):
+        self._manifests = {}
+        super().__init__(*args, **kwargs)
+        # The parents' __init__ loaded the manifest of whichever schema was active at startup; load lazily instead.
+        self._manifests = {}
+
+    def _manifest_entry(self):
+        schema = connection.schema_name
+        entry = self._manifests.get(schema)
+        if entry is None or (entry['retry_at'] is not None and time.monotonic() >= entry['retry_at']):
+            paths, manifest_hash = self.load_manifest()
+            retry_at = None if paths else time.monotonic() + self.missing_manifest_retry
+            entry = self._manifests[schema] = {'paths': paths, 'hash': manifest_hash, 'retry_at': retry_at}
+        return entry
+
+    # ManifestFilesMixin reads and writes these two attributes; route them to the current schema's entry.
+    @property
+    def hashed_files(self):
+        return self._manifest_entry()['paths']
+
+    @hashed_files.setter
+    def hashed_files(self, value):
+        self._manifests.setdefault(connection.schema_name, {'hash': '', 'retry_at': None}).update(
+            paths=value, retry_at=None)
+
+    @property
+    def manifest_hash(self):
+        return self._manifest_entry()['hash']
+
+    @manifest_hash.setter
+    def manifest_hash(self, value):
+        self._manifests.setdefault(connection.schema_name, {'paths': {}, 'retry_at': None}).update(
+            hash=value, retry_at=None)
+
+    def stored_name(self, name):
+        """A file that is neither in the manifest nor on disk keeps its plain name, so the page links to it and gets a
+        404 for that one file, as it did before hashing, instead of failing the whole page with a ValueError."""
+        try:
+            return super().stored_name(name)
+        except ValueError:
+            log.warning('static file not found for schema %s: %s', connection.schema_name, name)
+            return name

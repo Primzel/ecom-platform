@@ -338,7 +338,8 @@ if os.environ.get('LOCAL_STORAGE', 'filesystem') == 'filesystem':
     REWRITE_STATIC_URLS = True
     STORAGES = {
         'default': {'BACKEND': 'django_tenants.files.storage.TenantFileSystemStorage'},
-        'staticfiles': {'BACKEND': 'django_tenants.staticfiles.storage.TenantStaticFilesStorage'},
+        # Content-hashed names, so nginx can cache /static/ for a year (see the nginx site below).
+        'staticfiles': {'BACKEND': 'backends.storage_backends.TenantManifestStaticFilesStorage'},
     }
 PY
 
@@ -645,6 +646,14 @@ cat > "$SITE_FILE" <<EOF
 # --tls-cert/--tls-key, or is re-applied by certbot after each run.
 upstream primzel_web { server 127.0.0.1:8000; keepalive 16; }
 
+# Collected static file names carry a 12-hex-digit content hash (TenantManifestStaticFilesStorage), so a changed file
+# gets a new URL: cache those for a year. Anything without a hash (the unhashed originals collectstatic also keeps)
+# is checked with nginx before reuse, and gets a cheap 304 when it did not change.
+map \$uri \$primzel_static_cache_control {
+    "~\.[0-9a-f]{12}\.[A-Za-z0-9]+\$"  "public, max-age=31536000, immutable";
+    default                             "no-cache";
+}
+
 $catch_all
 $http_redirect
 server {
@@ -685,13 +694,11 @@ server {
         add_header Content-Security-Policy "sandbox; default-src 'none'" always;
         add_header X-Frame-Options "DENY" always;
     }
-    # Static file names carry no content hash (TenantStaticFilesStorage), so a deploy changes a file under the same
-    # URL. no-cache: browsers and a CDN in front (Cloudflare) check with nginx before reusing a copy, and get a cheap
-    # 304 when it did not change. A long expires here kept old dashboard JS running against new templates for days.
+    # Hashed names: a year in browsers and a CDN in front (Cloudflare); unhashed names: revalidate (see the map above).
     location /static/ {
         alias $VAR/static/;
         autoindex off;
-        add_header Cache-Control "no-cache" always;
+        add_header Cache-Control \$primzel_static_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
     }
     location /media/ {
