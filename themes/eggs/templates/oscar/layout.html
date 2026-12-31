@@ -166,8 +166,7 @@ raised card that overlaps the band.
 {# Local scripts #}
 {% block scripts %}
 {{ block.super }}
-<!-- Twitter Bootstrap -->
-<script src="{% static "oscar/js/bootstrap3/bootstrap.min.js" %}"></script>
+{# Bootstrap 4 comes with Cartzilla's vendor.min.js at the end of egg-base.html. #}
 <!-- Oscar -->
 <script src="{% static "oscar/js/oscar/ui.js" %}"></script>
 {% endblock %}
