@@ -115,13 +115,8 @@ done
 if [[ -n "$TLS_CERT$TLS_KEY" ]]; then
   [[ -n "$TLS_CERT" && -n "$TLS_KEY" ]] || die "--tls-cert and --tls-key go together."
   [[ -z "$LE_EMAIL" ]] || die "use either --tls-cert/--tls-key or --letsencrypt-email, not both."
-  [[ -f "$TLS_CERT" && -f "$TLS_KEY" ]] || die "--tls-cert / --tls-key: file not found."
-  TLS_CERT=$(readlink -f "$TLS_CERT"); TLS_KEY=$(readlink -f "$TLS_KEY")
-  (( ( 8#$(stat -c %a "$TLS_KEY") & 8#077 ) == 0 )) && [[ "$(stat -c %u "$TLS_KEY")" == 0 ]] \
-    || die "$TLS_KEY must be owned by root and not readable by others: sudo chown root:root $TLS_KEY && sudo chmod 600 $TLS_KEY"
-  [[ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]] \
-    || die "--tls-cert and --tls-key do not belong together (or are not PEM files)."
-  openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null || die "$TLS_CERT has expired."
+  tls_resolve "$TLS_CERT" "$TLS_KEY"; TLS_CERT=$TLS_PAIR_CERT; TLS_KEY=$TLS_PAIR_KEY
+  check_tls_pair "$TLS_CERT" "$TLS_KEY"
 fi
 [[ "$NGINX_SITE_NAME" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || die "--nginx-site-name must match ^[a-z0-9][a-z0-9_-]{0,63}$"
 
@@ -629,13 +624,7 @@ if [[ -n "$TLS_CERT" ]]; then
   nginx_stage "$SNIPPET_TLS"
   cat > "$SNIPPET_TLS" <<EOF
 $SETUP_MARKER on every run with --tls-cert/--tls-key: edit the script's options, not this file.
-listen 443 ssl;
-listen [::]:443 ssl;
-ssl_certificate $TLS_CERT;
-ssl_certificate_key $TLS_KEY;
-ssl_protocols TLSv1.2 TLSv1.3;
-ssl_session_cache shared:primzel_ssl:10m;
-ssl_session_timeout 1d;
+$(tls_directives "$TLS_CERT" "$TLS_KEY")
 EOF
 fi
 nginx_stage "$SITE_FILE"

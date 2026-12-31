@@ -253,6 +253,9 @@ sudo ./deploy/ubuntu/add-store.sh --schema acme_test --name 'ACME-TEST Store' \
   written over if the script wrote it, and a config that fails `nginx -t` is put back.
 - Re-running for the same store is safe: missing parts are added, its theme and plan are left as they are.
 - `--owner-email` makes a store superuser; Django asks for the password, which never goes on the command line.
+- A store on its own domain (not covered by the server's certificate) gets its own with `--tls-cert FILE --tls-key FILE`,
+  for example a Cloudflare Origin Certificate made in that domain's zone. It must name every store domain; nginx picks it
+  by SNI, and re-runs keep it.
 - The Cloudflare tunnel route (or DNS) for the new domain and removing a store stay manual steps.
 - Servers installed before this script: re-run `setup-production.sh` once to write the snippets and
   `/etc/primzel/nginx.env`.
