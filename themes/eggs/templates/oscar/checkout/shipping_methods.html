@@ -27,7 +27,7 @@
                     <tr>
                         <th class="align-middle"></th>
                         <th class="align-middle">Shipping method</th>
-                        <th class="align-middle">Handling fee</th>
+                        <th class="align-middle">{% trans "Cost" %}</th>
                     </tr>
                     </thead>
                     <tbody>
@@ -35,7 +35,7 @@
                     <tr class="shipping-method-row" data-method-code="{{ method.code }}">
                         <td>
                             <div class="custom-control custom-radio">
-                                <input class="custom-control-input" type="radio" id="{{ method.code }}" value="{{ method.code }}" name="method_code" {% if forloop.first %}checked="checked"{% endif %}>
+                                <input class="custom-control-input" type="radio" id="{{ method.code }}" value="{{ method.code }}" name="method_code" {% if shipping_method %}{% if method.code == shipping_method.code %}checked="checked"{% endif %}{% elif forloop.first %}checked="checked"{% endif %}>
                                 <label class="custom-control-label" for="{{ method.code }}"></label>
                             </div>
                         </td>
@@ -60,9 +60,9 @@
                         <td class="align-middle">
                             {% shipping_charge method basket as charge %}
                             {% if charge.is_tax_known %}
-                            {{ charge.incl_tax|currency:basket.currency }}
+                            {% if charge.incl_tax %}{{ charge.incl_tax|currency:basket.currency }}{% else %}{% trans "Free" %}{% endif %}
                             {% else %}
-                            {{ charge.excl_tax|currency:basket.currency }}
+                            {% if charge.excl_tax %}{{ charge.excl_tax|currency:basket.currency }}{% else %}{% trans "Free" %}{% endif %}
                             {% endif %}
                         </td>
                     </tr>

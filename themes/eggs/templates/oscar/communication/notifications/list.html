@@ -1,0 +1,71 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load i18n %}
+
+{% block tabcontent %}
+{% comment %}
+    Oscar's notification inbox and archive. Bulk actions post selected_notification + action (archive/delete) to
+    customer:notifications-update, which only touches the signed-in user's notifications. Each row's own Archive and
+    Delete buttons submit a one-row form of their own (the HTML form attribute), so they work without Oscar's row
+    script; the Font Awesome read/unread icons Oscar used aren't in the theme, so unread is a dot plus bold subject.
+{% endcomment %}
+<ul class="nav nav-tabs mb-4" role="tablist">
+    <li class="nav-item">
+        <a href="{% url 'customer:notifications-inbox' %}" class="nav-link{% if list_type == 'inbox' %} active{% endif %}"><i class="czi-mail mr-2"></i>{% trans 'Inbox' %}</a>
+    </li>
+    <li class="nav-item">
+        <a href="{% url 'customer:notifications-archive' %}" class="nav-link{% if list_type == 'archive' %} active{% endif %}"><i class="czi-folder mr-2"></i>{% trans 'Archive' context 'noun' %}</a>
+    </li>
+</ul>
+
+{% if notifications %}
+<form id="notifications_form" action="{% url 'customer:notifications-update' %}" method="post">
+    {% csrf_token %}
+    <ul class="list-unstyled border-top mb-3" data-notifications="list">
+        {% for notification in notifications %}
+        <li class="d-flex align-items-start border-bottom py-3" data-notification="{{ notification.pk }}">
+            <div class="custom-control custom-checkbox mt-1">
+                <input class="custom-control-input" type="checkbox" name="selected_notification" value="{{ notification.id }}" id="notification-{{ notification.id }}">
+                <label class="custom-control-label" for="notification-{{ notification.id }}"><span class="sr-only">{% trans "Select" %}</span></label>
+            </div>
+            <div class="flex-grow-1 min-width-0 px-2">
+                <a class="nav-link-style d-block text-break{% if not notification.is_read %} font-weight-bold{% endif %}" href="{% url 'customer:notifications-detail' pk=notification.pk %}">
+                    {% if not notification.is_read %}<span class="d-inline-block bg-primary rounded-circle align-middle mr-2" style="width:.5rem;height:.5rem" data-notification-unread></span><span class="sr-only">{% trans "Unread:" %} </span>{% endif %}{{ notification.subject|safe }}
+                </a>
+                <span class="font-size-sm text-muted">{{ notification.date_sent|date:"DATETIME_FORMAT" }}</span>
+            </div>
+            <div class="d-flex flex-shrink-0">
+                {% if list_type == 'inbox' %}
+                <button type="submit" form="notification-archive-{{ notification.id }}" class="btn btn-outline-secondary btn-sm btn-icon mr-2" title="{% trans 'Archive' context 'verb' %}"><i class="czi-folder"></i><span class="sr-only">{% trans 'Archive' context 'verb' %}</span></button>
+                {% endif %}
+                <button type="submit" form="notification-delete-{{ notification.id }}" class="btn btn-outline-danger btn-sm btn-icon" title="{% trans 'Delete' %}"><i class="czi-trash"></i><span class="sr-only">{% trans 'Delete' %}</span></button>
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+    <div class="d-flex flex-wrap align-items-center">
+        <span class="font-size-sm text-muted mr-3 mb-2">{% trans "With selected:" %}</span>
+        {% if list_type == 'inbox' %}
+        <button type="submit" class="btn btn-outline-secondary btn-sm mr-2 mb-2" name="action" value="archive"><i class="czi-folder mr-1"></i>{% trans "Archive" context 'verb' %}</button>
+        {% endif %}
+        <button type="submit" class="btn btn-outline-danger btn-sm mb-2" name="action" value="delete"><i class="czi-trash mr-1"></i>{% trans "Delete" %}</button>
+    </div>
+</form>
+{% for notification in notifications %}
+{% if list_type == 'inbox' %}
+<form id="notification-archive-{{ notification.id }}" class="d-none" action="{% url 'customer:notifications-update' %}" method="post">
+    {% csrf_token %}<input type="hidden" name="selected_notification" value="{{ notification.id }}"><input type="hidden" name="action" value="archive">
+</form>
+{% endif %}
+<form id="notification-delete-{{ notification.id }}" class="d-none" action="{% url 'customer:notifications-update' %}" method="post">
+    {% csrf_token %}<input type="hidden" name="selected_notification" value="{{ notification.id }}"><input type="hidden" name="action" value="delete">
+</form>
+{% endfor %}
+<div class="pt-3">{% include "oscar/partials/pagination.html" %}</div>
+{% else %}
+<div class="text-center py-5" data-notifications="empty">
+    <i class="czi-bell h1 d-block text-muted mb-3"></i>
+    <h3 class="h5">{% if list_type == 'archive' %}{% trans "No archived notifications." %}{% else %}{% trans "You're all caught up." %}{% endif %}</h3>
+    <p class="font-size-sm text-muted mb-0">{% trans "Order updates and back-in-stock news will show up here." %}</p>
+</div>
+{% endif %}
+{% endblock tabcontent %}

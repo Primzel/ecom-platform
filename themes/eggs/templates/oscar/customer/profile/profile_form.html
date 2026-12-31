@@ -1,0 +1,18 @@
+{% extends "oscar/customer/baseaccountpage.html" %}
+{% load i18n %}
+
+{% block tabcontent %}
+{% comment %}
+    Oscar's profile form (id profile_form, every field the form defines) in two columns. Cancel is a real link back to
+    the profile; Oscar's went "back" with an inline onclick.
+{% endcomment %}
+<form id="profile_form" method="post" novalidate>
+    {% csrf_token %}
+    {% include "oscar/partials/form_fields.html" with form=form columns=2 %}
+    <hr class="mt-2 mb-3">
+    <div class="d-flex flex-wrap justify-content-end">
+        <a class="btn btn-outline-secondary mr-2 mb-2" href="{% url 'customer:profile-view' %}">{% trans "Cancel" %}</a>
+        <button class="btn btn-primary mb-2" type="submit">{% trans "Save changes" %}</button>
+    </div>
+</form>
+{% endblock tabcontent %}

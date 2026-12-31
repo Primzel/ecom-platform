@@ -1,3 +1,4 @@
+{% load currency_filters %}
 {% comment %}
     Included once per cash-on-delivery method (payment_details.html), so every id carries the method's id:
     with fixed ids every Select button submitted the first method's form (#69).
@@ -15,7 +16,7 @@
         </div>
         <div class="collapse" id="cod-{{ payment_method.id }}" data-parent="#payment-method" role="tabpanel" style="">
             <p class="alert">You will be charged
-                <strong>{{ payment_method.charges|floatformat:2 }}<small>{{ payment_method.price_currency }}</small></strong> for this payment method.</p>
+                <strong>{{ payment_method.charges|currency:payment_method.price_currency }}</strong> for this payment method.</p>
             <button class="btn btn-primary btn-block" type="submit" form="cod-form-{{ payment_method.id }}">
                 <span class="d-none d-sm-inline">Select Payment Method</span>
                 <span class="d-inline d-sm-none">Next</span>

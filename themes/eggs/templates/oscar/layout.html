@@ -53,48 +53,43 @@ settings file. This will enable the on-the-fly less compiler.
                 <button class="close" type="button" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
             </div>
             <div class="modal-body tab-content py-4">
-                <form class="needs-validation tab-pane fade show active" autocomplete="off" novalidate id="signin-tab"
+                <form class="needs-validation tab-pane fade show active" novalidate id="signin-tab"
                       action="{% url 'customer:login' %}" method="post">
                     {% csrf_token %}
+                    {# Back to this page after signing in; Oscar's form checks the URL is on this site. #}
+                    <input type="hidden" name="login-redirect_url" value="{{ request.get_full_path }}">
                     <div class="form-group">
                         <label for="si-email">Email address</label>
-                        <input class="form-control" type="email" id="si-email" placeholder="johndoe@example.com" required name="login-username">
-                        <div class="invalid-feedback">Please provide a valid email address.</div>
+                        <input class="form-control" type="email" id="si-email" placeholder="you@example.com" required name="login-username" autocomplete="email">
+                        <div class="invalid-feedback">{% trans "Please provide a valid email address." %}</div>
                     </div>
                     <div class="form-group">
-                        <label for="si-password">Password</label>
+                        <label for="si-password">{% trans "Password" %}</label>
                         <div class="password-toggle">
-                            <input class="form-control" type="password" id="si-password" required name="login-password">
+                            <input class="form-control" type="password" id="si-password" required name="login-password" autocomplete="current-password">
                             <label class="password-toggle-btn">
                                 <input class="custom-control-input" type="checkbox"><i class="czi-eye password-toggle-indicator"></i><span class="sr-only">Show password</span>
                             </label>
                         </div>
                     </div>
-                    <div class="form-group d-flex flex-wrap justify-content-between">
-                        <div class="custom-control custom-checkbox mb-2">
-                            <input class="custom-control-input" type="checkbox" id="si-remember">
-                            <label class="custom-control-label" for="si-remember">Remember me</label>
-                        </div><a class="font-size-sm" href="{% url 'password-reset' %}">Forgot password?</a>
+                    <div class="form-group text-right">
+                        <a class="font-size-sm" href="{% url 'password-reset' %}">{% trans "Forgot password?" %}</a>
                     </div>
-                    <button class="btn btn-primary btn-block btn-shadow" name="login_submit" type="submit" data-loading-text="{% trans "Signing in..." %}">Sign in</button>
+                    <button class="btn btn-primary btn-block btn-shadow" name="login_submit" type="submit" >{% trans "Sign in" %}</button>
                 </form>
-                <form class="needs-validation tab-pane fade" autocomplete="off" novalidate id="signup-tab" method="post"
+                <form class="needs-validation tab-pane fade" novalidate id="signup-tab" method="post"
                       action="{% url 'customer:login' %}">
                     {% csrf_token %}
-                    <div class="form-group">
-                        <label for="su-name">Full name</label>
-                        <input class="form-control" type="text" id="su-name" placeholder="John Doe" required>
-                        <div class="invalid-feedback">Please fill in your name.</div>
-                    </div>
+                    <input type="hidden" name="registration-redirect_url" value="{{ request.get_full_path }}">
                     <div class="form-group">
                         <label for="su-email">Email address</label>
-                        <input class="form-control" type="email" id="su-email" placeholder="johndoe@example.com" required name="registration-email">
+                        <input class="form-control" type="email" id="su-email" placeholder="you@example.com" required name="registration-email" autocomplete="email">
                         <div class="invalid-feedback">Please provide a valid email address.</div>
                     </div>
                     <div class="form-group">
                         <label for="su-password">Password</label>
                         <div class="password-toggle">
-                            <input class="form-control" type="password" id="su-password" required name="registration-password1">
+                            <input class="form-control" type="password" id="su-password" required name="registration-password1" autocomplete="new-password">
                             <label class="password-toggle-btn">
                                 <input class="custom-control-input" type="checkbox"><i class="czi-eye password-toggle-indicator"></i><span class="sr-only">Show password</span>
                             </label>
@@ -103,13 +98,13 @@ settings file. This will enable the on-the-fly less compiler.
                     <div class="form-group">
                         <label for="su-password-confirm">Confirm password</label>
                         <div class="password-toggle">
-                            <input class="form-control" type="password" id="su-password-confirm" required name="registration-password2">
+                            <input class="form-control" type="password" id="su-password-confirm" required name="registration-password2" autocomplete="new-password">
                             <label class="password-toggle-btn">
                                 <input class="custom-control-input" type="checkbox"><i class="czi-eye password-toggle-indicator"></i><span class="sr-only">Show password</span>
                             </label>
                         </div>
                     </div>
-                    <button class="btn btn-primary btn-block btn-shadow" name="registration_submit" type="submit" data-loading-text="{% trans 'Registering...' %}">Sign up</button>
+                    <button class="btn btn-primary btn-block btn-shadow" name="registration_submit" type="submit" >{% trans "Sign up" %}</button>
                 </form>
             </div>
         </div>
@@ -125,15 +120,27 @@ settings file. This will enable the on-the-fly less compiler.
 </div>
 
 {# Main content of page - other layout templates may override this block #}
+{% comment %}
+Default page frame for any page without its own content_wrapper (reviews, offers,
+password reset, error pages and other Oscar fallbacks). Same frame as the product
+and account pages: a dark title band with light breadcrumbs, then the content in a
+raised card that overlaps the band.
+{% endcomment %}
 {% block content_wrapper %}
-<div class="container-fluid page">
-    <div class="page_inner">
-        {% block breadcrumbs %}{% endblock %}
-        {% block header %}
-        <div class="page-header action">
-            <h1>{% block headertext %}{% endblock %}</h1>
+<div class="page-title-overlap bg-dark pt-4">
+    <div class="container d-lg-flex justify-content-between py-2 py-lg-3">
+        <div class="order-lg-2 mb-3 mb-lg-0 pt-lg-2 breadcrumb-light eggs-breadcrumbs">
+            {% block breadcrumbs %}{% endblock %}
         </div>
-        {% endblock %}
+        <div class="order-lg-1 pr-lg-4 text-center text-lg-left">
+            {% block header %}
+            <h1 class="h3 text-light mb-0">{% block headertext %}{% endblock %}</h1>
+            {% endblock %}
+        </div>
+    </div>
+</div>
+<div class="container pb-5 mb-2 mb-md-3">
+    <div class="bg-light box-shadow-lg rounded-lg px-3 px-sm-4 py-4 mb-5 page">
         {% include "oscar/partials/alert_messages.html" %}
         {% block subnavigation %}{% endblock %}
         <div class="content">
@@ -144,7 +151,6 @@ settings file. This will enable the on-the-fly less compiler.
         </div>
     </div>
 </div>
-
 {% endblock %}
 
 {% endblock %}

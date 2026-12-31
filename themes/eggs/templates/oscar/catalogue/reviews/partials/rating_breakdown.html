@@ -1,0 +1,47 @@
+{% load reviews_tags %}
+{% load primzel_tags %}
+{% comment %}
+Star breakdown (5 to 1) for the product page and the review list.
+{% endcomment %}
+{% with approved=product.reviews.approved.all %}
+<div class="d-flex align-items-center mb-2">
+    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">5</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
+    <div class="w-100">
+        <div class="progress" style="height: 4px;">
+            <div class="progress-bar bg-success" role="progressbar" style="width: {{ approved|review_percentage_five_star }}%;" aria-valuenow="{{ approved|review_percentage_five_star }}" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+    </div><span class="text-muted ml-3">{{ approved|review_count_five_star }}</span>
+</div>
+<div class="d-flex align-items-center mb-2">
+    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">4</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
+    <div class="w-100">
+        <div class="progress" style="height: 4px;">
+            <div class="progress-bar" role="progressbar" style="width: {{ approved|review_percentage_four_star }}%; background-color: #a7e453;" aria-valuenow="{{ approved|review_percentage_four_star }}" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+    </div><span class="text-muted ml-3">{{ approved|review_count_four_star }}</span>
+</div>
+<div class="d-flex align-items-center mb-2">
+    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">3</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
+    <div class="w-100">
+        <div class="progress" style="height: 4px;">
+            <div class="progress-bar" role="progressbar" style="width: {{ approved|review_percentage_three_star }}%; background-color: #ffda75;" aria-valuenow="{{ approved|review_percentage_three_star }}" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+    </div><span class="text-muted ml-3">{{ approved|review_count_three_star }}</span>
+</div>
+<div class="d-flex align-items-center mb-2">
+    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">2</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
+    <div class="w-100">
+        <div class="progress" style="height: 4px;">
+            <div class="progress-bar" role="progressbar" style="width: {{ approved|review_percentage_two_star }}%; background-color: #fea569;" aria-valuenow="{{ approved|review_percentage_two_star }}" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+    </div><span class="text-muted ml-3">{{ approved|review_count_two_star }}</span>
+</div>
+<div class="d-flex align-items-center">
+    <div class="text-nowrap mr-3"><span class="d-inline-block align-middle text-muted">1</span><i class="czi-star-filled font-size-xs ml-1"></i></div>
+    <div class="w-100">
+        <div class="progress" style="height: 4px;">
+            <div class="progress-bar bg-danger" role="progressbar" style="width: {{ approved|review_percentage_one_star }}%;" aria-valuenow="{{ approved|review_percentage_one_star }}" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+    </div><span class="text-muted ml-3">{{ approved|review_count_one_star }}</span>
+</div>
+{% endwith %}

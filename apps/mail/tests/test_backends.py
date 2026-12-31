@@ -187,7 +187,9 @@ class EnvironmentTests(BackendTestCase):
             self.assertEqual(self.send(), 1)
         smtp.assert_called_once()
         self.assertEqual(smtp.call_args.args, ('env.example.test', 25))
-        self.getaddrinfo.assert_not_called()
+        # The guards never resolve the environment host (the patch is on the socket module, so a logging handler's
+        # own lookups can show up here; only the mail host matters).
+        self.assertNotIn('env.example.test', [call.args[0] for call in self.getaddrinfo.call_args_list])
         self.assertEqual(FakeSMTP.instances, [])
 
 
@@ -221,3 +223,145 @@ class PinnedClassTests(TenantTestCase):
                 mock.patch.object(smtplib.SMTP, 'ehlo'):
             smtp.starttls(context=context)
         context.wrap_socket.assert_called_once_with(mock.ANY, server_hostname=HOST)
+
+
+class FailingSMTP(FakeSMTP):
+    """A FakeSMTP whose method `fail_on` raises `error` (the error text holds a host and an address, which must
+    never reach the audit log)."""
+    fail_on, error = None, None
+
+    def __getattribute__(self, name):
+        if name == type(self).fail_on:
+            def fail(*args, **kwargs):
+                raise type(self).error
+            return fail
+        return super().__getattribute__(name)
+
+
+class SendAuditTests(BackendTestCase):
+    """Connection and send outcomes are audited once each, by scope and exception class name only."""
+
+    def fail(self, method, error):
+        FailingSMTP.fail_on, FailingSMTP.error = method, error
+        for name in ('PinnedSMTP', 'PinnedSMTP_SSL'):
+            getattr(self, name).side_effect = lambda host, port, *, address, **kw: FailingSMTP(
+                host, port, address=address, **kw)
+
+    def assertClean(self, line):
+        for secret in (HOST, PUBLIC_ADDRESS, SECRET, 'relay.example.test', 'customer@example.test',
+                       'shop@example.test', 'ACME-TEST reply'):
+            self.assertNotIn(secret, line)
+
+    def test_success_is_audited_once_per_message(self):
+        store_row()
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.assertEqual(self.send(), 1)
+        line, = logs.output
+        self.assertIn('INFO', line)
+        self.assertIn('action=sent', line)
+        self.assertIn('scope=store', line)
+        self.assertIn('result=ok', line)
+        self.assertClean(line)
+
+    def test_connect_timeout_is_audited(self):
+        platform_row()
+        self.fail('starttls', TimeoutError('ACME-TEST reply from relay.example.test 198.51.100.7'))
+        with self.assertRaises(TimeoutError), self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send()
+        line, = logs.output
+        self.assertIn('WARNING', line)
+        self.assertIn('action=connect_failed', line)
+        self.assertIn('scope=platform', line)
+        self.assertIn('result=TimeoutError', line)
+        self.assertClean(line)
+
+    def test_login_failure_is_audited(self):
+        store_row()
+        self.fail('login', smtplib.SMTPAuthenticationError(535, b'ACME-TEST reply for acme-test-store'))
+        with self.assertRaises(smtplib.SMTPAuthenticationError), \
+                self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send()
+        line, = logs.output
+        self.assertIn('action=connect_failed', line)
+        self.assertIn('result=SMTPAuthenticationError', line)
+        self.assertClean(line)
+
+    def test_connect_failure_fail_silently_unchanged(self):
+        store_row()
+        self.fail('starttls', ConnectionRefusedError('ACME-TEST reply'))
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.assertEqual(self.send(fail_silently=True), 0)
+        line, = logs.output
+        self.assertIn('action=connect_failed', line)
+        self.assertIn('result=ConnectionRefusedError', line)
+
+    def test_connect_failure_fail_silently_open_returns_none(self):
+        store_row()
+        self.fail('starttls', TimeoutError())
+        backend = backends.TenantMailBackend(fail_silently=True)
+        with self.assertLogs('primzel.audit', 'INFO'):
+            self.assertIsNone(backend.open())
+        self.assertTrue(backend.fail_silently)  # restored after the audited attempt
+
+    def test_non_os_error_is_audited_and_raised_even_when_silent(self):
+        store_row()
+        self.fail('starttls', ValueError('ACME-TEST'))
+        with self.assertRaises(ValueError), self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send(fail_silently=True)
+        self.assertIn('result=ValueError', logs.output[0])
+
+    def test_send_failure_is_audited(self):
+        store_row()
+        self.fail('sendmail', smtplib.SMTPRecipientsRefused({'customer@example.test': (550, b'ACME-TEST reply')}))
+        with self.assertRaises(smtplib.SMTPRecipientsRefused), \
+                self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send()
+        line, = logs.output
+        self.assertIn('WARNING', line)
+        self.assertIn('action=send_failed', line)
+        self.assertIn('scope=store', line)
+        self.assertIn('result=SMTPRecipientsRefused', line)
+        self.assertClean(line)
+
+    def test_send_failure_fail_silently_unchanged(self):
+        store_row()
+        self.fail('sendmail', smtplib.SMTPDataError(554, b'ACME-TEST reply'))
+        with self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.assertEqual(self.send(fail_silently=True), 0)
+        line, = logs.output
+        self.assertIn('action=send_failed', line)
+        self.assertIn('result=SMTPDataError', line)
+
+    def test_send_timeout_is_audited_and_raised_even_when_silent(self):
+        # Django only swallows SMTPException in _send; a socket timeout still propagates.
+        store_row()
+        self.fail('sendmail', TimeoutError())
+        with self.assertRaises(TimeoutError), self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send(fail_silently=True)
+        line, = logs.output
+        self.assertIn('action=send_failed', line)
+        self.assertIn('result=TimeoutError', line)
+
+    def test_message_without_recipients_is_not_audited(self):
+        store_row()
+        backend = backends.TenantMailBackend()
+        with mock.patch('apps.mail.audit.audit_logger.log') as log:
+            self.assertEqual(backend.send_messages([EmailMessage('ACME-TEST', 'body', 'shop@example.test', [])]), 0)
+        log.assert_not_called()
+
+    def test_refusal_is_still_logged_once(self):
+        store_row(port=6379)
+        with self.assertRaises(MailHostRefused), self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send()
+        line, = logs.output
+        self.assertIn('action=refused', line)
+
+    @override_settings(EMAIL_HOST='env.example.test', EMAIL_PORT=25, EMAIL_USE_TLS=False)
+    def test_environment_scope(self):
+        with mock.patch('django.core.mail.backends.smtp.smtplib.SMTP', side_effect=TimeoutError()), \
+                self.assertRaises(TimeoutError), self.assertLogs('primzel.audit', 'INFO') as logs:
+            self.send()
+        line, = logs.output
+        self.assertIn('action=connect_failed', line)
+        self.assertIn('scope=environment', line)
+        self.assertNotIn('env.example.test', line)
