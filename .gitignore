@@ -20,6 +20,7 @@ eggs/
 !themes/eggs/
 .eggs/
 lib/
+!deploy/ubuntu/lib/
 lib64/
 parts/
 sdist/

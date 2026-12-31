@@ -235,6 +235,28 @@ sudo ./deploy/ubuntu/setup-production.sh --domain shop.example.com --admin-host 
 - ClamAV downloads signatures from public mirrors: government and defence stores need egress sign-off or a private
   mirror first.
 
+### Adding a store
+
+`deploy/ubuntu/add-store.sh` adds a store to a server set up this way: its database schema, domains, theme (the newest
+approved version, pinned through the audited theme service), optional plan and owner account, `ALLOWED_HOSTS`, and the
+store's own nginx file.
+
+```shell
+sudo ./deploy/ubuntu/add-store.sh --schema acme_test --name 'ACME-TEST Store' \
+     --domain acme-test.example.com --theme eggs --owner-email owner@example.test
+```
+
+- Everything is checked first (names, theme, plan, custom domain limit of the plan, domains already used by another
+  store or nginx site, certificate coverage); `--dry-run` stops after the checks.
+- The nginx file, `primzel-store-<schema>` in `sites-available/` (or `conf.d/`), holds only the store's host names and
+  includes the shared snippets `setup-production.sh` writes to `/etc/nginx/snippets/primzel-*.conf`. It is only ever
+  written over if the script wrote it, and a config that fails `nginx -t` is put back.
+- Re-running for the same store is safe: missing parts are added, its theme and plan are left as they are.
+- `--owner-email` makes a store superuser; Django asks for the password, which never goes on the command line.
+- The Cloudflare tunnel route (or DNS) for the new domain and removing a store stay manual steps.
+- Servers installed before this script: re-run `setup-production.sh` once to write the snippets and
+  `/etc/primzel/nginx.env`.
+
 ---
 
 ## AWS Deployment

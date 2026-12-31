@@ -3,7 +3,8 @@
 #
 # Installs and configures: Python venv + gunicorn, Redis (local, password), Celery (worker, themes worker, beat),
 # ClamAV (theme upload scanner), an nginx site, systemd units, and optionally Let's Encrypt and ufw.
-# An nginx that is already installed is kept: the script adds one site file and changes nothing else in it.
+# An nginx that is already installed is kept: the script adds one site file plus shared snippets
+# (/etc/nginx/snippets/primzel-*.conf) and changes nothing else in it. Add stores with add-store.sh.
 #
 # Run it from a checkout of this repository ON THE SERVER, as root:
 #
@@ -21,8 +22,10 @@
 #   /etc/primzel/payment.env     PAYMENT_SECRET_KEYS, given to web, celery worker and beat only (never the themes worker)
 #   /etc/primzel/keys/           theme signing keys (0600 root)
 #   /var/lib/primzel/            media, static, theme store / quarantine / cache / assets, beat schedule
+#   /etc/primzel/nginx.env       HTTPS mode and certificate paths, read by add-store.sh
 #   /usr/local/bin/primzel-manage   run manage.py with production settings: sudo primzel-manage <command>
 set -Eeuo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Options
@@ -45,15 +48,8 @@ NGINX_SITE_NAME="primzel-platform"   # file name of the one nginx site this scri
 PUBLISH_THEMES=0
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-APP_USER="primzel"
-BASE=/opt/primzel
-ETC=/etc/primzel
-VAR=/var/lib/primzel
-APP_ENV=$ETC/app.env
-PAY_ENV=$ETC/payment.env
-
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
   cat <<'EOF'
 
 Options:
@@ -98,9 +94,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
-warn() { printf '\033[1;33mWARNING: %s\033[0m\n' "$*" >&2; }
-die()  { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 trap 'die "failed at line $LINENO: $BASH_COMMAND"' ERR
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -112,8 +105,6 @@ trap 'die "failed at line $LINENO: $BASH_COMMAND"' ERR
 [[ -f "$SRC_DIR/manage.py" && -f "$SRC_DIR/requirements" ]] || die "$SRC_DIR is not a checkout of the repository."
 [[ -n "$DOMAIN" ]] || { usage; die "--domain is required."; }
 
-host_re='^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$'
-ident_re='^[a-z_][a-z0-9_]{0,62}$'
 for h in "$DOMAIN" $ADMIN_HOST ${EXTRA_HOSTS//,/ }; do
   [[ "$h" =~ $host_re ]] || die "not a valid host name: $h"
 done
@@ -136,27 +127,6 @@ fi
 
 mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 (( mem_mb >= 3500 )) || warn "only ${mem_mb} MB RAM: ClamAV alone needs about 1.5 GB. 4 GB or more is recommended."
-
-# ----------------------------------------------------------------------------------------------------------------------
-# Small helpers for the env files (values are written single-quoted, which both systemd and bash read the same way)
-# ----------------------------------------------------------------------------------------------------------------------
-env_get() {  # env_get FILE KEY -> value or empty
-  [[ -f "$1" ]] || return 0
-  sed -n "s/^$2='\(.*\)'\$/\1/p" "$1" | tail -n1
-}
-env_set() {  # env_set FILE KEY VALUE (replace or append)
-  local file="$1" key="$2" value="$3" tmp
-  [[ "$value" != *"'"* && "$value" != *$'\n'* ]] || die "value for $key contains a quote or newline."
-  touch "$file"; chmod 600 "$file"
-  tmp=$(mktemp "$file.XXXX")
-  grep -v "^$key=" "$file" > "$tmp" || true
-  printf "%s='%s'\n" "$key" "$value" >> "$tmp"
-  chmod 600 "$tmp"; mv "$tmp" "$file"
-}
-env_default() {  # set only if not already present, so manual edits survive re-runs
-  [[ -n "$(env_get "$1" "$2")" ]] || env_set "$1" "$2" "$3"
-}
-random_token() { python3 -c 'import secrets; print(secrets.token_urlsafe(48))'; }
 
 # ----------------------------------------------------------------------------------------------------------------------
 log "Installing system packages"
@@ -545,49 +515,26 @@ log "nginx"
 server_names="$DOMAIN *.$DOMAIN $ADMIN_HOST ${EXTRA_HOSTS//,/ }"
 server_names=$(echo $server_names)   # squeeze spaces
 
-# Where site files go: sites-enabled/ if this nginx includes it (Ubuntu's package), else conf.d/ (nginx.org packages).
-nginx -t -q 2>/dev/null || die "the existing nginx configuration does not pass 'nginx -t'. Fix it first; nothing was changed."
-# Read once: piping 'nginx -T' into 'grep -q' can fail under pipefail (SIGPIPE) and look like "not found".
-nginx_dump=$(nginx -T 2>/dev/null)
-SITE_MARKER='# Written by setup-production.sh'
-ours() { [[ -f "$1" && ! -L "$1" ]] && head -n1 "$1" | grep -qF "$SITE_MARKER"; }   # a file this script wrote
-site_paths() {  # site_paths NAME -> sets SITE_FILE and SITE_LINK for this nginx's layout
-  if grep -qE '^\s*include\s+/etc/nginx/sites-enabled/' <<<"$nginx_dump"; then
-    SITE_FILE="/etc/nginx/sites-available/$1"; SITE_LINK="/etc/nginx/sites-enabled/$1"
-  else
-    SITE_FILE="/etc/nginx/conf.d/$1.conf"; SITE_LINK=""
-  fi
-}
+nginx_load
 # Installs made before --nginx-site-name used the name "primzel": keep updating that file, but only if this script
 # wrote it. A "primzel" site that someone else wrote is left alone (and checked for conflicts like any other site).
 site_paths primzel
-if ! ours "$SITE_FILE"; then
+if ! ours "$SITE_FILE" "$SETUP_MARKER"; then
   site_paths "$NGINX_SITE_NAME"
 fi
 # Never overwrite a file, or replace a link, that this script did not write.
-if [[ -e "$SITE_FILE" ]] && ! ours "$SITE_FILE"; then
+if [[ -e "$SITE_FILE" ]] && ! ours "$SITE_FILE" "$SETUP_MARKER"; then
   die "$SITE_FILE already exists and was not written by this script. Choose another name with --nginx-site-name. Nothing was changed."
 fi
 if [[ -n "$SITE_LINK" && ( -e "$SITE_LINK" || -L "$SITE_LINK" ) && "$(readlink -f "$SITE_LINK")" != "$SITE_FILE" ]]; then
   die "$SITE_LINK already exists and does not point to $SITE_FILE. Choose another name with --nginx-site-name. Nothing was changed."
 fi
+for f in "$SNIPPET_APP" "$SNIPPET_TLS"; do
+  [[ ! -e "$f" ]] || ours "$f" "$SETUP_MARKER" || die "$f already exists and was not written by this script. Nothing was changed."
+done
 
-# Refuse to take over a host name another site on this nginx already serves.
-# nginx -T names each file by the path it was included through (sites-enabled/ for a symlinked site), so skip ours by
-# both paths. Directives can share a line ("server { listen 80; server_name a b; }"), and text after # is a comment.
-others=$(awk -v ours="$SITE_FILE" -v link="${SITE_LINK:-/nonexistent}" '
-  function scan(text,   names, parts, n, i) {   # every name of every server_name in one file
-    while (match(text, /server_name[ \t]+[^;]*;/)) {
-      names = substr(text, RSTART + 11, RLENGTH - 12); n = split(names, parts, /[ \t]+/)
-      for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
-      text = substr(text, RSTART + RLENGTH)
-    }
-    if (text_all ~ /listen[^;]*default_server/) print "DEFAULT_SERVER"
-  }
-  /^# configuration file / { scan(buf); text_all = ""; buf = ""; file = $4; sub(/:$/, "", file); next }
-  file == ours || file == link { next }
-  { line = $0; sub(/#.*/, "", line); buf = buf " " line; text_all = buf }
-  END { scan(buf) }' <<<"$nginx_dump")
+# Refuse to take over a host name another site on this nginx already serves (store sites from add-store.sh included).
+others=$(other_server_names)
 for name in $server_names; do
   grep -qxF -- "$name" <<<"$others" && die "nginx already has a site for '$name'. Remove it from that site, or leave it out of --domain/--admin-host/--extra-hosts. Nothing was changed."
 done
@@ -607,42 +554,95 @@ server {
 '
 fi
 
-# Keep the previous file, so a config that fails 'nginx -t' can be put back.
-# Backups live in their own folder, which no nginx include reads.
-backup=""
-if [[ -f "$SITE_FILE" ]]; then
-  install -d -m 700 /etc/nginx/primzel-backups
-  backup="/etc/nginx/primzel-backups/$(basename "$SITE_FILE").$(date -u +%Y%m%d%H%M%S)"
-  cp -p "$SITE_FILE" "$backup"
-fi
-
 if [[ -n "$TLS_CERT" ]]; then
   # HTTPS with the given certificate. Port 80 only redirects, so nothing is ever served over plain HTTP. Django sees
   # X-Forwarded-Proto https, so secure cookies and CSRF origin checks work (also behind Cloudflare in Full (strict)).
-  http_redirect="server {
-    listen 80;
-    listen [::]:80;
-    server_name $server_names;
-    server_tokens off;
-    return 301 https://\$host\$request_uri;
-}
+  TLS_MODE=cert
+  http_redirect="$(tls_redirect_server "$server_names")
 "
-  listen_block="listen 443 ssl;
-    listen [::]:443 ssl;
-    ssl_certificate $TLS_CERT;
-    ssl_certificate_key $TLS_KEY;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_cache shared:primzel_ssl:10m;
-    ssl_session_timeout 1d;"
+  listen_block="include $SNIPPET_TLS;"
 else
+  # Plain HTTP here; with Let's Encrypt, certbot adds HTTPS to this file after each run. The listen lines stay in the
+  # site file (not a snippet) so certbot edits only this file.
+  TLS_MODE=http
+  [[ -n "$LE_EMAIL" || -d "/etc/letsencrypt/live/$DOMAIN" ]] && TLS_MODE=letsencrypt
   http_redirect=""
   listen_block="listen 80;
     listen [::]:80;"
 fi
 
+install -d -m 755 "$SNIPPETS"
+# Every file below is written as one change: if 'nginx -t' fails, all of them are put back.
+nginx_stage "$SNIPPET_APP"
+cat > "$SNIPPET_APP" <<EOF
+$SETUP_MARKER on every run: edit the script, not this file. Included by every primzel server block
+# (the main site and each store site from add-store.sh).
+server_tokens off;
+client_max_body_size 10m;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Referrer-Policy "same-origin" always;
+
+location / {
+    proxy_pass http://primzel_web;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_redirect off;
+    proxy_read_timeout 120s;
+}
+# Store theme uploads: 25 MiB scanner limit + 1 MiB multipart overhead + margin (see nginx/conf.d/default.conf).
+location /dashboard/theme/my/ {
+    client_max_body_size 27m;
+    proxy_pass http://primzel_web;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_redirect off;
+}
+location /theme-assets/ {
+    alias $VAR/theme-assets/;
+    autoindex off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Content-Security-Policy "sandbox; default-src 'none'" always;
+    add_header X-Frame-Options "DENY" always;
+}
+location /static/ {
+    alias $VAR/static/;
+    autoindex off;
+    expires 7d;
+    add_header X-Content-Type-Options "nosniff" always;
+}
+location /media/ {
+    alias $VAR/media/;
+    autoindex off;
+    expires 7d;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Content-Security-Policy "sandbox; default-src 'none'; img-src 'self'" always;
+}
+EOF
+if [[ -n "$TLS_CERT" ]]; then
+  nginx_stage "$SNIPPET_TLS"
+  cat > "$SNIPPET_TLS" <<EOF
+$SETUP_MARKER on every run with --tls-cert/--tls-key: edit the script's options, not this file.
+listen 443 ssl;
+listen [::]:443 ssl;
+ssl_certificate $TLS_CERT;
+ssl_certificate_key $TLS_KEY;
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_session_cache shared:primzel_ssl:10m;
+ssl_session_timeout 1d;
+EOF
+fi
+nginx_stage "$SITE_FILE"
+[[ -n "$SITE_LINK" ]] && nginx_stage "$SITE_LINK"
 cat > "$SITE_FILE" <<EOF
-# Written by setup-production.sh on every run: edit the script's options, not this file. HTTPS comes from
-# --tls-cert/--tls-key, or is re-applied by certbot after each run.
+$SETUP_MARKER on every run: edit the script's options, not this file. HTTPS comes from
+# --tls-cert/--tls-key, or is re-applied by certbot after each run. Shared settings: $SNIPPETS/primzel-*.conf
 upstream primzel_web { server 127.0.0.1:8000; keepalive 16; }
 
 $catch_all
@@ -651,62 +651,24 @@ server {
     $listen_block
     server_name $server_names;
 
-    server_tokens off;
-    client_max_body_size 10m;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header Referrer-Policy "same-origin" always;
-
-    location / {
-        proxy_pass http://primzel_web;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_redirect off;
-        proxy_read_timeout 120s;
-    }
-    # Store theme uploads: 25 MiB scanner limit + 1 MiB multipart overhead + margin (see nginx/conf.d/default.conf).
-    location /dashboard/theme/my/ {
-        client_max_body_size 27m;
-        proxy_pass http://primzel_web;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_redirect off;
-    }
-    location /theme-assets/ {
-        alias $VAR/theme-assets/;
-        autoindex off;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header Content-Security-Policy "sandbox; default-src 'none'" always;
-        add_header X-Frame-Options "DENY" always;
-    }
-    location /static/ {
-        alias $VAR/static/;
-        autoindex off;
-        expires 7d;
-        add_header X-Content-Type-Options "nosniff" always;
-    }
-    location /media/ {
-        alias $VAR/media/;
-        autoindex off;
-        expires 7d;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header Content-Security-Policy "sandbox; default-src 'none'; img-src 'self'" always;
-    }
+    include $SNIPPET_APP;
 }
 EOF
 [[ -n "$SITE_LINK" ]] && ln -sfn "$SITE_FILE" "$SITE_LINK"
-if ! nginx -t; then
-  if [[ -n "$backup" ]]; then cp -p "$backup" "$SITE_FILE"; else rm -f "$SITE_FILE" ${SITE_LINK:+"$SITE_LINK"}; fi
-  die "the new nginx site failed 'nginx -t'; the previous state was put back and nginx was not reloaded."
+nginx_apply "the new nginx site"
+
+# For add-store.sh: how this server serves HTTPS. A store site written in one mode needs add-store.sh again after a
+# change of mode.
+old_mode=$(env_get "$NGINX_ENV" NGINX_TLS_MODE)
+env_set "$NGINX_ENV" NGINX_TLS_MODE "$TLS_MODE"
+env_set "$NGINX_ENV" NGINX_TLS_CERT "$TLS_CERT"
+env_set "$NGINX_ENV" NGINX_TLS_KEY "$TLS_KEY"
+env_set "$NGINX_ENV" NGINX_MAIN_SITE "$SITE_FILE"
+env_set "$NGINX_ENV" PRIMZEL_DOMAIN "$DOMAIN"
+store_sites=$(for f in "$(dirname "$SITE_FILE")"/primzel-store-*; do if ours "$f" "$STORE_MARKER"; then echo "$f"; fi; done)
+if [[ -n "$old_mode" && "$old_mode" != "$TLS_MODE" && -n "$store_sites" ]]; then
+  warn "HTTPS mode changed from $old_mode to $TLS_MODE. Re-run add-store.sh for each store so its nginx file follows: $(echo $store_sites)"
 fi
-systemctl enable nginx >/dev/null 2>&1 || true
-systemctl reload nginx
 
 if [[ -z "$TLS_CERT" ]] && [[ -n "$LE_EMAIL" || -d "/etc/letsencrypt/live/$DOMAIN" ]]; then
   log "Let's Encrypt certificate"
@@ -743,9 +705,9 @@ Done. Release: $RELEASE
 
 Next steps:
   1. Create a platform superuser:   sudo primzel-manage create_tenant_superuser --schema=public
-  2. Create a store:                sudo primzel-manage create_tenant
-     then add its domain to ALLOWED_HOSTS in $APP_ENV (subdomains of $DOMAIN are already allowed)
-     and run:                       sudo primzel-manage tenant_command oscar_populate_countries --schema=<schema>
+  2. Add a store (database schema, domain, theme and its own nginx file):
+       sudo $SRC_DIR/deploy/ubuntu/add-store.sh --schema <schema> --name '<name>' --domain <host>.$DOMAIN
+     (themes must be published first: --publish-themes)
   3. Set the mail server in Platform admin -> Mail server (https://${ADMIN_HOST:-<admin host>}/admin/), or set
      EMAIL_HOST, EMAIL_PORT, EMAIL_HOST_USER, EMAIL_HOST_PASSWORD and DEFAULT_FROM_EMAIL in $APP_ENV; also LOGSTASH_HOST.
      After editing $APP_ENV: sudo systemctl restart 'primzel-*'
